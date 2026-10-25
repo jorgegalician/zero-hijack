@@ -222,7 +222,7 @@ public:
         for (size_t i = 0; i < 5; ++i) hold.addItem(u8(holds[i].second), int(i) + 1);
         const std::pair<double, const char*> windows[] = {{0.5, "0,5 s"}, {1.0, "1 s"}, {2.0, "2 s"}, {3.0, "3 s"}};
         for (size_t i = 0; i < 4; ++i) window.addItem(u8(windows[i].second), int(i) + 1);
-        for (int db : {48, 60, 72, 90}) range.addItem(String(db) + " dB", db);
+        for (int db : {12, 18, 24, 36, 48, 60, 72, 90}) range.addItem(String(db) + " dB", db);
 
         bufferBox.addItem(u8("Dejar como está"), 1);
         for (int n : {32, 64, 128, 256, 512}) bufferBox.addItem(String(n) + " muestras", n);
@@ -310,7 +310,7 @@ public:
 
         beginCard(u8("Medidores"), u8("Cómo se comportan las barras y la diferencia entre entrada y salida."));
         hold.setBounds(row(u8("Marca del pico"), u8("Cuánto se queda la marca del pico máximo en cada barra antes de caer."), 240));
-        range.setBounds(row(u8("Rango de las barras"), u8("Cuántos dB por debajo de 0 dBFS abarcan las barras."), 240));
+        range.setBounds(row(u8("Rango de las barras"), u8("Cuántos dB por debajo de 0 dBFS abarcan las barras. Un rango corto (12–24 dB) da más detalle cerca de 0 dBFS."), 240));
         window.setBounds(row(u8("Ventana del pico de diferencia"), u8("Cuánto señal reciente mira la diferencia de pico entre salida y entrada. Más corta reacciona antes al tocar la ganancia."), 240));
         endCard();
 
