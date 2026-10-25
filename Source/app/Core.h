@@ -87,6 +87,8 @@ public:
     bool safeMode() const { return !blocked_.isEmpty(); }
     void unblockPlugins();
     int totalLatencySamples() const;       // active plugins only; any thread
+    // Linear in / out peak of each slot (by id) since the last call. Message thread.
+    std::map<int, std::pair<float, float>> takeSlotPeaks();
 
     // ---- isolated listening (main output, after the whole chain; never persisted)
     // Names: mono left right side | lows lowmids mids highs veryhighs. Pressing the active one again turns it off;

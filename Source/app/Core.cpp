@@ -527,6 +527,18 @@ std::vector<SlotView> Core::slots() const {
     return v;
 }
 
+std::map<int, std::pair<float, float>> Core::takeSlotPeaks() {
+    std::map<int, std::pair<float, float>> out;
+    if (preview_) {
+        const float demo[][2] = {{0.32f, 0.36f}, {0.36f, 0.49f}, {0.49f, 0.49f}, {0.49f, 0.49f}};
+        for (size_t i = 0; i < demoSlots_.size() && i < 4; ++i) out[demoSlots_[i].id] = {demo[i][0], demo[i][1]};
+        return out;
+    }
+    auto chain = chainCopy();
+    for (auto& s : chain->slots) out[s->id] = {s->peakIn.exchange(0.f), s->peakOut.exchange(0.f)};
+    return out;
+}
+
 int Core::totalLatencySamples() const {
     int total = 0;
     if (preview_) {

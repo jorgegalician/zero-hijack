@@ -130,12 +130,9 @@ public:
         look.reset();
     }
 
-    // Cmd+Q and the window's own controls only hide the window: a menu-bar app quits from its menu. A real
-    // shutdown, restart or log-out still goes through.
-    void systemRequestedQuit() override {
-        if (zh::platform::systemIsShuttingDown() || !window || !window->isVisible()) quit();
-        else window->setVisible(false);
-    }
+    // Quit (app menu, ⌘Q, Dock, the menu-bar panel) really quits. Closing the window only hides it: the app keeps
+    // processing audio from the menu bar.
+    void systemRequestedQuit() override { quit(); }
 
     void anotherInstanceStarted(const juce::String&) override {
         if (window) window->show();

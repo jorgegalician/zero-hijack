@@ -501,8 +501,12 @@ void Engine::process(AudioBufferList* out, const AudioTimeStamp* outTime) {
         for (const SlotPtr& sp : chain->slots) {
             Slot& s = *sp;
             const float target = !bypass && s.wantActive.load(std::memory_order_relaxed) ? 1.f : 0.f;
-            if (s.wet == 0.f && target == 0.f) continue;   // bypassed: no processing, no plugin latency
-            if (!s.plugin || s.maxBlock < frames) continue;
+            const float inPeak = std::max(peakOf(mainL_.data(), frames), peakOf(mainR_.data(), frames));
+            raise(s.peakIn, inPeak);
+            if ((s.wet == 0.f && target == 0.f) || !s.plugin || s.maxBlock < frames) {
+                raise(s.peakOut, inPeak);   // skipped: what leaves is what came in
+                continue;                   // bypassed: no processing, no plugin latency
+            }
             std::memcpy(s.work.getWritePointer(0), mainL_.data(), size_t(frames) * sizeof(float));
             std::memcpy(s.work.getWritePointer(1), mainR_.data(), size_t(frames) * sizeof(float));
             for (int c = 2; c < s.work.getNumChannels(); ++c) std::memset(s.work.getWritePointer(c), 0, size_t(frames) * sizeof(float));
@@ -523,6 +527,7 @@ void Engine::process(AudioBufferList* out, const AudioTimeStamp* outTime) {
                 }
                 s.wet = g;
             }
+            raise(s.peakOut, std::max(peakOf(mainL_.data(), frames), peakOf(mainR_.data(), frames)));
         }
     }
     inUse_.store(nullptr, std::memory_order_release);

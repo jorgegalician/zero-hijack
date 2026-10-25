@@ -761,9 +761,13 @@ public:
         power.setBounds(r.removeFromLeft(30).withSizeKeepingCentre(30, 30));
         more.setBounds(r.removeFromRight(32).withSizeKeepingCentre(32, 32));
         r.removeFromRight(12);
+        // A fixed slot for Open / Retry so the meters and latency line up in every row.
+        auto buttonSlot = r.removeFromRight(std::max(100, buttonWidth(open)));
         const int w = buttonWidth(open);
-        open.setBounds(r.removeFromRight(w).withSizeKeepingCentre(w, 32));
+        open.setBounds(buttonSlot.removeFromRight(w).withSizeKeepingCentre(w, 32));
         r.removeFromRight(12);
+        meterArea = r.removeFromRight(18).withSizeKeepingCentre(18, 30);
+        r.removeFromRight(14);
         textRight = r.getRight();
     }
 
@@ -780,6 +784,24 @@ public:
         g.setFont(fonts::mono(12.f));
         g.drawText(String(n), r.removeFromLeft(16), juce::Justification::centred);
         r.removeFromLeft(12 + 30 + 12);
+        // In / out meters just before the latency.
+        for (int k = 0; k < 2; ++k) {
+            const auto b = juce::Rectangle<float>(float(meterArea.getX() + k * 8), float(meterArea.getY()), 5.f, float(meterArea.getHeight()));
+            g.setColour(meterBg);
+            g.fillRoundedRectangle(b, 1.5f);
+            const float v = k == 0 ? meterIn : meterOut;
+            if (v > 0.f) {
+                const float yG = 48.f / 60.f, yY = 57.f / 60.f;   // -12 dB and -3 dB
+                juce::Graphics::ScopedSaveState ss(g);
+                g.reduceClipRegion(b.withTop(b.getBottom() - b.getHeight() * v).toNearestInt());
+                g.setColour(green);
+                g.fillRect(b.withTop(b.getBottom() - b.getHeight() * yG));
+                g.setColour(altered);
+                g.fillRect(b.withTop(b.getBottom() - b.getHeight() * yY).withBottom(b.getBottom() - b.getHeight() * yG));
+                g.setColour(danger);
+                g.fillRect(b.withBottom(b.getBottom() - b.getHeight() * yY));
+            }
+        }
         r.setRight(textRight);
 
         // Latency on the right.
@@ -833,6 +855,14 @@ public:
     app::SlotView view{};
     int n = 0;
 
+    // Little in / out meters: fast attack, slow fall, like the Levels panel.
+    void setPeaks(float in, float out) {
+        auto pos = [](float lin) { return lin <= 0.f ? 0.f : juce::jlimit(0.f, 1.f, (20.f * std::log10(lin) + 60.f) / 60.f); };
+        meterIn = std::max(pos(in), meterIn * 0.86f);
+        meterOut = std::max(pos(out), meterOut * 0.86f);
+        repaint(meterArea);
+    }
+
     // The whole row (outside its buttons) can be dragged to reorder; the chain section does the work.
     std::function<void(const juce::MouseEvent&, int phase)> onDrag;   // 0 down, 1 drag, 2 up
     void mouseDown(const juce::MouseEvent& e) override { if (onDrag) onDrag(e, 0); }
@@ -871,11 +901,14 @@ private:
     PowerButton power;
     juce::TextButton open, more;
     int textRight = 0;
+    juce::Rectangle<int> meterArea;
+    float meterIn = 0.f, meterOut = 0.f;
 };
 
-class ChainSection : public juce::Component {
+class ChainSection : public juce::Component, private juce::Timer {
 public:
     explicit ChainSection(app::Core& c) : core(c), preset(c) {
+        startTimerHz(30);
         addAndMakeVisible(preset);
         addAndMakeVisible(add);
         makePrimary(add);
@@ -1065,6 +1098,19 @@ public:
         }
     }
 
+    void timerCallback() override {
+        if (!isShowing() && !previewMeters) return;
+        const auto peaks = core.takeSlotPeaks();
+        for (auto& row : rows)
+            if (auto it = peaks.find(row->view.id); it != peaks.end()) row->setPeaks(it->second.first, it->second.second);
+            else row->setPeaks(0.f, 0.f);
+    }
+
+public:
+    bool previewMeters = false;
+    void tick() { timerCallback(); }
+
+private:
     // Reorder: the dragged row follows the mouse and a line shows where it will land.
     void dragRow(SlotRow* row, const juce::MouseEvent& e, int phase) {
         if (phase == 0) {
@@ -1560,6 +1606,7 @@ public:
     }
 
     Levels& levelsView() { return levels; }
+    ChainSection& chainView() { return chain; }
     std::unique_ptr<PluginBrowser> browser;
 
 private:
@@ -1669,7 +1716,8 @@ void MainWindow::snapshot(const juce::File& dir) {
     m->setSize(1280, 960);
     m->levelsView().preview = true;
     m->refresh();
-    for (int i = 0; i < 5; ++i) m->levelsView().tick();
+    m->chainView().previewMeters = true;
+    for (int i = 0; i < 5; ++i) { m->levelsView().tick(); m->chainView().tick(); }
     write(*m, "1-main");
     m->openBrowser(-1);
     write(*m, "3-browser");

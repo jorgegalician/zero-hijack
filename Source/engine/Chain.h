@@ -40,6 +40,7 @@ struct Slot {
 
     std::atomic<bool> wantActive{true};   // set from UI / Stream Deck, read by the audio thread
     std::atomic<int> latency{0};          // plugin-reported samples, refreshed off the audio thread
+    std::atomic<float> peakIn{0.f}, peakOut{0.f};   // linear peak entering / leaving this slot since the UI last read it
 
     // Audio thread only.
     float wet = 1.f;                      // 0 = bypassed (plugin skipped), 1 = fully processed
