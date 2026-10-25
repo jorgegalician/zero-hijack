@@ -140,6 +140,10 @@ public:
     juce::String preferredDevice() const { return preferredDevice_; }
     juce::String activeDevice() const { return juce::String::fromUTF8(engine_.config().deviceName.c_str()); }   // what is playing now
     void setOutputDevice(const juce::String& name);
+    // Device for the unprocessed copy: "" sends it out of the listening device, as before.
+    juce::String analyzerDevice() const { return juce::String::fromUTF8(engine_.config().analyzerDevice.c_str()); }
+    void setAnalyzerDevice(const juce::String& name);
+    uint32_t outputChannels(const juce::String& device) const;
     void setBuffer(uint32_t frames);
     void setTakeDefault(bool on);
     bool takeDefault() const { return takeDefault_; }
@@ -168,6 +172,7 @@ public:
     engine::DeviceInfo deviceInfo() const;
     uint32_t driverAddedFrames() const;
     bool running() const;
+    bool isPreview() const { return preview_; }
     std::vector<platform::AudioApp> audioApps() const;
     std::vector<std::string> conflicts() const;
     bool driverIsDefault() const { return preview_ || engine_.driverIsDefaultOutput(); }

@@ -12,6 +12,7 @@
 #include "Chain.h"
 #include "Loudness.h"
 #include "Monitor.h"
+#include "SideOutput.h"
 #include "link/DriverLink.h"
 
 namespace zh::engine {
@@ -25,6 +26,7 @@ struct Config {
     int analyzerOut = 4;           // first channel (0-based) of the analyzer pair
     uint32_t readDelay = 0;        // extra frames the ring read is held back (0 = tightest)
     uint32_t bufferFrames = 64;    // interface IO buffer to request while running; 0 = leave as is
+    std::string analyzerDevice;    // device for the unprocessed copy; "" = the same as the main output
 };
 
 struct DeviceInfo {
@@ -133,6 +135,11 @@ public:
     // Every output device the system has right now, by name, except Zero Hijack's own.
     static std::vector<std::string> outputDevices();
     static bool deviceAvailable(const std::string& name);
+    static uint32_t outputChannels(const std::string& name);   // 0 if there is no such device
+
+    // The unprocessed copy is going out on its own device right now.
+    bool analyzerOnSideDevice() const { return sideOn_.load(); }
+    void startSide();   // message thread: (re)opens the copy's own device when the config asks for one
 
 private:
     struct OutBuf { uint32_t buffer = 0, offset = 0, stride = 1; };
@@ -183,6 +190,9 @@ private:
     Monitor monitor_;
     std::atomic<int> monChannel_{0}, monBand_{0};
     std::atomic<bool> bypass_{false};
+    SideOutput side_;
+    std::atomic<bool> sideOn_{false};
+    std::atomic<bool> copyHere_{true};   // the copy's device is the main one: it goes out of a pair of this IOProc
     std::vector<std::pair<int, float>> appGains_;   // message thread; re-sent to every new driver block
     std::atomic<double> edgeHz_[4] = {{kMonitorEdges[0]}, {kMonitorEdges[1]}, {kMonitorEdges[2]}, {kMonitorEdges[3]}};
     std::atomic<uint32_t> edgeVersion_{1};   // starts at 1 so the first block always loads the stored edges

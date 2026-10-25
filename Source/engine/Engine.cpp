@@ -102,14 +102,17 @@ Engine::Engine() {
 Engine::~Engine() { stop(); }
 
 void Engine::setConfig(const Config& c) {
+    bool sideChanged;
     {
         std::lock_guard<std::mutex> g(mutex_);
+        sideChanged = c.analyzerDevice != config_.analyzerDevice || c.analyzerOut != config_.analyzerOut || c.analyzerEnabled != config_.analyzerEnabled;
         config_ = c;
     }
     mainOut_.store(c.mainOut);
     analyzerOut_.store(c.analyzerOut);
     analyzerOn_.store(c.analyzerEnabled);
     readDelay_.store(c.readDelay);
+    if (sideChanged && state_ == State::Running) startSide();
 }
 
 Config Engine::config() const {
@@ -132,6 +135,68 @@ std::vector<std::string> Engine::outputDevices() {
 }
 
 bool Engine::deviceAvailable(const std::string& name) { return findDevice(name, false) != kAudioObjectUnknown; }
+
+uint32_t Engine::outputChannels(const std::string& name) {
+    const AudioObjectID dev = findDevice(name, false);
+    uint32_t n = 0;
+    if (dev != kAudioObjectUnknown)
+        for (uint32_t c : outputBuffers(dev)) n += c;
+    return n;
+}
+
+std::string SideOutput::start(AudioObjectID device, int firstChannel, double sourceRate) {
+    stop();
+    // Run at the source's rate when the device can; the resampler covers what is left.
+    AudioObjectPropertyAddress ra{kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+    Float64 rate = 0;
+    getProp(device, kAudioDevicePropertyNominalSampleRate, rate);
+    if (rate != sourceRate) {
+        Float64 want = sourceRate;
+        AudioObjectSetPropertyData(device, &ra, 0, nullptr, sizeof want, &want);
+        getProp(device, kAudioDevicePropertyNominalSampleRate, rate);
+    }
+    if (rate <= 0) return "salida de la copia sin frecuencia de muestreo";
+    ratio_ = sourceRate / rate;
+    UInt32 buffer = 512;
+    getProp(device, kAudioDevicePropertyBufferFrameSize, buffer);
+    targetFill_ = std::max<uint64_t>(1024, uint64_t(buffer) * 4);
+    outMap_.clear();
+    auto bufs = outputBuffers(device);
+    for (uint32_t b = 0; b < bufs.size(); ++b)
+        for (uint32_t c = 0; c < bufs[b]; ++c) outMap_.push_back({b, c, bufs[b]});
+    if (outMap_.size() < size_t(firstChannel) + 2) return "la salida de la copia no tiene ese par";
+    first_ = firstChannel;
+    primed_ = false;
+    device_ = device;
+    if (AudioDeviceCreateIOProcID(device, &SideOutput::ioProc, this, &proc_) != noErr) { proc_ = nullptr; return "no se pudo abrir la salida de la copia"; }
+    if (AudioDeviceStart(device, proc_) != noErr) {
+        AudioDeviceDestroyIOProcID(device, proc_);
+        proc_ = nullptr;
+        return "no se pudo arrancar la salida de la copia";
+    }
+    return {};
+}
+
+void SideOutput::stop() {
+    if (proc_) {
+        AudioDeviceStop(device_, proc_);
+        AudioDeviceDestroyIOProcID(device_, proc_);
+    }
+    proc_ = nullptr;
+}
+
+void Engine::startSide() {
+    sideOn_ = false;
+    side_.stop();
+    const Config cfg = config();
+    // Never send the copy out of the main device unless that is the copy's device: another device's pair 5/6 may be
+    // something else entirely.
+    copyHere_ = cfg.analyzerDevice.empty() || findDevice(cfg.analyzerDevice, false) == device_;
+    if (state_ != State::Running || !cfg.analyzerEnabled || cfg.analyzerDevice.empty()) return;
+    const AudioObjectID dev = findDevice(cfg.analyzerDevice, false);
+    if (dev == kAudioObjectUnknown || dev == device_) return;   // absent, or the main device after all: copy goes out there
+    if (side_.start(dev, cfg.analyzerOut, rate_).empty()) sideOn_ = true;
+}
 
 AudioObjectID Engine::driverDevice() const { return findDevice(kDriverUID, true); }
 
@@ -282,10 +347,13 @@ std::string Engine::start() {
     }
     addListeners();
     state_ = State::Running;
+    startSide();
     return {};
 }
 
 void Engine::stop() {
+    sideOn_ = false;
+    side_.stop();
     removeListeners();
     if (proc_ && device_ != kAudioObjectUnknown) {
         AudioDeviceStop(device_, proc_);
@@ -487,7 +555,9 @@ void Engine::process(AudioBufferList* out, const AudioTimeStamp* outTime) {
     // Unprocessed copy, taken before any plugin touches the signal.
     const int mainPair = mainOut_.load(std::memory_order_relaxed);
     const int rawPair = analyzerOut_.load(std::memory_order_relaxed);
-    if (analyzerOn_.load(std::memory_order_relaxed) && rawPair != mainPair) writePair(rawPair, mainL_.data(), mainR_.data());
+    if (sideOn_.load(std::memory_order_relaxed)) side_.push(mainL_.data(), mainR_.data(), frames);
+    else if (analyzerOn_.load(std::memory_order_relaxed) && copyHere_.load(std::memory_order_relaxed) && rawPair != mainPair)
+        writePair(rawPair, mainL_.data(), mainR_.data());
 
     // Plugin chain. The audio thread announces which chain it is in so the control thread can retire old ones.
     const Chain* chain;

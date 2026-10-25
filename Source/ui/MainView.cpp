@@ -1039,8 +1039,15 @@ public:
             g.drawText(drv, in.removeFromLeft(dw), juce::Justification::centredLeft);
             if (prefs.rawCopyInChain && cfg.analyzerEnabled) {
                 in.removeFromLeft(12);
-                String raw = u8("↳ ") + tr("copia sin procesar a ", "unprocessed copy to ") + pairName(cfg.analyzerOut);
-                if (chainSamples > 0) raw += u8(", ") + fmtMs(chainSamples, rate) + tr(" por delante", " ahead");
+                String raw = u8("↳ ") + tr("copia sin procesar a ", "unprocessed copy to ");
+                const String copyDev = core.analyzerDevice();
+                if (copyDev.isNotEmpty() && copyDev != core.activeDevice()) {
+                    raw += (copyDev.contains(" (") ? copyDev.upToFirstOccurrenceOf(" (", false, false) : copyDev) + u8(" · ") + pairName(cfg.analyzerOut);
+                    if (!core.engine().analyzerOnSideDevice() && !core.isPreview()) raw += tr(" (desconectada)", " (disconnected)");
+                } else {
+                    raw += pairName(cfg.analyzerOut);
+                    if (chainSamples > 0) raw += u8(", ") + fmtMs(chainSamples, rate) + tr(" por delante", " ahead");
+                }
                 g.setColour(violet);
                 g.setFont(fonts::sans(12.f));
                 g.drawText(raw, in, juce::Justification::centredLeft, true);

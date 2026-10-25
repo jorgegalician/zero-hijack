@@ -223,6 +223,11 @@ void Core::reconcile() {
     else if (activeDevice() != preferredDevice_ && engine::Engine::deviceAvailable(preferredDevice_.toStdString())) restartEngine();
     // macOS moves the system output to headphones when they connect: keep it on Zero Hijack if the user asked for that.
     else if (takeDefault_ && !engine_.driverIsDefaultOutput()) engine_.takeDefaultOutput();
+    // The copy's device came back (or left): reopen it.
+    const auto cfg = engine_.config();
+    if (cfg.analyzerEnabled && !cfg.analyzerDevice.empty() &&
+        engine_.analyzerOnSideDevice() != engine::Engine::deviceAvailable(cfg.analyzerDevice))
+        engine_.startSide();
 }
 
 void Core::timerCallback() {
@@ -1039,6 +1044,25 @@ void Core::pickDevice() {
     engine_.setConfig(cfg);
 }
 
+void Core::setAnalyzerDevice(const juce::String& name) {
+    auto cfg = engine_.config();
+    const std::string n = name.toStdString();   // "" = follow the listening device
+    if (cfg.analyzerDevice == n) return;
+    cfg.analyzerDevice = n;
+    // Keep the pair if the new device has it; otherwise the first one (a different device can use outputs 1/2).
+    const uint32_t ch = outputChannels(n.empty() ? activeDevice() : name);
+    if (ch > 0 && uint32_t(cfg.analyzerOut) + 2 > ch) cfg.analyzerOut = 0;
+    if (n.empty() && cfg.analyzerOut == cfg.mainOut) cfg.analyzerOut = cfg.mainOut == 0 ? 2 : 0;
+    engine_.setConfig(cfg);
+    stateDirty_ = true;
+    changed();
+}
+
+uint32_t Core::outputChannels(const juce::String& device) const {
+    if (preview_) return device.containsIgnoreCase("Babyface") ? 14 : 2;
+    return engine::Engine::outputChannels(device.toStdString());
+}
+
 void Core::setOutputDevice(const juce::String& name) {
     if (name.isEmpty() || name == preferredDevice_) return;
     // What was playing until now is where audio goes back to if the new device goes away.
@@ -1046,8 +1070,11 @@ void Core::setOutputDevice(const juce::String& name) {
     preferredDevice_ = name;
     auto cfg = engine_.config();
     if (!preview_) {
+        // The copy stays where it was going: pin it to the device it was using before listening moves away.
+        if (cfg.analyzerDevice.empty()) cfg.analyzerDevice = activeDevice().toStdString();
         cfg.mainOut = 0;
-        if (cfg.analyzerOut == cfg.mainOut) cfg.analyzerOut = 2;
+        // Only when copy and listening end up on the same device can their pairs clash.
+        if (cfg.analyzerDevice == name.toStdString() && cfg.analyzerOut == cfg.mainOut) cfg.analyzerOut = 2;
         engine_.setConfig(cfg);
     }
     stateDirty_ = true;
@@ -1093,6 +1120,7 @@ void Core::saveState() {
     root->setProperty("mainOut", cfg.mainOut);
     root->setProperty("analyzerEnabled", cfg.analyzerEnabled);
     root->setProperty("analyzerOut", cfg.analyzerOut);
+    root->setProperty("analyzerDevice", u8(cfg.analyzerDevice));
     root->setProperty("bufferFrames", int(cfg.bufferFrames));
     root->setProperty("takeDefault", takeDefault_);
     root->setProperty("httpPort", httpPort_);
@@ -1185,6 +1213,7 @@ void Core::loadState() {
     cfg.mainOut = int(o->getProperty("mainOut"));
     cfg.analyzerEnabled = o->hasProperty("analyzerEnabled") ? bool(o->getProperty("analyzerEnabled")) : true;
     cfg.analyzerOut = o->hasProperty("analyzerOut") ? int(o->getProperty("analyzerOut")) : 4;
+    cfg.analyzerDevice = o->getProperty("analyzerDevice").toString().toStdString();
     if (o->hasProperty("bufferFrames")) cfg.bufferFrames = uint32_t(int(o->getProperty("bufferFrames")));
     if (o->hasProperty("readDelay")) cfg.readDelay = uint32_t(std::max(0, int(o->getProperty("readDelay"))));
     engine_.setConfig(cfg);

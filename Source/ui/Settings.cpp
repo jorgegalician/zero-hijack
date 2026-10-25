@@ -189,7 +189,8 @@ public:
     explicit AudioPage(app::Core& c) : Page(c) {
         maxWidth = 1100;
         for (auto* s : {&buffer, &readDelay}) { addAndMakeVisible(*s); s->setStyle(Seg::Style::Mono); s->setFontSize(12.f); }
-        for (auto* s : {&mainPair, &rawPair, &device}) addAndMakeVisible(*s);
+        for (auto* s : {&mainPair, &rawPair, &device, &rawDevice}) addAndMakeVisible(*s);
+        rawDevice.onPick = [this](int i) { core.setAnalyzerDevice(i == 0 ? String() : rawDevices[size_t(i - 1)]); };
         device.onPick = [this](int i) { if (i >= 0 && i < int(devices.size())) core.setOutputDevice(devices[size_t(i)]); };
         makeSwitch(*this, rawOn);
         buffer.onClick = [this](int i) { static const int v[] = {32, 64, 128, 256, 0}; core.setBuffer(uint32_t(v[i])); };
@@ -223,11 +224,34 @@ public:
         pairs.clear();
         const uint32_t n = std::max(info.outChannels, 2u);
         for (uint32_t ch = 0; ch + 1 < n; ch += 2) pairs.add(tr("Salidas ", "Outputs ") + String(ch + 1) + "/" + String(ch + 2));
+        // The copy can go out of another device: its pairs, and the same-pair rule only on a shared device.
+        const String copyDev = core.analyzerDevice();
+        shared = copyDev.isEmpty() || copyDev == core.activeDevice();
+        rawPairs.clear();
+        if (shared) rawPairs = pairs;
+        else
+            for (uint32_t ch = 0; ch + 1 < std::max(core.outputChannels(copyDev), 2u); ch += 2) rawPairs.add(tr("Salidas ", "Outputs ") + String(ch + 1) + "/" + String(ch + 2));
         juce::Array<int> offMain, offRaw;
-        if (cfg.analyzerEnabled) offMain.add(cfg.analyzerOut / 2);
-        offRaw.add(cfg.mainOut / 2);
+        if (cfg.analyzerEnabled && shared) offMain.add(cfg.analyzerOut / 2);
+        if (shared) offRaw.add(cfg.mainOut / 2);
         mainPair.set(pairs, juce::jlimit(0, pairs.size() - 1, cfg.mainOut / 2), offMain);
-        rawPair.set(pairs, juce::jlimit(0, pairs.size() - 1, cfg.analyzerOut / 2), offRaw);
+        rawPair.set(rawPairs, juce::jlimit(0, rawPairs.size() - 1, cfg.analyzerOut / 2), offRaw);
+        {
+            juce::StringArray names;
+            names.add(tr("La misma que la escucha", "Same as listening"));
+            rawDevices.clear();
+            int sel = 0;
+            // Show what is stored: "same as listening" only when that was the choice, a device by name when it was chosen
+            // on purpose, even if it is the listening device right now.
+            for (auto& d : devices) {
+                rawDevices.push_back(d);
+                names.add(d);
+                if (copyDev.isNotEmpty() && (d == copyDev || d.startsWith(copyDev))) sel = names.size() - 1;
+            }
+            if (copyDev.isNotEmpty() && sel == 0) { rawDevices.push_back(copyDev); names.add(copyDev + tr(" (desconectada)", " (disconnected)")); sel = names.size() - 1; }
+            rawDevice.set(names, sel);
+        }
+        rawDevice.setEnabled(cfg.analyzerEnabled);
         rawOn.setToggleState(cfg.analyzerEnabled, juce::dontSendNotification);
         rawPair.setEnabled(cfg.analyzerEnabled);
         resized();
@@ -255,7 +279,13 @@ public:
             rawOn.setBounds(opt(tr("Copia sin procesar", "Unprocessed copy"),
                                 tr("Sale antes de cualquier plugin, para un analizador. Va por delante de lo que oyes si la cadena tiene latencia.",
                                    "Leaves before any plug-in, for an analyser. It runs ahead of what you hear when the chain has latency."), 34, 20));
-            if (cfg.analyzerEnabled) rawPair.setBounds(opt(tr("Salida de la copia", "Copy output"), {}, 200, 32, 16));
+            rawDevice.setVisible(cfg.analyzerEnabled);
+            if (cfg.analyzerEnabled) {
+                rawDevice.setBounds(opt(tr("Dispositivo de la copia", "Copy device"),
+                                        tr("Puede ser otro: por ejemplo, escuchar en unos AirPods y mandar la copia al analizador por la interfaz.",
+                                           "It can be another one: listen on AirPods, say, and send the copy to the analyser through the interface."), 300, 32, 16));
+                rawPair.setBounds(opt(tr("Salida de la copia", "Copy output"), {}, 200, 32, 16));
+            }
         }
         w = saveW;
         asideArea = {x0 + colW + 36, asideTop, asideW, 0};
@@ -273,7 +303,7 @@ public:
         const int pw = (in.getWidth() - 8) / 2;
         for (int i = 0; i < pairs.size(); ++i) {
             auto p = juce::Rectangle<int>(in.getX() + (i % 2) * (pw + 8), in.getY() + (i / 2) * 38, pw, 30);
-            const bool main = i == cfg.mainOut / 2, raw = cfg.analyzerEnabled && i == cfg.analyzerOut / 2;
+            const bool main = i == cfg.mainOut / 2, raw = cfg.analyzerEnabled && shared && i == cfg.analyzerOut / 2;
             const juce::Colour border = main ? green : raw ? juce::Colour(0xff8e7ce0) : ctlLine;
             g.setColour(main ? juce::Colour(0xff10241a) : raw ? juce::Colour(0xff1b1730) : juce::Colours::transparentBlack);
             g.fillRoundedRectangle(p.toFloat().reduced(0.5f), 6.f);
@@ -292,7 +322,10 @@ public:
 
 private:
     Seg buffer, readDelay;
-    Select mainPair, rawPair, device;
+    Select mainPair, rawPair, device, rawDevice;
+    std::vector<String> rawDevices;
+    bool shared = true;
+    juce::StringArray rawPairs;
     std::vector<String> devices;
     juce::ToggleButton rawOn;
     juce::StringArray pairs;
