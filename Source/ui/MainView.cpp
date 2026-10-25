@@ -326,11 +326,21 @@ private:
             m.addItem(int(i) + 1, infos[i].name, true, infos[i].name == current);
         if (infos.empty()) m.addItem(-10, tr("Aún no hay cadenas guardadas", "No saved chains yet"), false);
         m.addSeparator();
+        m.addItem(1002, tr("Nueva cadena vacía", "New empty chain"));
         m.addItem(1000, tr("Guardar como…", "Save as…"));
         if (current.isNotEmpty()) m.addItem(1001, tr("Borrar «", "Delete “") + current + tr("»…", "”…"));
         m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&chain).withMinimumWidth(chain.getWidth()), [this, infos](int r) {
             if (r > 0 && r <= int(infos.size())) core.loadChain(infos[size_t(r - 1)].name);
             else if (r == 1000) saveAs();
+            else if (r == 1002) {
+                if (!modified && !core.slots().empty() && current.isNotEmpty()) { core.newChain(); return; }
+                if (core.slots().empty()) { core.newChain(); return; }
+                juce::AlertWindow::showOkCancelBox(juce::MessageBoxIconType::QuestionIcon, tr("Nueva cadena vacía", "New empty chain"),
+                    current.isEmpty() ? tr("La cadena actual no está guardada y se perderá.", "The current chain isn't saved and will be lost.")
+                                      : tr("Los cambios sin guardar de «", "Unsaved changes to “") + current + tr("» se perderán.", "” will be lost."),
+                    tr("Empezar de cero", "Start over"), tr("Cancelar", "Cancel"), nullptr,
+                    juce::ModalCallbackFunction::create([c = &core](int ok) { if (ok == 1) c->newChain(); }));
+            }
             else if (r == 1001) {
                 const String n = current;
                 juce::AlertWindow::showOkCancelBox(juce::MessageBoxIconType::WarningIcon, tr("Borrar cadena", "Delete chain"),
@@ -1012,12 +1022,15 @@ public:
             icon(g, icons::layers, ic.toFloat().withSizeKeepingCentre(22.f, 22.f), accent, 2.f);
             e.removeFromLeft(20);
             e.setRight(emptyTextRight);
+            // Title and text as one block, centred vertically in the box.
+            const String body = tr("Añade un Audio Unit o VST3 para corregir o procesar lo que oyes.", "Add an Audio Unit or VST3 to correct or process what you hear.");
+            const int bodyH = wrappedHeight(body, e.getWidth(), fonts::sans(13.f));
+            auto block = e.withSizeKeepingCentre(e.getWidth(), 22 + 4 + bodyH);
             g.setColour(text);
             g.setFont(fonts::sans(15.f, 600));
-            g.drawText(tr("La cadena está vacía", "The chain is empty"), e.withTrimmedTop(e.getHeight() / 2 - 24).withHeight(22), juce::Justification::bottomLeft, true);
-            wrapped(g, tr("El audio pasa directo, sin latencia añadida. Añade un Audio Unit o VST3 para corregir o procesar lo que oyes.",
-                          "Audio passes straight through, with no added latency. Add an Audio Unit or VST3 to correct or process what you hear."),
-                    e.withTrimmedTop(e.getHeight() / 2 + 1), fonts::sans(13.f), muted);
+            g.drawText(tr("La cadena está vacía", "The chain is empty"), block.removeFromTop(22), juce::Justification::centredLeft, true);
+            block.removeFromTop(4);
+            wrapped(g, body, block, fonts::sans(13.f), muted);
         }
         if (hiddenRows > 0) {
             g.setColour(faint);

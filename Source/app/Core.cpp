@@ -625,6 +625,11 @@ void Core::saveChain(const juce::String& rawName) {
     changed();
 }
 
+void Core::newChain() {
+    ++loadToken_;   // a chain still loading must not land on top of the empty one
+    applyChain({}, {});
+}
+
 void Core::deleteChain(const juce::String& name) {
     chainFile(name).deleteFile();
     chainCache_.erase(name);

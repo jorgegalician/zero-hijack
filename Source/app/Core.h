@@ -123,6 +123,7 @@ public:
     void saveChain(const juce::String& name);
     void loadChain(const juce::String& name);      // asynchronous: plugins load in the background, then swap in at once
     void deleteChain(const juce::String& name);
+    void newChain();                               // no plugins, not saved; the saved chain that was loaded stays saved
     std::vector<ChainInfo> chainInfos() const;     // sorted by name
     juce::String currentChain() const;             // "" when the chain is not a saved one
     bool chainModified() const;                    // plugins added, removed or reordered since it was loaded
