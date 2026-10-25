@@ -70,18 +70,58 @@ void Meters::timerCallback() {
         if (now[i] >= hold[i]) { hold[i] = now[i]; holdAge[i] = 0; }
         else if (++holdAge[i] > 36) hold[i] *= 0.93f;
     }
+    for (int grp = 0; grp < 2; ++grp) peakMax[grp] = std::max({peakMax[grp], now[grp * 2], now[grp * 2 + 1]});
+    histPos = (histPos + 1) % kWin;
+    for (int grp = 0; grp < 2; ++grp) {
+        peakHist[grp][histPos] = std::max(now[grp * 2], now[grp * 2 + 1]);
+        peakRecent[grp] = *std::max_element(peakHist[grp], peakHist[grp] + kWin);
+    }
+    lufs[0] = m.lufsIn.load(std::memory_order_relaxed);
+    lufs[1] = m.lufsOut.load(std::memory_order_relaxed);
     repaint();
 }
+
+void Meters::mouseDown(const juce::MouseEvent&) {
+    peakMax[0] = peakMax[1] = 0.f;
+}
+
+namespace {
+// "-3,2" with a typographic minus; "—" for silence.
+String dbText(float db, bool silent) {
+    if (silent) return u8("—");
+    return number(db, 1).replace("-", u8("−"));
+}
+}  // namespace
 
 void Meters::paint(Graphics& g) {
     auto area = getLocalBounds();
     const char* names[2] = {"ENTRADA", "SALIDA"};
-    const int groupH = area.getHeight() / 2;
+    const int groupH = area.getHeight() / 3;
     for (int grp = 0; grp < 2; ++grp) {
-        auto row = area.removeFromTop(groupH).reduced(0, 3);
+        auto row = area.removeFromTop(groupH).reduced(0, 1);
         g.setColour(muted);
         g.setFont(font(10.5f, true));
         g.drawText(names[grp], row.removeFromLeft(62), juce::Justification::centredLeft);
+
+        // Readouts on the right: peak (max since click) and short-term loudness.
+        auto readout = row.removeFromRight(112);
+        row.removeFromRight(8);
+        const bool noPeak = peakMax[grp] <= 0.f;
+        const float peakDb = noPeak ? 0.f : 20.f * std::log10(peakMax[grp]);
+        const bool noLufs = lufs[grp] <= -150.f;
+        auto line1 = readout.removeFromTop(readout.getHeight() / 2);
+        g.setFont(font(10.5f, true));
+        g.setColour(muted);
+        g.drawText("PICO", line1.removeFromLeft(48), juce::Justification::centredLeft);
+        g.setColour(peakDb >= -0.1f && !noPeak ? danger : text);
+        g.setFont(font(12.5f, true));
+        g.drawText(dbText(peakDb, noPeak) + u8(" dBFS"), line1, juce::Justification::centredRight);
+        g.setFont(font(10.5f, true));
+        g.setColour(muted);
+        g.drawText("LUFS-S", readout.removeFromLeft(48), juce::Justification::centredLeft);
+        g.setColour(text);
+        g.setFont(font(12.5f, true));
+        g.drawText(dbText(lufs[grp], noLufs), readout, juce::Justification::centredRight);
         for (int ch = 0; ch < 2; ++ch) {
             auto bar = row.removeFromTop(row.getHeight() / (2 - ch)).reduced(0, 2).toFloat();
             g.setColour(line);
@@ -99,6 +139,48 @@ void Meters::paint(Graphics& g) {
             }
         }
     }
+
+    // Difference out - in: sample peak (last second, live) and short-term loudness, plus a centred bar for the loudness.
+    auto row = area.reduced(0, 1);
+    g.setColour(muted);
+    g.setFont(font(10.5f, true));
+    g.drawText("DIFERENCIA", row.removeFromLeft(62), juce::Justification::centredLeft);
+    auto readout = row.removeFromRight(112);
+    row.removeFromRight(8);
+    const bool havePeak = peakRecent[0] > 0.f && peakRecent[1] > 0.f;
+    const bool haveLufs = lufs[0] > -150.f && lufs[1] > -150.f;
+    const float dPeak = havePeak ? 20.f * std::log10(peakRecent[1] / peakRecent[0]) : 0.f;
+    const float dLufs = haveLufs ? lufs[1] - lufs[0] : 0.f;
+    auto signedDb = [](float v, bool have) {
+        if (!have) return u8("—");
+        return (v > 0.05f ? String("+") : String()) + number(v, 1).replace("-", u8("−")) + u8(" dB");
+    };
+    auto line1 = readout.removeFromTop(readout.getHeight() / 2);
+    g.setFont(font(10.5f, true));
+    g.setColour(muted);
+    g.drawText("PICO", line1.removeFromLeft(48), juce::Justification::centredLeft);
+    g.setColour(text);
+    g.setFont(font(12.5f, true));
+    g.drawText(signedDb(dPeak, havePeak), line1, juce::Justification::centredRight);
+    g.setFont(font(10.5f, true));
+    g.setColour(muted);
+    g.drawText("LUFS-S", readout.removeFromLeft(48), juce::Justification::centredLeft);
+    g.setColour(text);
+    g.setFont(font(12.5f, true));
+    g.drawText(signedDb(dLufs, haveLufs), readout, juce::Justification::centredRight);
+
+    auto bar = row.reduced(0, 4).toFloat();
+    g.setColour(line);
+    g.fillRoundedRectangle(bar, 2.f);
+    const float mid = bar.getCentreX();
+    if (haveLufs) {
+        const float frac = juce::jlimit(-1.f, 1.f, dLufs / 12.f);   // bar spans -12 .. +12 dB
+        const float w = std::max(2.f, std::abs(frac) * bar.getWidth() * 0.5f);
+        g.setColour(accent);
+        g.fillRoundedRectangle(frac >= 0 ? mid : mid - w, bar.getY(), w, bar.getHeight(), 2.f);
+    }
+    g.setColour(text.withAlpha(0.7f));
+    g.fillRect(mid - 0.75f, bar.getY() - 1.f, 1.5f, bar.getHeight() + 2.f);
 }
 
 // ================================================================== banner
@@ -1039,7 +1121,7 @@ void MainComponent::paint(Graphics& g) {
 void MainComponent::resized() {
     auto r = getLocalBounds().reduced(24, 18);
     headerArea = r.removeFromTop(84);
-    meters.setBounds(headerArea.removeFromRight(260).withTrimmedTop(4).withHeight(62));
+    meters.setBounds(headerArea.removeFromRight(400).withHeight(80));
     headerArea.removeFromRight(16);
     r.removeFromTop(8);
     if (const int bh = banner.preferredHeight()) {

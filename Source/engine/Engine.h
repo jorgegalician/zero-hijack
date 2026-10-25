@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "Chain.h"
+#include "Loudness.h"
 #include "link/DriverLink.h"
 
 namespace zh::engine {
@@ -34,7 +35,8 @@ struct DeviceInfo {
 };
 
 struct Meters {
-    std::atomic<float> inL{0.f}, inR{0.f}, outL{0.f}, outR{0.f};
+    std::atomic<float> inL{0.f}, inR{0.f}, outL{0.f}, outR{0.f};   // sample peak since last read (linear)
+    std::atomic<float> lufsIn{-200.f}, lufsOut{-200.f};            // short-term loudness, -200 = silence
 };
 
 struct Health {
@@ -149,6 +151,7 @@ private:
 
     HostPlayHead playHead_;
     Meters meters_;
+    ShortTermLoudness loudIn_, loudOut_;
     Health health_;
 };
 

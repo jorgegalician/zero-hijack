@@ -11,17 +11,24 @@ namespace zh::ui {
 // "1,50 ms" for a number of samples at a sample rate (Spanish decimal comma throughout the UI).
 juce::String fmtMs(double samples, double rate);
 
-// Peak meters for the signal entering and leaving the chain.
+// Peak bars, peak readout (max since reset, click to clear) and LUFS-S for the signal entering and leaving the chain.
 class Meters : public juce::Component, private juce::Timer {
 public:
     explicit Meters(app::Core& c);
     void paint(juce::Graphics&) override;
+    void mouseDown(const juce::MouseEvent&) override;
 
 private:
     void timerCallback() override;
     app::Core& core;
     float level[4] = {0, 0, 0, 0}, hold[4] = {0, 0, 0, 0};
     int holdAge[4] = {0, 0, 0, 0};
+    float peakMax[2] = {0, 0};     // linear, per group (entrada, salida), max since click
+    static constexpr int kWin = 30;   // 1 s of timer ticks
+    float peakHist[2][kWin] = {};     // per-tick peaks for the live difference
+    int histPos = 0;
+    float peakRecent[2] = {0, 0};     // max of peakHist, i.e. the last second
+    float lufs[2] = {-200.f, -200.f};
 };
 
 // Coloured notes under the header: what needs the user's attention, and nothing when all is well.

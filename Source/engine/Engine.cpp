@@ -202,6 +202,8 @@ std::string Engine::start() {
     }
     DeviceInfo info = deviceInfo();
     rate_ = info.sampleRate;
+    loudIn_.prepare(rate_);
+    loudOut_.prepare(rate_);
     setDriverRate(rate_);
     requestDriverSafety(safetyFor(info.bufferFrames ? info.bufferFrames : 64));
 
@@ -414,6 +416,7 @@ void Engine::process(AudioBufferList* out, const AudioTimeStamp* outTime) {
     const float pkL = peakOf(mainL_.data(), frames), pkR = peakOf(mainR_.data(), frames);
     raise(meters_.inL, pkL);
     raise(meters_.inR, pkR);
+    meters_.lufsIn.store(loudIn_.process(mainL_.data(), mainR_.data(), frames), std::memory_order_relaxed);
     if (pkL > 1e-5f || pkR > 1e-5f) health_.signalCycles.fetch_add(1, std::memory_order_relaxed);
 
     auto writePair = [&](int pair, const float* l, const float* r) {
@@ -472,6 +475,7 @@ void Engine::process(AudioBufferList* out, const AudioTimeStamp* outTime) {
     writePair(mainPair, mainL_.data(), mainR_.data());
     raise(meters_.outL, peakOf(mainL_.data(), frames));
     raise(meters_.outR, peakOf(mainR_.data(), frames));
+    meters_.lufsOut.store(loudOut_.process(mainL_.data(), mainR_.data(), frames), std::memory_order_relaxed);
 
     playHead_.samples.fetch_add(frames, std::memory_order_relaxed);
     health_.cycles.fetch_add(1, std::memory_order_relaxed);
