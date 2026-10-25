@@ -97,6 +97,16 @@ public:
     Health& health() { return health_; }
     const Health& health() const { return health_; }
 
+    // Global bypass: every plugin is skipped (with its latency) without touching which ones are active. Any thread.
+    void setBypass(bool on) { bypass_.store(on, std::memory_order_relaxed); }
+    bool bypass() const { return bypass_.load(std::memory_order_relaxed); }
+
+    // Per-app gain, applied by the driver to each client before it mixes them. Any thread.
+    // Linear gains keyed by process id; processes not listed play at unity.
+    void setAppGains(const std::vector<std::pair<int, float>>& gains);
+    // Peak of each client process since the last call (linear), as the driver measured it after its gain.
+    std::vector<std::pair<int, float>> takeAppPeaks();
+
     // Size of the chunks the driver is being asked to mix per cycle (set by the smallest client buffer).
     uint32_t driverCycleFrames() const { auto* b = link_.block(); return b ? b->lastCycleFrames.load() : 0; }
 
@@ -168,6 +178,8 @@ private:
     ShortTermLoudness loudIn_, loudOut_;
     Monitor monitor_;
     std::atomic<int> monChannel_{0}, monBand_{0};
+    std::atomic<bool> bypass_{false};
+    std::vector<std::pair<int, float>> appGains_;   // message thread; re-sent to every new driver block
     std::atomic<double> edgeHz_[4] = {{kMonitorEdges[0]}, {kMonitorEdges[1]}, {kMonitorEdges[2]}, {kMonitorEdges[3]}};
     std::atomic<uint32_t> edgeVersion_{1};   // starts at 1 so the first block always loads the stored edges
     uint32_t edgeApplied_ = 0;               // audio thread only

@@ -75,15 +75,28 @@ juce_add_gui_app(ZeroHijackApp
     BUNDLE_ID com.zerohijack.app
     VERSION 0.1.0
     COMPANY_NAME "Zero Hijack"
-    PLIST_TO_MERGE "<key>LSUIElement</key><true/>")
+    ICON_BIG Resources/Icon/AppIcon.png
+    PLIST_TO_MERGE "<plist><dict><key>NSDocumentsFolderUsageDescription</key><string>Algunos plugins guardan sus presets o licencias en Documentos.</string></dict></plist>")
+
+# Geist and Geist Mono (SIL Open Font License, Resources/Fonts/OFL.txt), embedded.
+juce_add_binary_data(ZHFonts SOURCES
+    Resources/Fonts/Geist-Regular.ttf Resources/Fonts/Geist-Medium.ttf Resources/Fonts/Geist-SemiBold.ttf Resources/Fonts/Geist-Bold.ttf
+    Resources/Fonts/GeistMono-Regular.ttf Resources/Fonts/GeistMono-Medium.ttf Resources/Fonts/GeistMono-SemiBold.ttf)
+
+# Shortcuts actions are App Intents, which only Swift can declare; Xcode extracts their metadata into the bundle.
+enable_language(Swift)
+set(ZH_STRINGS Resources/en.lproj/Localizable.strings Resources/es.lproj/Localizable.strings)
+set_source_files_properties(Resources/en.lproj/Localizable.strings PROPERTIES MACOSX_PACKAGE_LOCATION Resources/en.lproj)
+set_source_files_properties(Resources/es.lproj/Localizable.strings PROPERTIES MACOSX_PACKAGE_LOCATION Resources/es.lproj)
 
 target_sources(ZeroHijackApp PRIVATE
+    Source/intents/Intents.swift Source/intents/IntentsBridge.cpp ${ZH_STRINGS}
     Source/app/Main.cpp Source/app/Core.cpp
     Source/engine/Chain.cpp Source/engine/Engine.cpp
     Source/hosting/PluginHost.cpp
     Source/control/HttpServer.cpp
     Source/platform/Platform.mm Source/platform/StatusItem.mm
-    Source/ui/Panels.cpp Source/ui/Look.cpp)
+    Source/ui/MainView.cpp Source/ui/Settings.cpp Source/ui/Browser.cpp Source/ui/Tray.cpp Source/ui/Look.cpp)
 target_include_directories(ZeroHijackApp PRIVATE Source)
 target_compile_definitions(ZeroHijackApp PRIVATE
     JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
@@ -91,9 +104,14 @@ target_compile_definitions(ZeroHijackApp PRIVATE
     JUCE_DISPLAY_SPLASH_SCREEN=0 JUCE_REPORT_APP_USAGE=0
     JUCE_APPLICATION_NAME_STRING="Zero Hijack" JUCE_APPLICATION_VERSION_STRING="0.1.0")
 target_link_libraries(ZeroHijackApp PRIVATE
-    zh_link
+    zh_link ZHFonts
     juce::juce_gui_extra juce::juce_audio_processors juce::juce_audio_basics
     juce::juce_recommended_config_flags
-    "-framework CoreAudio" "-framework CoreAudioKit" "-framework ServiceManagement" "-framework AppKit")
+    "-framework CoreAudio" "-framework CoreAudioKit" "-framework ServiceManagement" "-framework AppKit" "-framework AppIntents")
 set_source_files_properties(Source/platform/StatusItem.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
-set_target_properties(ZeroHijackApp PROPERTIES XCODE_ATTRIBUTE_CODE_SIGN_IDENTITY "-")
+set_target_properties(ZeroHijackApp PROPERTIES
+    XCODE_ATTRIBUTE_CODE_SIGN_IDENTITY "-"
+    XCODE_ATTRIBUTE_SWIFT_VERSION 5.0
+    XCODE_ATTRIBUTE_SWIFT_OBJC_BRIDGING_HEADER "${CMAKE_SOURCE_DIR}/Source/intents/IntentsBridge.h"
+    XCODE_ATTRIBUTE_DEVELOPMENT_LANGUAGE es
+    XCODE_ATTRIBUTE_LOCALIZATION_PREFERS_STRING_CATALOGS NO)

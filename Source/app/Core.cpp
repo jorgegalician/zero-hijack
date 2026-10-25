@@ -56,11 +56,12 @@ void Core::checkPreviousCrash() {
     safeMode_ = true;
     for (auto& id : blocked) {
         host_->known().addToBlacklist(id);
+        blocked_.add(id);
         for (auto it = pending_.begin(); it != pending_.end();) {
             auto xml = juce::parseXML(it->descriptionXml);
             juce::PluginDescription d;
             if (xml && d.loadFromXml(*xml) && d.fileOrIdentifier == id) {
-                lastError_ = u8("«") + d.name + u8("» cerró la app y se ha bloqueado.");
+                lastError_ = d.name;   // shown by the safe-mode banner
                 it = pending_.erase(it);
             } else {
                 ++it;
@@ -68,7 +69,10 @@ void Core::checkPreviousCrash() {
         }
     }
     host_->save();
-    if (lastError_.isEmpty()) lastError_ = u8("La app se cerró de forma inesperada: los plugins vuelven desactivados. Actívalos de uno en uno.");
+    if (lastError_.isEmpty()) lastError_ = tr("La app se cerró de forma inesperada: los plugins vuelven desactivados. Actívalos de uno en uno.",
+                                              "The app quit unexpectedly: plug-ins come back turned off. Turn them on one at a time.");
+    else lastError_ = tr("Modo seguro. Zero Hijack se cerró mientras usaba «", "Safe mode. Zero Hijack quit while using “") + lastError_ +
+                      tr("»; lo hemos bloqueado.", "”; it has been blocked.");
     for (auto& p : pending_) p.active = false;
     marker.deleteFile();
 }
@@ -99,9 +103,7 @@ void Core::start() {
         juce::MessageManager::callAsync([this] { reconcileDelay_ = 2; });   // debounce: act ~0.5 s after the last event
     };
     instantiateSaved();
-
-    http_.stop();
-    httpError_ = http_.start(httpPort_, [this](const control::HttpRequest& r) { return handleHttp(r); });
+    startHttp();
 
     started_ = true;
     restartEngine();
@@ -113,6 +115,9 @@ void Core::start() {
 void Core::startPreview() {
     preview_ = true;
     host_ = std::make_unique<hosting::PluginHost>(dataDir());
+    if (juce::SystemStats::getEnvironmentVariable("ZH_PREVIEW_LANG", {}) == "en") ui_.language = 2;
+    if (juce::SystemStats::getEnvironmentVariable("ZH_PREVIEW_LANG", {}) == "es") ui_.language = 1;
+    applyLanguage();
     engine::Config cfg;
     engine_.setConfig(cfg);
     demoSlots_ = {{1, "Corrección Sennheiser HD 650", "FabFilter Pro-Q 4", "FabFilter", "AudioUnit", true, 0, false},
@@ -120,10 +125,15 @@ void Core::startPreview() {
                   {3, "Sonarworks SoundID Reference", "Sonarworks SoundID Reference", "Sonarworks", "VST3", false, 256, false},
                   {4, "Plugin que no carga", "Plugin que no carga", "Fabricante", "AudioUnit", false, 0, true}};
     platform::AudioApp a;
-    a.name = "Spotify"; a.viaDriver = true; demoApps_.push_back(a);
-    a = {}; a.name = "Brave Browser"; a.viaDriver = true; demoApps_.push_back(a);
-    a = {}; a.name = "Ableton Live"; a.viaInterface = true; demoApps_.push_back(a);
-    a = {}; a.name = "Zoom"; a.otherDevice = "MacBook Pro Speakers"; demoApps_.push_back(a);
+    a.name = "Spotify"; a.bundleID = "com.spotify.client"; a.viaDriver = true; demoApps_.push_back(a);
+    a = {}; a.name = "Brave Browser"; a.bundleID = "com.brave.Browser"; a.viaDriver = true; demoApps_.push_back(a);
+    a = {}; a.name = "Firefox"; a.bundleID = "org.mozilla.firefox"; a.viaDriver = true; demoApps_.push_back(a);
+    a = {}; a.name = "Ableton Live"; a.bundleID = "com.ableton.live"; a.viaInterface = true; demoApps_.push_back(a);
+    a = {}; a.name = "Zoom"; a.bundleID = "us.zoom.xos"; a.otherDevice = "MacBook Pro Speakers"; demoApps_.push_back(a);
+    appPrefs_["Spotify"] = {"com.spotify.client", true, -3.5f, false};
+    appPrefs_["Brave Browser"] = {"com.brave.Browser", true, 0.f, false};
+    appPrefs_[u8("Música")] = {"com.apple.Music", true, 0.f, false};
+    appPrefs_["Firefox"] = {"org.mozilla.firefox", false, -8.f, false};
     chainName_ = u8("Auriculares DT 990");
     chainModified_ = true;
 }
@@ -159,7 +169,7 @@ void Core::restartEngine() {
     engine_.stop();
     const double rate = engine_.probeDevice();
     if (rate == 0) {
-        lastError_ = u8("No encuentro la interfaz de audio. Reintentando…");
+        lastError_ = tr("No encuentro la interfaz de audio. Reintentando…", "Can't find the audio interface. Retrying…");
         changed();
         return;
     }
@@ -290,6 +300,7 @@ void Core::timerCallback() {
         apps_ = std::move(apps);
         conflicts_ = std::move(conf);
     }
+    pushAppGains();   // pids come and go with the apps
 
     if (++saveTicks_ >= 30 || stateDirty_) {
         saveTicks_ = 0;
@@ -326,11 +337,14 @@ void Core::rebuildChainFrom(std::vector<SlotPtr> slots) {
     changed();
 }
 
-void Core::addPlugin(const juce::PluginDescription& d) {
+void Core::addPlugin(const juce::PluginDescription& d, int afterId) {
+    recents_.removeString(d.fileOrIdentifier);
+    recents_.insert(0, d.fileOrIdentifier);
+    while (recents_.size() > 12) recents_.remove(recents_.size() - 1);
     const double rate = engine_.deviceInfo().sampleRate > 0 ? engine_.deviceInfo().sampleRate : 48000.0;
-    host_->instantiate(d, rate, engine::Engine::kMaxBlock, [this, d, rate](std::unique_ptr<juce::AudioPluginInstance> p, const juce::String& err) {
+    host_->instantiate(d, rate, engine::Engine::kMaxBlock, [this, d, rate, afterId](std::unique_ptr<juce::AudioPluginInstance> p, const juce::String& err) {
         if (!p) {
-            lastError_ = "No se pudo cargar " + d.name + ": " + err;
+            lastError_ = tr("No se pudo cargar ", "Couldn't load ") + d.name + ": " + err;
             changed();
             return;
         }
@@ -350,12 +364,56 @@ void Core::addPlugin(const juce::PluginDescription& d) {
             slot->id = nextId_++;
         }
         auto slots = chainCopy()->slots;
-        slots.push_back(slot);
+        auto at = std::find_if(slots.begin(), slots.end(), [&](auto& s) { return s->id == afterId; });
+        slots.insert(at == slots.end() ? slots.end() : at + 1, slot);
         lastError_.clear();
         noteRisk(slot);
         { juce::ScopedLock sl(lock_); chainModified_ = true; }
         rebuildChainFrom(std::move(slots));
     });
+}
+
+void Core::retrySlot(int id) {
+    auto old = findSlot(id);
+    if (!old) return;
+    const double rate = engine_.deviceInfo().sampleRate > 0 ? engine_.deviceInfo().sampleRate : 48000.0;
+    host_->known().removeFromBlacklist(old->description.fileOrIdentifier);
+    host_->instantiate(old->description, rate, engine::Engine::kMaxBlock, [this, old, rate](std::unique_ptr<juce::AudioPluginInstance> p, const juce::String& err) {
+        if (!p) {
+            lastError_ = tr("No se pudo cargar ", "Couldn't load ") + old->description.name + ": " + err;
+            changed();
+            return;
+        }
+        auto slot = std::make_shared<engine::Slot>();
+        slot->id = old->id;
+        slot->description = old->description;
+        slot->name = old->name;
+        slot->alias = old->alias;
+        slot->plugin = std::move(p);
+        slot->plugin->setPlayHead(&engine_.playHead());
+        slot->wantActive.store(old->wantActive.load());
+        if (!slot->prepare(rate, engine::Engine::kMaxBlock).empty()) slot->maxBlock = 0;
+        auto slots = chainCopy()->slots;
+        for (auto& s : slots)
+            if (s->id == old->id) s = slot;
+        lastError_.clear();
+        rebuildChainFrom(std::move(slots));
+    });
+}
+
+void Core::toggleFavoritePlugin(const juce::String& identifier) {
+    if (favorites_.contains(identifier)) favorites_.removeString(identifier);
+    else favorites_.add(identifier);
+    stateDirty_ = true;
+    changed();
+}
+
+void Core::unblockPlugins() {
+    for (auto& id : blocked_) host_->known().removeFromBlacklist(id);
+    blocked_.clear();
+    host_->save();
+    lastError_.clear();
+    changed();
 }
 
 void Core::removeSlot(int id) {
@@ -543,7 +601,7 @@ void Core::saveChain(const juce::String& rawName) {
     auto file = chainFile(name);
     auto tmp = file.withFileExtension("tmp");
     if (!tmp.replaceWithText(juce::JSON::toString(juce::var(root.get())))) {
-        lastError_ = u8("No se pudo guardar la cadena «") + name + u8("».");
+        lastError_ = tr("No se pudo guardar la cadena «", "Couldn't save the chain “") + name + tr("».", "”.");
         changed();
         return;
     }
@@ -640,7 +698,7 @@ void Core::loadChain(const juce::String& rawName) {
     auto parsed = juce::JSON::parse(file);
     auto* obj = parsed.getDynamicObject();
     if (!obj) {
-        lastError_ = u8("No existe la cadena «") + name + u8("».");
+        lastError_ = tr("No existe la cadena «", "There is no chain “") + name + tr("».", "”.");
         changed();
         return;
     }
@@ -680,7 +738,7 @@ void Core::loadChain(const juce::String& rawName) {
     auto result = std::make_shared<std::vector<SlotPtr>>(pending.size());
     auto remaining = std::make_shared<int>(int(pending.size()));
     auto errors = std::make_shared<juce::StringArray>();
-    { juce::ScopedLock sl(lock_); chainLoadStatus_ = u8("Cargando «") + name + u8("»…"); }
+    { juce::ScopedLock sl(lock_); chainLoadStatus_ = tr("Cargando «", "Loading “") + name + tr("»…", "”…"); }
     changed();
 
     auto finish = [this, name, token, result, errors] {
@@ -699,7 +757,7 @@ void Core::loadChain(const juce::String& rawName) {
         juce::PluginDescription d;
         auto xml = juce::parseXML(pending[i].descriptionXml);
         if (!xml || !d.loadFromXml(*xml)) {
-            errors->add(u8("Un plugin de la cadena no se pudo leer."));
+            errors->add(tr("Un plugin de la cadena no se pudo leer.", "A plug-in in the chain couldn't be read."));
             if (--*remaining == 0) finish();
             continue;
         }
@@ -720,11 +778,11 @@ void Core::loadChain(const juce::String& rawName) {
                     slot->wantActive.store(active);
                     (*result)[i] = slot;
                 } else {
-                    errors->add(u8("No se pudo cargar ") + d.name + ": " + err);
+                    errors->add(tr("No se pudo cargar ", "Couldn't load ") + d.name + ": " + err);
                 }
                 {
                     juce::ScopedLock sl(lock_);
-                    chainLoadStatus_ = u8("Cargando «") + name + u8("» (") + juce::String(int(result->size()) - *remaining + 1) + "/" + juce::String(int(result->size())) + u8(")…");
+                    chainLoadStatus_ = tr("Cargando «", "Loading “") + name + tr("» (", "” (") + juce::String(int(result->size()) - *remaining + 1) + "/" + juce::String(int(result->size())) + u8(")…");
                 }
                 if (--*remaining == 0) finish();
                 else changed();
@@ -807,6 +865,140 @@ void Core::regenerateToken() {
     changed();
 }
 
+// ------------------------------------------------------------------ interface, bypass, apps
+
+void Core::applyLanguage() {
+    bool en = ui_.language == 2;
+    if (ui_.language == 0) en = !juce::SystemStats::getDisplayLanguage().startsWithIgnoreCase("es");
+    englishUI() = en;
+}
+
+void Core::setUiPrefs(const UiPrefs& p) {
+    const bool langChanged = p.language != ui_.language;
+    ui_ = p;
+    applyLanguage();
+    stateDirty_ = true;
+    if (langChanged && !lastError_.isEmpty()) lastError_.clear();   // written in the other language
+    changed();
+}
+
+void Core::setBypass(bool on) {
+    engine_.setBypass(on);
+    changed();
+}
+
+void Core::startHttp() {
+    http_.stop();
+    httpError_ = {};
+    if (httpEnabled_) httpError_ = http_.start(httpPort_, [this](const control::HttpRequest& r) { return handleHttp(r); });
+}
+
+void Core::setHttpEnabled(bool on) {
+    httpEnabled_ = on;
+    if (!preview_) startHttp();
+    stateDirty_ = true;
+    changed();
+}
+
+std::vector<AppRow> Core::appRows() const {
+    std::vector<AppRow> pinned, loose;
+    std::map<juce::String, const platform::AudioApp*> playing;
+    const auto apps = audioApps();
+    for (auto& a : apps)
+        if (a.viaDriver) playing[u8(a.name)] = &a;
+    for (auto& [name, p] : appPrefs_) {
+        if (!p.pinned) continue;
+        AppRow r;
+        r.name = name;
+        r.bundleID = p.bundleID;
+        r.pinned = true;
+        r.gainDb = p.gainDb;
+        r.muted = p.muted;
+        if (auto it = playing.find(name); it != playing.end()) { r.playing = r.viaDriver = true; if (r.bundleID.isEmpty()) r.bundleID = u8(it->second->bundleID); }
+        pinned.push_back(r);
+    }
+    for (auto& [name, a] : playing) {
+        auto it = appPrefs_.find(name);
+        if (it != appPrefs_.end() && it->second.pinned) continue;
+        AppRow r;
+        r.name = name;
+        r.bundleID = u8(a->bundleID);
+        r.playing = r.viaDriver = true;
+        if (it != appPrefs_.end()) { r.gainDb = it->second.gainDb; r.muted = it->second.muted; }
+        loose.push_back(r);
+    }
+    pinned.insert(pinned.end(), loose.begin(), loose.end());
+    return pinned;
+}
+
+std::vector<platform::AudioApp> Core::outsideApps() const {
+    std::vector<platform::AudioApp> out;
+    for (auto& a : audioApps())
+        if (!a.viaDriver) out.push_back(a);
+    return out;
+}
+
+void Core::setAppGain(const juce::String& name, float db) {
+    appPrefs_[name].gainDb = juce::jlimit(kAppMinDb, kAppMaxDb, db);
+    pushAppGains();
+    stateDirty_ = true;
+    changed();
+}
+
+void Core::setAppMuted(const juce::String& name, bool muted) {
+    appPrefs_[name].muted = muted;
+    pushAppGains();
+    stateDirty_ = true;
+    changed();
+}
+
+void Core::setAppPinned(const juce::String& name, const juce::String& bundleID, bool pinned) {
+    auto& p = appPrefs_[name];
+    p.pinned = pinned;
+    if (bundleID.isNotEmpty()) p.bundleID = bundleID;
+    stateDirty_ = true;
+    changed();
+}
+
+void Core::pushAppGains() {
+    if (preview_) return;
+    std::vector<std::pair<int, float>> gains;
+    for (auto& a : audioApps()) {
+        auto it = appPrefs_.find(u8(a.name));
+        if (it == appPrefs_.end()) continue;
+        const auto& p = it->second;
+        const float g = p.muted || p.gainDb <= kAppMinDb ? 0.f : juce::Decibels::decibelsToGain(p.gainDb);
+        if (g == 1.f) continue;
+        for (int pid : a.pids) gains.push_back({pid, g});
+    }
+    engine_.setAppGains(gains);
+}
+
+std::map<juce::String, float> Core::takeAppPeaks() {
+    std::map<juce::String, float> out;
+    if (preview_) {
+        const std::pair<const char*, float> demo[] = {{"Spotify", 0.42f}, {"Brave Browser", 0.18f}, {"Firefox", 0.08f}};
+        for (auto& [n, v] : demo) out[n] = v * (0.8f + 0.2f * juce::Random::getSystemRandom().nextFloat());
+        return out;
+    }
+    std::map<int, juce::String> byPid;
+    for (auto& a : audioApps())
+        for (int pid : a.pids) byPid[pid] = u8(a.name);
+    for (auto& [pid, peak] : engine_.takeAppPeaks())
+        if (auto it = byPid.find(pid); it != byPid.end()) out[it->second] = std::max(out[it->second], peak);
+    return out;
+}
+
+bool Core::loadChainRelative(int delta) {
+    juce::StringArray names;
+    for (auto& c : chainInfos()) names.add(c.name);
+    if (names.isEmpty()) return false;
+    int i = names.indexOf(currentChain());
+    i = delta > 0 ? (i + 1) % names.size() : (i <= 0 ? names.size() - 1 : i - 1);
+    loadChain(names[i]);
+    return true;
+}
+
 std::vector<platform::AudioApp> Core::audioApps() const {
     if (preview_) return demoApps_;
     std::lock_guard<std::mutex> g(appsMutex_);
@@ -820,15 +1012,16 @@ std::vector<std::string> Core::conflicts() const {
 
 juce::String Core::statusLine() const {
     using engine::State;
-    if (preview_) return u8("Babyface Pro · 48,0 kHz · buffer 64");
-    auto info = engine_.deviceInfo();
+    auto info = deviceInfo();
+    if (preview_ || engine_.state() == State::Running) {
+        juce::String name = u8(info.name);
+        if (name.contains(" (")) name = name.upToFirstOccurrenceOf(" (", false, false);
+        return name;
+    }
     switch (engine_.state()) {
-    case State::Running:
-        return u8(info.name) + u8(" · ") + juce::String(info.sampleRate / 1000.0, 1).replace(".", ",") + u8(" kHz · buffer ") + juce::String(info.bufferFrames);
-    case State::Stopped: return "Parado";
-    case State::NoDriver: return u8("El driver Zero Hijack no está disponible");
-    case State::NoDevice: return "Interfaz de audio desconectada";
-    default: return "Parado";
+    case State::NoDriver: return tr("El driver Zero Hijack no está disponible", "The Zero Hijack driver isn't available");
+    case State::NoDevice: return tr("Interfaz de audio desconectada", "Audio interface disconnected");
+    default: return tr("Parado", "Stopped");
     }
 }
 
@@ -858,6 +1051,34 @@ void Core::saveState() {
     root->setProperty("nextId", nextId_);
     root->setProperty("chainName", currentChain());
     root->setProperty("chainModified", chainModified());
+    root->setProperty("httpEnabled", httpEnabled_);
+    root->setProperty("favoritePlugins", favorites_.joinIntoString("\n"));
+    root->setProperty("recentPlugins", recents_.joinIntoString("\n"));
+    {
+        juce::DynamicObject::Ptr u = new juce::DynamicObject();
+        u->setProperty("level", 2);   // 2 = the switches below are the user's own (older versions had presets)
+        u->setProperty("language", ui_.language);
+        const std::pair<const char*, bool> flags[] = {
+            {"latencyBreakdown", ui_.latencyBreakdown}, {"samples", ui_.samples}, {"delta", ui_.delta}, {"lufs", ui_.lufs},
+            {"outsideRows", ui_.outsideRows}, {"appLevel", ui_.appLevel}, {"driverHealth", ui_.driverHealth},
+            {"rawCopyInChain", ui_.rawCopyInChain}, {"crossovers", ui_.crossovers}, {"formatMaker", ui_.formatMaker}, {"trayFull", ui_.trayFull}};
+        for (auto& [k, v] : flags) u->setProperty(k, v);
+        root->setProperty("ui", juce::var(u.get()));
+    }
+    {
+        juce::Array<juce::var> apps;
+        for (auto& [name, p] : appPrefs_) {
+            if (!p.pinned && p.gainDb == 0.f && !p.muted) continue;
+            juce::DynamicObject::Ptr a = new juce::DynamicObject();
+            a->setProperty("name", name);
+            a->setProperty("bundleID", p.bundleID);
+            a->setProperty("pinned", p.pinned);
+            a->setProperty("gainDb", p.gainDb);
+            a->setProperty("muted", p.muted);
+            apps.add(juce::var(a.get()));
+        }
+        root->setProperty("apps", apps);
+    }
 
     juce::Array<juce::var> slotsVar;
     {
@@ -919,6 +1140,27 @@ void Core::loadState() {
     chainName_ = o->getProperty("chainName").toString();
     chainModified_ = bool(o->getProperty("chainModified"));
     if (chainName_.isNotEmpty() && !chainFile(chainName_).existsAsFile()) chainName_ = {};
+    httpEnabled_ = bool(o->getProperty("httpEnabled"));
+    favorites_ = juce::StringArray::fromLines(o->getProperty("favoritePlugins").toString());
+    favorites_.removeEmptyStrings();
+    recents_ = juce::StringArray::fromLines(o->getProperty("recentPlugins").toString());
+    recents_.removeEmptyStrings();
+    if (auto* u = o->getProperty("ui").getDynamicObject()) {
+        ui_.language = int(u->getProperty("language"));
+        // Saved under the old Essential / Expert presets the switches were not chosen: start from everything shown.
+        const bool chosen = int(u->getProperty("level")) == 2;
+        auto flag = [&](const char* k, bool& v) { if (chosen && u->hasProperty(k)) v = bool(u->getProperty(k)); };
+        flag("latencyBreakdown", ui_.latencyBreakdown); flag("samples", ui_.samples); flag("delta", ui_.delta); flag("lufs", ui_.lufs);
+        flag("outsideRows", ui_.outsideRows); flag("appLevel", ui_.appLevel); flag("driverHealth", ui_.driverHealth);
+        flag("rawCopyInChain", ui_.rawCopyInChain); flag("crossovers", ui_.crossovers); flag("formatMaker", ui_.formatMaker); flag("trayFull", ui_.trayFull);
+    }
+    applyLanguage();
+    if (auto* arr = o->getProperty("apps").getArray())
+        for (auto& a : *arr) {
+            const juce::String name = a["name"].toString();
+            if (name.isEmpty()) continue;
+            appPrefs_[name] = {a["bundleID"].toString(), bool(a["pinned"]), float(double(a["gainDb"])), bool(a["muted"])};
+        }
 
     if (auto* arr = o->getProperty("slots").getArray())
         for (auto& sv : *arr) {
@@ -971,7 +1213,7 @@ void Core::instantiateSaved() {
                 slot->wet = saved.active ? 1.f : 0.f;
                 (*loaded)[saved.id] = slot;
             } else {
-                lastError_ = "No se pudo recuperar " + d.name + ": " + err;
+                lastError_ = tr("No se pudo recuperar ", "Couldn't restore ") + d.name + ": " + err;
             }
             if (--*counter == 0) finish();
         });
@@ -1023,6 +1265,7 @@ juce::String Core::statusJson() const {
     for (auto& c : chainInfos()) chainsVar.add(c.name);
     o->setProperty("chain", currentChain());
     o->setProperty("chainModified", chainModified());
+    o->setProperty("bypass", bypass());
     o->setProperty("monitorChannel", monitorChannel());
     o->setProperty("monitorBand", monitorBand());
     {
@@ -1069,6 +1312,8 @@ control::HttpResponse Core::handleHttp(const control::HttpRequest& r) {
     if (parts.size() == 1 && parts[0] == "status") { res.body = statusJson().toStdString(); return res; }
     if (parts.size() == 2 && parts[0] == "all" && (parts[1] == "on" || parts[1] == "off")) {
         setAllActive(parts[1] == "on");
+    } else if (parts.size() == 2 && parts[0] == "bypass" && (parts[1] == "on" || parts[1] == "off" || parts[1] == "toggle")) {
+        setBypass(parts[1] == "toggle" ? !bypass() : parts[1] == "on");
     } else if ((parts.size() == 3 || parts.size() == 4) && parts[0] == "plugin" && parts[2] == "alias") {
         const int id = parts[1].getIntValue();
         if (!findSlot(id)) return err(404, "plugin");

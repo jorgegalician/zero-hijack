@@ -12,9 +12,22 @@ namespace zh::shared {
 
 inline constexpr const char* kServiceName = "com.zerohijack.driver";
 inline constexpr uint32_t kMagic = 0x5A485342;          // 'ZHSB'
-inline constexpr uint32_t kVersion = 3;
+inline constexpr uint32_t kVersion = 4;
 inline constexpr uint32_t kRingFrames = 1u << 15;       // power of two
 inline constexpr uint32_t kChannels = 2;
+inline constexpr uint32_t kMaxClients = 64;             // per-process gain and level tables
+
+// Gain the app wants for one process (pid 0 = free entry). Written by the app: gain first, then pid.
+struct AppGain {
+    std::atomic<int32_t> pid;
+    std::atomic<uint32_t> gainBits;                     // bit pattern of a float, linear
+};
+
+// Peak of one client of the device since the app last took it. Written by the driver, reset by the app.
+struct ClientPeak {
+    std::atomic<int32_t> pid;
+    std::atomic<uint32_t> peakBits;                     // bit pattern of a float, linear, after the gain
+};
 
 struct alignas(128) Block {
     // --- written once by the app before the block is handed over
@@ -40,6 +53,10 @@ struct alignas(128) Block {
     std::atomic<uint64_t> cyclesWritten;
     std::atomic<uint32_t> lastCycleFrames;              // size of the last WriteMix chunk
     std::atomic<uint32_t> appliedSafety;                // safety offset the device currently declares
+
+    // --- per-app volume: the driver scales each client before mixing and measures it
+    alignas(128) AppGain gains[kMaxClients];            // written by the app
+    alignas(128) ClientPeak peaks[kMaxClients];         // written by the driver
 
     alignas(128) float ring[kRingFrames * kChannels];
 };

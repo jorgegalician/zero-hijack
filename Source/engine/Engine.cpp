@@ -189,6 +189,7 @@ std::string Engine::start() {
         state_ = State::NoDriver;
         return err;
     }
+    setAppGains(std::vector<std::pair<int, float>>(appGains_));   // a fresh block starts with an empty table
     if (uint32_t want = config().bufferFrames) {
         // Held for as long as this process lives, which is how a DAW at 64 samples drives the interface too.
         AudioObjectPropertyAddress ba{kAudioDevicePropertyBufferFrameSize, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
@@ -274,6 +275,38 @@ void Engine::stop() {
     proc_ = nullptr;
     link_.detach();
     state_ = State::Stopped;
+}
+
+void Engine::setAppGains(const std::vector<std::pair<int, float>>& gains) {
+    appGains_ = gains;
+    auto* b = link_.block();
+    if (!b) return;
+    size_t i = 0;
+    for (auto& [pid, gain] : gains) {
+        if (i == shared::kMaxClients) break;
+        uint32_t bits;
+        std::memcpy(&bits, &gain, sizeof bits);
+        auto& e = b->gains[i++];
+        if (e.pid.load(std::memory_order_relaxed) != pid) e.pid.store(0, std::memory_order_release);
+        e.gainBits.store(bits, std::memory_order_relaxed);
+        e.pid.store(pid, std::memory_order_release);
+    }
+    for (; i < shared::kMaxClients; ++i) b->gains[i].pid.store(0, std::memory_order_release);
+}
+
+std::vector<std::pair<int, float>> Engine::takeAppPeaks() {
+    std::vector<std::pair<int, float>> out;
+    auto* b = link_.block();
+    if (!b) return out;
+    for (auto& p : b->peaks) {
+        const int pid = p.pid.load(std::memory_order_relaxed);
+        if (pid == 0) continue;
+        const uint32_t bits = p.peakBits.exchange(0, std::memory_order_acq_rel);
+        float v;
+        std::memcpy(&v, &bits, sizeof v);
+        out.push_back({pid, v});
+    }
+    return out;
 }
 
 void Engine::publishChain(std::shared_ptr<Chain> chain) {
@@ -445,9 +478,10 @@ void Engine::process(AudioBufferList* out, const AudioTimeStamp* outTime) {
     } while (chain != current_.load(std::memory_order_seq_cst));
     if (chain) {
         const float step = float(1.0 / (0.005 * rate_));   // 5 ms bypass fade
+        const bool bypass = bypass_.load(std::memory_order_relaxed);
         for (const SlotPtr& sp : chain->slots) {
             Slot& s = *sp;
-            const float target = s.wantActive.load(std::memory_order_relaxed) ? 1.f : 0.f;
+            const float target = !bypass && s.wantActive.load(std::memory_order_relaxed) ? 1.f : 0.f;
             if (s.wet == 0.f && target == 0.f) continue;   // bypassed: no processing, no plugin latency
             if (!s.plugin || s.maxBlock < frames) continue;
             std::memcpy(s.work.getWritePointer(0), mainL_.data(), size_t(frames) * sizeof(float));

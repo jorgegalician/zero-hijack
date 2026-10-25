@@ -2,64 +2,30 @@
 
 #import <AppKit/AppKit.h>
 
-// Receives the menu's "about to open" and item clicks.
-@interface ZHStatusMenuTarget : NSObject <NSMenuDelegate>
-@property(nonatomic, assign) zh::platform::StatusItem::Builder* builder;
-@property(nonatomic, assign) std::vector<std::function<void()>>* actions;
-@property(nonatomic, weak) NSMenu* rootMenu;
-- (void)fire:(NSMenuItem*)sender;
-- (void)fill:(NSMenu*)menu with:(const std::vector<zh::platform::MenuEntry>&)entries;
+// Receives the item's clicks.
+@interface ZHStatusTarget : NSObject
+@property(nonatomic, assign) zh::platform::StatusItem::ClickHandler* handler;
+- (void)clicked:(NSStatusBarButton*)sender;
 @end
 
-@implementation ZHStatusMenuTarget
-- (void)fill:(NSMenu*)menu with:(const std::vector<zh::platform::MenuEntry>&)entries {
-    for (auto& e : entries) {
-        if (e.separator) {
-            [menu addItem:[NSMenuItem separatorItem]];
-            continue;
-        }
-        NSString* title = [NSString stringWithUTF8String:e.title.c_str()];
-        if (!e.children.empty()) {
-            NSMenuItem* item = [[NSMenuItem alloc] initWithTitle:title action:nil keyEquivalent:@""];
-            NSMenu* sub = [[NSMenu alloc] initWithTitle:title];
-            sub.autoenablesItems = NO;
-            [self fill:sub with:e.children];
-            item.submenu = sub;
-            [menu addItem:item];
-            continue;
-        }
-        NSMenuItem* item = [[NSMenuItem alloc] initWithTitle:title action:e.action ? @selector(fire:) : nil keyEquivalent:@""];
-        item.target = self;
-        item.tag = NSInteger(self.actions->size());
-        self.actions->push_back(e.action);
-        item.enabled = e.enabled && e.action != nullptr;
-        item.state = e.checked ? NSControlStateValueOn : NSControlStateValueOff;
-        [menu addItem:item];
-    }
-}
-- (void)menuNeedsUpdate:(NSMenu*)menu {
-    if (menu != self.rootMenu) return;   // submenus are filled together with the root
-    [menu removeAllItems];
-    self.actions->clear();
-    [self fill:menu with:(*self.builder)()];
-}
-- (void)fire:(NSMenuItem*)sender {
-    const size_t i = size_t(sender.tag);
-    if (i < self.actions->size() && (*self.actions)[i]) {
-        auto action = (*self.actions)[i];   // the menu is rebuilt on the next open; keep this call self-contained
-        action();
-    }
+@implementation ZHStatusTarget
+- (void)clicked:(NSStatusBarButton*)sender {
+    if (!self.handler || !*self.handler) return;
+    NSRect r = [sender.window convertRectToScreen:[sender convertRect:sender.bounds toView:nil]];
+    // Cocoa screens grow upwards from the bottom of the main screen; JUCE's grow downwards from its top.
+    const CGFloat mainH = NSScreen.screens.firstObject.frame.size.height;
+    (*self.handler)(int(r.origin.x), int(mainH - r.origin.y - r.size.height), int(r.size.width), int(r.size.height));
 }
 @end
 
 namespace zh::platform {
 
 struct StatusItem::Impl {
-    Builder builder;
-    std::vector<std::function<void()>> actions;
+    ClickHandler handler;
     NSStatusItem* item = nil;
-    NSMenu* menu = nil;
-    ZHStatusMenuTarget* target = nil;
+    ZHStatusTarget* target = nil;
+    id monitor = nil;
+    std::function<void()> onOutside;
 };
 
 namespace {
@@ -80,40 +46,50 @@ NSImage* makeIcon() {
 }
 }  // namespace
 
-StatusItem::StatusItem(Builder builder) : impl(std::make_unique<Impl>()) {
-    impl->builder = std::move(builder);
-    impl->target = [ZHStatusMenuTarget new];
-    impl->target.builder = &impl->builder;
-    impl->target.actions = &impl->actions;
+StatusItem::StatusItem(ClickHandler onClick) : impl(std::make_unique<Impl>()) {
+    impl->handler = std::move(onClick);
+    impl->target = [ZHStatusTarget new];
+    impl->target.handler = &impl->handler;
 
-    impl->item = [NSStatusBar.systemStatusBar statusItemWithLength:NSSquareStatusItemLength];
+    impl->item = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
     impl->item.button.image = makeIcon();
+    impl->item.button.imagePosition = NSImageLeading;
     impl->item.button.toolTip = @"Zero Hijack";
+    impl->item.button.target = impl->target;
+    impl->item.button.action = @selector(clicked:);
+    [impl->item.button sendActionOn:NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown];
     impl->item.autosaveName = @"com.zerohijack.statusitem";   // menu-bar managers (Bartender, Ice) remember it
     impl->item.visible = YES;
-
-    impl->menu = [[NSMenu alloc] initWithTitle:@"Zero Hijack"];
-    impl->menu.delegate = impl->target;
-    impl->menu.autoenablesItems = NO;
-    impl->target.rootMenu = impl->menu;
-    [impl->target menuNeedsUpdate:impl->menu];   // never empty, even before the first open
-    impl->item.menu = impl->menu;
 }
 
 StatusItem::~StatusItem() {
+    stopWatching();
     if (impl->item) [NSStatusBar.systemStatusBar removeStatusItem:impl->item];
 }
 
-std::vector<std::string> StatusItem::currentTitles() const {
-    std::vector<std::string> titles;
-    std::function<void(const std::vector<MenuEntry>&, const std::string&)> walk = [&](const std::vector<MenuEntry>& entries, const std::string& indent) {
-        for (auto& e : entries) {
-            titles.push_back(e.separator ? "---" : indent + (e.checked ? "✓ " : "") + e.title + (e.children.empty() ? "" : " ▸"));
-            walk(e.children, indent + "    ");
-        }
-    };
-    walk(impl->builder(), "");
-    return titles;
+void StatusItem::setTitle(const std::string& title) {
+    NSString* t = [NSString stringWithUTF8String:title.c_str()];
+    if ([impl->item.button.title isEqualToString:t]) return;
+    NSFont* f = [NSFont monospacedDigitSystemFontOfSize:12 weight:NSFontWeightSemibold];
+    impl->item.button.attributedTitle = [[NSAttributedString alloc] initWithString:t.length ? [@" " stringByAppendingString:t] : @""
+                                                                        attributes:@{NSFontAttributeName : f}];
+}
+
+void StatusItem::watchOutsideClicks(std::function<void()> onOutside) {
+    stopWatching();
+    impl->onOutside = std::move(onOutside);
+    Impl* p = impl.get();
+    impl->monitor = [NSEvent addGlobalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown
+                                                           handler:^(NSEvent*) {
+                                                               auto f = p->onOutside;
+                                                               if (f) dispatch_async(dispatch_get_main_queue(), ^{ f(); });
+                                                           }];
+}
+
+void StatusItem::stopWatching() {
+    if (impl->monitor) [NSEvent removeMonitor:impl->monitor];
+    impl->monitor = nil;
+    impl->onOutside = nullptr;
 }
 
 }  // namespace zh::platform

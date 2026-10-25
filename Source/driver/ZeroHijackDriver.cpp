@@ -47,6 +47,25 @@ double gTicksPerSecond = 1e9;
 
 std::atomic<Block*> gBlock{nullptr};
 
+// Clients of the device (one per stream a process opens), so the IO thread can map a client to its process.
+struct Client {
+    std::atomic<UInt32> id{0};   // 0 = free
+    std::atomic<pid_t> pid{0};
+    float gain = 1.f;            // IO thread only: last gain applied, ramped towards the wanted one
+};
+Client gClients[kMaxClients];
+
+float floatFromBits(uint32_t b) {
+    float f;
+    std::memcpy(&f, &b, sizeof f);
+    return f;
+}
+uint32_t bitsFromFloat(float f) {
+    uint32_t b;
+    std::memcpy(&b, &f, sizeof b);
+    return b;
+}
+
 double hostTicksPerFrame(double rate) { return gTicksPerSecond / rate; }
 
 double fromBits(uint64_t b) {
@@ -301,10 +320,21 @@ OSStatus CreateDevice(AudioServerPlugInDriverRef, CFDictionaryRef, const AudioSe
     return kAudioHardwareUnsupportedOperationError;
 }
 OSStatus DestroyDevice(AudioServerPlugInDriverRef, AudioObjectID) { return kAudioHardwareUnsupportedOperationError; }
-OSStatus AddDeviceClient(AudioServerPlugInDriverRef, AudioObjectID, const AudioServerPlugInClientInfo*) {
+OSStatus AddDeviceClient(AudioServerPlugInDriverRef, AudioObjectID, const AudioServerPlugInClientInfo* info) {
+    if (!info) return kAudioHardwareNoError;
+    for (auto& c : gClients) {
+        UInt32 expected = 0;
+        if (c.id.load() != 0) continue;
+        c.pid.store(info->mProcessID);
+        c.gain = 1.f;
+        if (c.id.compare_exchange_strong(expected, info->mClientID)) break;
+    }
     return kAudioHardwareNoError;
 }
-OSStatus RemoveDeviceClient(AudioServerPlugInDriverRef, AudioObjectID, const AudioServerPlugInClientInfo*) {
+OSStatus RemoveDeviceClient(AudioServerPlugInDriverRef, AudioObjectID, const AudioServerPlugInClientInfo* info) {
+    if (!info) return kAudioHardwareNoError;
+    for (auto& c : gClients)
+        if (c.id.load() == info->mClientID) c.id.store(0);
     return kAudioHardwareNoError;
 }
 
@@ -469,7 +499,7 @@ OSStatus GetZeroTimeStamp(AudioServerPlugInDriverRef, AudioObjectID dev, UInt32,
 
 OSStatus WillDoIOOperation(AudioServerPlugInDriverRef, AudioObjectID, UInt32, UInt32 op, Boolean* willDo,
                            Boolean* inPlace) {
-    *willDo = op == kAudioServerPlugInIOOperationWriteMix;
+    *willDo = op == kAudioServerPlugInIOOperationWriteMix || op == kAudioServerPlugInIOOperationProcessOutput;
     *inPlace = true;
     return kAudioHardwareNoError;
 }
@@ -480,11 +510,53 @@ OSStatus EndIOOperation(AudioServerPlugInDriverRef, AudioObjectID, UInt32, UInt3
     return kAudioHardwareNoError;
 }
 
-OSStatus DoIOOperation(AudioServerPlugInDriverRef, AudioObjectID, AudioObjectID, UInt32, UInt32 op, UInt32 frames,
+// One client's audio before the mix: apply the gain the app set for its process and measure the result.
+void processClient(Block* b, UInt32 clientID, float* data, UInt32 frames) {
+    int slot = -1;
+    for (int i = 0; i < int(kMaxClients); ++i)
+        if (gClients[i].id.load(std::memory_order_relaxed) == clientID) { slot = i; break; }
+    if (slot < 0) return;
+    Client& c = gClients[slot];
+    const pid_t pid = c.pid.load(std::memory_order_relaxed);
+    float want = 1.f;
+    for (auto& g : b->gains)
+        if (g.pid.load(std::memory_order_acquire) == pid) { want = floatFromBits(g.gainBits.load(std::memory_order_relaxed)); break; }
+    if (!(want >= 0.f && want <= 8.f)) want = 1.f;
+
+    float peak = 0.f;
+    if (want == 1.f && c.gain == 1.f) {
+        for (UInt32 i = 0; i < frames * kChannels; ++i) peak = std::max(peak, std::fabs(data[i]));
+    } else {
+        // Ramp over the buffer so a volume change never clicks.
+        const float from = c.gain, step = frames ? (want - from) / float(frames) : 0.f;
+        for (UInt32 f = 0; f < frames; ++f) {
+            const float g = from + step * float(f + 1);
+            for (UInt32 ch = 0; ch < kChannels; ++ch) {
+                float& v = data[f * kChannels + ch];
+                v *= g;
+                peak = std::max(peak, std::fabs(v));
+            }
+        }
+        c.gain = want;
+    }
+    ClientPeak& p = b->peaks[slot];
+    if (p.pid.load(std::memory_order_relaxed) != pid) {
+        p.pid.store(pid, std::memory_order_relaxed);
+        p.peakBits.store(bitsFromFloat(peak), std::memory_order_release);
+    } else if (peak > floatFromBits(p.peakBits.load(std::memory_order_relaxed))) {
+        p.peakBits.store(bitsFromFloat(peak), std::memory_order_release);
+    }
+}
+
+OSStatus DoIOOperation(AudioServerPlugInDriverRef, AudioObjectID, AudioObjectID, UInt32 clientID, UInt32 op, UInt32 frames,
                        const AudioServerPlugInIOCycleInfo* info, void* main, void*) {
-    if (op != kAudioServerPlugInIOOperationWriteMix) return kAudioHardwareNoError;
     Block* b = gBlock.load(std::memory_order_acquire);
     if (!b || !main) return kAudioHardwareNoError;
+    if (op == kAudioServerPlugInIOOperationProcessOutput) {
+        processClient(b, clientID, static_cast<float*>(main), frames);
+        return kAudioHardwareNoError;
+    }
+    if (op != kAudioServerPlugInIOOperationWriteMix) return kAudioHardwareNoError;
 
     const float* in = static_cast<const float*>(main);
     int64_t start = int64_t(info->mOutputTime.mSampleTime);

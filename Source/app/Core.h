@@ -27,6 +27,24 @@ struct MeterSettings {
     int rangeDb = 60;                 // the bars span -rangeDb .. 0 dBFS
 };
 
+// What the interface shows: everything by default, each piece can be hidden in Settings. Hiding something never
+// turns it off: it is still measured and applied.
+struct UiPrefs {
+    int language = 0;   // 0 as the system, 1 Spanish, 2 English
+    bool latencyBreakdown = true, samples = true, delta = true, lufs = true, outsideRows = true, appLevel = true;
+    bool driverHealth = false, rawCopyInChain = true, crossovers = false, formatMaker = true, trayFull = true;
+};
+
+// An app in the volume list: pinned ones stay listed while silent; others show while they play.
+struct AppRow {
+    juce::String name, bundleID;
+    bool playing = false;    // producing audio right now
+    bool pinned = false;
+    bool viaDriver = false;  // its audio goes through Zero Hijack
+    float gainDb = 0.f;      // -60 or below is silence
+    bool muted = false;
+};
+
 struct SlotView {
     int id;
     std::string name;         // what the UI shows: the alias when there is one
@@ -49,7 +67,8 @@ public:
     void shutdown();
 
     // ---- chain (message thread unless noted)
-    void addPlugin(const juce::PluginDescription& d);
+    void addPlugin(const juce::PluginDescription& d, int afterId = -1);   // -1: at the end
+    void retrySlot(int id);   // loads a failed plugin again, in place
     void removeSlot(int id);
     void moveSlot(int id, int delta);
     void setAlias(int id, const juce::String& alias);   // empty restores the plugin's own name
@@ -58,6 +77,15 @@ public:
     bool toggleActive(int id);             // any thread; returns the new state
     void setAllActive(bool active);        // any thread
     std::vector<SlotView> slots() const;   // any thread
+
+    // ---- plugin browser
+    juce::StringArray favoritePlugins() const { return favorites_; }   // fileOrIdentifier
+    juce::StringArray recentPlugins() const { return recents_; }       // most recent first
+    void toggleFavoritePlugin(const juce::String& identifier);
+
+    // ---- safe mode: plugins blocked after they took the app down
+    bool safeMode() const { return !blocked_.isEmpty(); }
+    void unblockPlugins();
     int totalLatencySamples() const;       // active plugins only; any thread
 
     // ---- isolated listening (main output, after the whole chain; never persisted)
@@ -66,6 +94,30 @@ public:
     void toggleMonitor(const juce::String& name);   // any thread
     juce::String monitorChannel() const;            // "" when stereo
     juce::String monitorBand() const;               // "" when full range
+
+    // ---- global bypass: audio skips every plugin (and their latency), which plugins are active is kept
+    void setBypass(bool on);   // any thread
+    bool bypass() const { return engine_.bypass(); }
+
+    // ---- per-app volume, applied by the driver before the chain (message thread)
+    std::vector<AppRow> appRows() const;                    // pinned first, then other apps playing into Zero Hijack
+    std::vector<platform::AudioApp> outsideApps() const;    // playing, but not through Zero Hijack
+    void setAppGain(const juce::String& name, float db);
+    void setAppMuted(const juce::String& name, bool muted);
+    void setAppPinned(const juce::String& name, const juce::String& bundleID, bool pinned);
+    std::map<juce::String, float> takeAppPeaks();           // linear peak per app since the last call
+    static constexpr float kAppMinDb = -60.f, kAppMaxDb = 12.f;
+
+    // ---- interface preferences
+    UiPrefs uiPrefs() const { return ui_; }
+    void setUiPrefs(const UiPrefs& p);   // also applies the language at once
+
+    // ---- control by URL (the local HTTP server), off unless turned on
+    bool httpEnabled() const { return httpEnabled_; }
+    void setHttpEnabled(bool on);
+
+    // ---- what Shortcuts actions call (message thread). Return false when there is nothing to do it to.
+    bool loadChainRelative(int delta);   // +1 next, -1 previous saved chain
 
     // ---- saved chains: the plugins, their order, which are active and their exact settings
     void saveChain(const juce::String& name);
@@ -141,6 +193,9 @@ private:
     void instantiateSaved();
     control::HttpResponse handleHttp(const control::HttpRequest& r);
     void changed();   // any thread: notifies listeners on the message thread
+    void pushAppGains();
+    void applyLanguage();
+    void startHttp();
     juce::File dataDir() const;
     engine::SlotPtr findSlot(int id) const;
 
@@ -190,6 +245,12 @@ private:
     bool safeMode_ = false;
     juce::StringArray riskLog_;   // "identifier|unix-seconds" of recent activations
     bool stateDirty_ = false;
+
+    struct AppPref { juce::String bundleID; bool pinned = false; float gainDb = 0.f; bool muted = false; };
+    std::map<juce::String, AppPref> appPrefs_;   // by app name
+    UiPrefs ui_;
+    bool httpEnabled_ = false;
+    juce::StringArray favorites_, recents_, blocked_;
 };
 
 }  // namespace zh::app

@@ -1,0 +1,1646 @@
+#include "Panels.h"
+#include "Views.h"
+
+#include <cmath>
+
+#include "platform/Platform.h"
+
+namespace zh::ui {
+
+using juce::Graphics;
+using juce::String;
+using namespace pal;
+
+// ================================================================== shared helpers
+
+String fmtMs(double samples, double rate) {
+    if (rate <= 0) return u8("—");
+    const double ms = 1000.0 * samples / rate;
+    return num(ms, ms < 10 ? 2 : 1) + " ms";
+}
+
+String fmtRate(double rate) {
+    const double k = rate / 1000.0;
+    return num(k, std::abs(k - std::round(k)) < 0.01 ? 0 : 1) + " kHz";
+}
+
+String fmtGain(float db, bool muted) {
+    if (muted || db <= app::Core::kAppMinDb) return u8("−∞ dB");
+    return (db > 0.04f ? "+" : "") + num(db, 1) + " dB";
+}
+
+juce::Image appIcon(const String& bundleID, const String&) {
+    static std::map<String, juce::Image> cache;
+    if (auto it = cache.find(bundleID); it != cache.end()) return it->second;
+    juce::Image img;
+    const auto png = platform::appIconPNG(bundleID.toStdString(), 64);
+    if (!png.empty()) img = juce::ImageFileFormat::loadFrom(png.data(), png.size());
+    cache[bundleID] = img;
+    return img;
+}
+
+void drawAppIcon(Graphics& g, const String& bundleID, const String& name, juce::Rectangle<float> r) {
+    auto img = appIcon(bundleID, name);
+    if (img.isValid()) {
+        g.drawImage(img, r, juce::RectanglePlacement::centred);
+        return;
+    }
+    g.setColour(control);
+    g.fillRoundedRectangle(r.reduced(1.f), 6.f);
+    g.setColour(dim);
+    g.setFont(fonts::sans(13.f, 600));
+    g.drawText(name.substring(0, 1).toUpperCase(), r, juce::Justification::centred);
+}
+
+namespace {
+
+String deviceShort(const app::Core& core) {
+    String n = u8(core.deviceInfo().name);
+    if (n.contains(" (")) n = n.upToFirstOccurrenceOf(" (", false, false);
+    return n.isEmpty() ? tr("la interfaz", "the interface") : n;
+}
+
+String pairName(int first) { return tr("Salidas ", "Outputs ") + String(first + 1) + "/" + String(first + 2); }
+
+String samplesText(double n) { return String(juce::roundToInt(n)) + tr(" muestras", " samples"); }
+
+// Asks for a name in a small modal dialog.
+void askText(const String& title, const String& message, const String& initial, std::function<void(String)> done) {
+    auto* w = new juce::AlertWindow(title, message, juce::MessageBoxIconType::NoIcon);
+    w->addTextEditor("v", initial, {});
+    w->addButton(tr("Guardar", "Save"), 1, juce::KeyPress(juce::KeyPress::returnKey));
+    w->addButton(tr("Cancelar", "Cancel"), 0, juce::KeyPress(juce::KeyPress::escapeKey));
+    w->enterModalState(true, juce::ModalCallbackFunction::create([w, done](int r) { if (r == 1) done(w->getTextEditorContents("v")); }), true);
+}
+
+void routingHelp(const String& app) {
+    juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::InfoIcon, tr("Cómo enrutarla", "How to route it"),
+        (app.isEmpty() ? tr("Esas apps", "Those apps") : app) +
+        tr(" tienen elegida otra salida de audio. En sus ajustes de audio elige «Zero Hijack» como salida (o «Predeterminada del sistema») "
+           "y su sonido pasará por la cadena.",
+           " use a different audio output. In their audio settings choose “Zero Hijack” as the output (or “System default”) "
+           "and their sound will go through the chain."));
+}
+
+// ================================================================== header
+
+class Header : public juce::Component {
+public:
+    explicit Header(app::Core& c) : core(c) {
+        for (auto* b : {&bypass, &settings}) addAndMakeVisible(*b);
+        makeIconButton(settings, icons::sliders);
+        bypass.onClick = [this] { core.setBypass(!core.bypass()); };
+        bypass.setClickingTogglesState(false);
+        addAndMakeVisible(cutsHit);
+        cutsHit.setMouseCursor(juce::MouseCursor::PointingHandCursor);
+        cutsHit.onClick = [this] { core.resetCounters(); };
+        cutsHit.setAlpha(0.f);
+        bypass.setButtonText("BYPASS");
+        bypass.setAlpha(0.f);   // the face is painted by the header; the button only takes the clicks
+    }
+    std::function<void()> onSettings;
+
+    void update() {
+        prefs = core.uiPrefs();
+        const auto info = core.deviceInfo();
+        rate = info.sampleRate > 0 ? info.sampleRate : 48000.0;
+        device = core.statusLine();
+        running = core.running();
+        detail = running ? fmtRate(rate) + u8(" · ") + String(info.bufferFrames) + tr(" muestras", " samples") : String();
+        chainSamples = core.totalLatencySamples();
+        driverSamples = core.driverAddedFrames();
+        late = core.engine().health().late.load();
+        bypassOn = core.bypass();
+        settings.setTooltip(tr("Ajustes", "Settings"));
+        cutsHit.setVisible(prefs.latencyBreakdown);
+        cutsHit.setTooltip(tr("Cortes: veces que el audio llegó tarde a la interfaz. Pulsa para ponerlo a cero.",
+                              "Dropouts: times audio reached the interface late. Click to reset."));
+        bypass.setTooltip(tr("El audio pasa sin plugins y sin su latencia", "Audio passes without plug-ins and without their latency"));
+        resized();
+        repaint();
+    }
+
+    void paint(Graphics& g) override {
+        g.fillAll(bar);
+        g.setColour(edge);
+        g.fillRect(0, getHeight() - 1, getWidth(), 1);
+        // Device status.
+        const auto dot = statusArea.withSizeKeepingCentre(8, 8).withX(statusArea.getX()).toFloat();
+        const juce::Colour dc = running ? green : core.engine().state() == engine::State::NoDevice ? fainter : warn;
+        if (running) { g.setColour(green.withAlpha(0.35f)); g.fillEllipse(dot.expanded(3.f)); }
+        g.setColour(dc);
+        g.fillEllipse(dot);
+        auto t = statusArea.withTrimmedLeft(20);
+        g.setColour(text);
+        g.setFont(fonts::sans(14.f, 600));
+        g.drawText(device, t.withHeight(t.getHeight() / 2 + (detail.isEmpty() ? t.getHeight() / 2 : 0)).withTrimmedTop(detail.isEmpty() ? 0 : 6),
+                   detail.isEmpty() ? juce::Justification::centredLeft : juce::Justification::bottomLeft, true);
+        if (detail.isNotEmpty()) {
+            g.setColour(muted);
+            g.setFont(fonts::mono(12.f));
+            g.drawText(detail, t.withTrimmedTop(t.getHeight() / 2 + 2), juce::Justification::topLeft, true);
+        }
+
+        const double total = chainSamples + driverSamples;
+        const bool high = total * 1000.0 / rate >= 3.0;
+        if (prefs.latencyBreakdown) {
+            int x = statsArea.getX();
+            auto stat = [&](const String& cap, const String& v, const String& unit, juce::Colour c, bool big) {
+                const int w = big ? 96 : 72;
+                drawLabel(g, cap, {x, statsArea.getY(), w, 14});
+                auto vr = juce::Rectangle<int>(x, statsArea.getY() + 16, w, 26);
+                g.setColour(c);
+                g.setFont(fonts::mono(big ? 22.f : 15.f, 600));
+                g.drawText(v, vr, juce::Justification::bottomLeft);
+                if (unit.isNotEmpty()) {
+                    const int vw = textWidth(fonts::mono(big ? 22.f : 15.f, 600), v);
+                    g.setColour(big && high ? warnDim : muted);
+                    g.setFont(fonts::mono(big ? 12.f : 11.f));
+                    g.drawText(unit, vr.withTrimmedLeft(vw + 4).withTrimmedBottom(big ? 2 : 1), juce::Justification::bottomLeft);
+                }
+                x += w + 22;
+            };
+            auto msOnly = [&](double s) { return fmtMs(s, rate).upToLastOccurrenceOf(" ", false, false); };
+            stat(tr("Cadena", "Chain"), msOnly(chainSamples), "ms", text, false);
+            stat("Driver", msOnly(driverSamples), "ms", text, false);
+            stat("Total", msOnly(total), "ms", high ? warn : text, true);
+            stat(tr("Cortes", "Dropouts"), String(late), {}, late > 0 ? dangerText : text, false);
+        } else {
+            drawLabel(g, tr("Latencia añadida", "Added latency"), latencyArea.withHeight(16), muted, juce::Justification::centredRight);
+            const String v = fmtMs(total, rate).upToLastOccurrenceOf(" ", false, false);
+            auto vr = latencyArea.withTrimmedTop(18);
+            g.setFont(fonts::mono(14.f));
+            const int unitW = textWidth(fonts::mono(14.f), " ms");
+            g.setColour(high ? warnDim : muted);
+            g.drawText(" ms", vr.removeFromRight(unitW), juce::Justification::bottomRight);
+            g.setColour(high ? warn : text);
+            g.setFont(fonts::mono(26.f, 600));
+            g.drawText(v, vr.withTrimmedBottom(-3), juce::Justification::bottomRight);
+        }
+
+        // Bypass button face (drawn here so the dot and the amber "on" state match the design).
+        auto b = bypass.getBounds().toFloat().reduced(0.5f);
+        g.setColour(bypassOn ? warnBg : juce::Colour(0xff15181c));
+        g.fillRoundedRectangle(b, 9.f);
+        g.setColour(bypassOn ? warn : juce::Colour(0xff2e333b));
+        g.drawRoundedRectangle(b, 9.f, 1.f);
+        const float dx = b.getX() + 16.f;
+        g.setColour(bypassOn ? warn : juce::Colour(0xff3a3f47));
+        g.fillEllipse(dx, b.getCentreY() - 4.f, 8.f, 8.f);
+        g.setColour(bypassOn ? warn : juce::Colour(0xffc9ced5));
+        g.setFont(fonts::sans(13.f, 600).withExtraKerningFactor(0.06f));
+        g.drawText("BYPASS", juce::Rectangle<float>(dx + 16.f, b.getY(), b.getRight() - dx - 28.f, b.getHeight()), juce::Justification::centredLeft);
+    }
+
+    void resized() override {
+        auto r = getLocalBounds().reduced(20, 0);
+        const bool x = prefs.latencyBreakdown;
+        statusArea = r.removeFromLeft(x ? 180 : 220).withSizeKeepingCentre(x ? 180 : 220, 40);
+        settings.setBounds(r.removeFromRight(32).withSizeKeepingCentre(32, 32));
+        r.removeFromRight(x ? 22 : 28);
+        bypass.setBounds(r.removeFromRight(118).withSizeKeepingCentre(118, 44));
+        r.removeFromRight(x ? 22 : 28);
+        if (x) {
+            statsArea = r.removeFromRight(72 * 3 + 96 + 22 * 3).withSizeKeepingCentre(72 * 3 + 96 + 22 * 3, 44);
+            cutsHit.setBounds(statsArea.getRight() - 72, statsArea.getY(), 72, 44);
+        } else {
+            latencyArea = r.removeFromRight(170).withSizeKeepingCentre(170, 48);
+        }
+    }
+
+    juce::TextButton settings;
+
+    app::Core& core;
+    app::UiPrefs prefs;
+    juce::TextButton bypass, cutsHit;
+    juce::Rectangle<int> statusArea, latencyArea, statsArea;
+    String device, detail;
+    bool running = false, bypassOn = false;
+    double rate = 48000, chainSamples = 0, driverSamples = 0;
+    uint64_t late = 0;
+};
+
+// Saved chain ("preset") of the signal chain: selector, its state, save and revert.
+class PresetBar : public juce::Component {
+public:
+    explicit PresetBar(app::Core& c) : core(c) {
+        for (auto* b : {&chain, &save, &revert}) addAndMakeVisible(*b);
+        chain.getProperties().set("chevron", true);
+        chain.getProperties().set("spread", true);
+        chain.getProperties().set("weight", 600);
+        makeGhost(revert);
+        chain.onClick = [this] { chainMenu(); };
+        save.onClick = [this] {
+            const String n = core.currentChain();
+            if (n.isEmpty()) saveAs();
+            else juce::MessageManager::callAsync([c = &core, n] { c->saveChain(n); });
+        };
+        revert.onClick = [this] { core.loadChain(core.currentChain()); };
+    }
+
+    void update() {
+        compact = core.uiPrefs().latencyBreakdown;
+        current = core.currentChain();
+        modified = core.chainModified() && current.isNotEmpty();
+        loading = core.chainLoadStatus();
+        chain.setButtonText(current.isEmpty() ? tr("Cadena sin guardar", "Unsaved chain") : current);
+        chain.setTooltip(tr("Cadenas guardadas: los plugins, su orden y sus ajustes exactos", "Saved chains: the plug-ins, their order and exact settings"));
+        save.setButtonText(current.isEmpty() ? tr("Guardar como…", "Save as…") : tr("Guardar", "Save"));
+        revert.setButtonText(tr("Revertir", "Revert"));
+        save.setVisible(modified || current.isEmpty());
+        revert.setVisible(modified && !compact);
+        resized();
+        repaint();
+    }
+
+    // Width it needs, for the section to lay it out.
+    int preferredWidth() const {
+        int w = chainW();
+        if (const int sw = stateW()) w += 10 + sw;
+        if (save.isVisible()) w += 10 + buttonWidth(const_cast<juce::TextButton&>(save));
+        if (revert.isVisible()) w += 8 + buttonWidth(const_cast<juce::TextButton&>(revert));
+        return w;
+    }
+
+    void resized() override {
+        auto row = getLocalBounds();
+        chain.setBounds(row.removeFromLeft(chainW()).withSizeKeepingCentre(chainW(), 32));
+        stateArea = {};
+        if (const int sw = stateW()) { row.removeFromLeft(10); stateArea = row.removeFromLeft(sw).withSizeKeepingCentre(sw, 20); }
+        if (save.isVisible()) { row.removeFromLeft(10); const int w = buttonWidth(save); save.setBounds(row.removeFromLeft(w).withSizeKeepingCentre(w, 32)); }
+        if (revert.isVisible()) { row.removeFromLeft(8); const int w = buttonWidth(revert); revert.setBounds(row.removeFromLeft(w).withSizeKeepingCentre(w, 32)); }
+    }
+
+    void paint(Graphics& g) override {
+        if (loading.isNotEmpty()) {
+            g.setColour(warn);
+            g.setFont(fonts::sans(12.f));
+            g.drawText(loading, stateArea, juce::Justification::centredLeft, true);
+        } else if (modified) {
+            const auto d = stateArea.withSizeKeepingCentre(6, 6).withX(stateArea.getX()).toFloat();
+            g.setColour(warn);
+            g.fillEllipse(d);
+            if (!compact) {
+                g.setFont(fonts::sans(12.f));
+                g.drawText(tr("Con cambios", "Edited"), stateArea.withTrimmedLeft(12), juce::Justification::centredLeft, true);
+            }
+        }
+    }
+
+private:
+    int chainW() const { return juce::jlimit(180, 260, buttonWidth(const_cast<juce::TextButton&>(chain)) + 10); }
+    int stateW() const {
+        if (loading.isNotEmpty()) return std::min(240, textWidth(fonts::sans(12.f), loading) + 4);
+        if (modified) return compact ? 8 : textWidth(fonts::sans(12.f), tr("Con cambios", "Edited")) + 14;
+        return 0;
+    }
+    void chainMenu() {
+        juce::PopupMenu m;
+        const auto infos = core.chainInfos();
+        for (size_t i = 0; i < infos.size(); ++i)
+            m.addItem(int(i) + 1, infos[i].name, true, infos[i].name == current);
+        if (infos.empty()) m.addItem(-10, tr("Aún no hay cadenas guardadas", "No saved chains yet"), false);
+        m.addSeparator();
+        m.addItem(1000, tr("Guardar como…", "Save as…"));
+        if (current.isNotEmpty()) m.addItem(1001, tr("Borrar «", "Delete “") + current + tr("»…", "”…"));
+        m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&chain).withMinimumWidth(chain.getWidth()), [this, infos](int r) {
+            if (r > 0 && r <= int(infos.size())) core.loadChain(infos[size_t(r - 1)].name);
+            else if (r == 1000) saveAs();
+            else if (r == 1001) {
+                const String n = current;
+                juce::AlertWindow::showOkCancelBox(juce::MessageBoxIconType::WarningIcon, tr("Borrar cadena", "Delete chain"),
+                    tr("¿Borrar la cadena guardada «", "Delete the saved chain “") + n + tr("»? Los plugins cargados no cambian.", "”? The loaded plug-ins don't change."),
+                    tr("Borrar", "Delete"), tr("Cancelar", "Cancel"), nullptr,
+                    juce::ModalCallbackFunction::create([c = &core, n](int ok) { if (ok == 1) c->deleteChain(n); }));
+            }
+        });
+    }
+    void saveAs() {
+        askText(tr("Guardar cadena", "Save chain"), tr("Nombre para esta cadena, por ejemplo «Auriculares DT 990».", "A name for this chain, for example “DT 990 Headphones”."),
+                {}, [c = &core](String n) { c->saveChain(n); });
+    }
+
+    app::Core& core;
+    juce::TextButton chain, save, revert;
+    juce::Rectangle<int> stateArea;
+    String current, loading;
+    bool modified = false, compact = false;
+};
+
+// ================================================================== banners
+
+class BannerView : public juce::Component {
+public:
+    enum class Kind { Info, Warn, Error, Neutral };
+    struct Spec {
+        String key;
+        Kind kind = Kind::Info;
+        juce::AttributedString text;   // built with colours of `kind`
+        String lead;                   // optional mono number before the text (dropouts)
+        String action;
+        std::function<void()> onAction;
+        bool dismissible = false;
+    };
+
+    BannerView() {
+        addAndMakeVisible(action);
+        addAndMakeVisible(dismiss);
+        makeIconButton(dismiss, icons::close, 2.f);
+        dismiss.onClick = [this] { if (onDismiss) onDismiss(spec.key); };
+        action.onClick = [this] { if (spec.onAction) spec.onAction(); };
+    }
+    std::function<void(const String&)> onDismiss;
+
+    void set(Spec s) {
+        spec = std::move(s);
+        action.setVisible(spec.action.isNotEmpty());
+        action.setButtonText(spec.action);
+        const bool ghost = spec.kind == Kind::Info || spec.lead.isNotEmpty();
+        setKind(action, ghost ? "ghost" : "");
+        if (ghost) action.getProperties().set("textColour", int64_t(spec.kind == Kind::Info ? 0xff8fd8ee : 0xfff5d9a0));
+        else action.getProperties().remove("textColour");
+        dismiss.setVisible(spec.dismissible);
+        resized();
+        repaint();
+    }
+
+    static juce::Colour textColour(Kind k) {
+        switch (k) {
+        case Kind::Info: return juce::Colour(0xffbfd9ec);
+        case Kind::Warn: return juce::Colour(0xfff2ddb5);
+        case Kind::Error: return juce::Colour(0xfff4c9c9);
+        default: return soft;
+        }
+    }
+    static juce::Colour boldColour(Kind k) {
+        switch (k) {
+        case Kind::Info: return juce::Colour(0xffe5f2fb);
+        case Kind::Warn: return juce::Colour(0xfffff0d2);
+        case Kind::Error: return juce::Colour(0xffffe3e3);
+        default: return text;
+        }
+    }
+
+    void paint(Graphics& g) override {
+        juce::Colour fill, border, ic;
+        const char* svg = icons::info;
+        switch (spec.kind) {
+        case Kind::Info: fill = juce::Colour(0xff0f1a24); border = juce::Colour(0xff1c3346); ic = accent; break;
+        case Kind::Warn: fill = juce::Colour(0xff2a1f0e); border = juce::Colour(0xff4a3818); ic = warn; svg = icons::alert; break;
+        case Kind::Error: fill = juce::Colour(0xff2a1414); border = juce::Colour(0xff4e2424); ic = danger; svg = icons::alert; break;
+        default: fill = juce::Colour(0xff16181c); border = ctlLine; ic = fainter; break;
+        }
+        panelBox(g, getLocalBounds(), fill, border, 9.f);
+        auto r = getLocalBounds().withTrimmedLeft(14);
+        if (spec.lead.isNotEmpty()) {
+            g.setColour(warn);
+            g.setFont(fonts::mono(15.f, 600));
+            const int w = textWidth(fonts::mono(15.f, 600), spec.lead);
+            g.drawText(spec.lead, r.removeFromLeft(w), juce::Justification::centredLeft);
+        } else if (spec.kind == Kind::Neutral) {
+            g.setColour(ic);
+            g.fillEllipse(juce::Rectangle<float>(float(r.getX()), float(r.getCentreY()) - 4.f, 8.f, 8.f));
+            r.removeFromLeft(8);
+        } else {
+            icon(g, svg, r.removeFromLeft(16).withSizeKeepingCentre(16, 16).toFloat(), ic, 2.f);
+        }
+        r.removeFromLeft(10);
+        r.setRight(textRight);
+        juce::TextLayout tl;
+        auto as = spec.text;
+        as.setJustification(juce::Justification::centredLeft);
+        tl.createLayout(as, float(r.getWidth()));
+        tl.draw(g, r.toFloat());
+    }
+
+    void resized() override {
+        auto r = getLocalBounds().reduced(12, 0);
+        if (dismiss.isVisible()) { dismiss.setBounds(r.removeFromRight(28).withSizeKeepingCentre(28, 28)); r.removeFromRight(4); }
+        if (action.isVisible()) { const int w = buttonWidth(action); action.setBounds(r.removeFromRight(w).withSizeKeepingCentre(w, 28)); r.removeFromRight(8); }
+        textRight = r.getRight();
+    }
+
+    Spec spec;
+
+private:
+    juce::TextButton action, dismiss;
+    int textRight = 0;
+};
+
+juce::AttributedString rich(BannerView::Kind k, std::initializer_list<std::pair<String, bool>> parts) {
+    juce::AttributedString as;
+    for (auto& [t, bold] : parts) as.append(t, fonts::sans(13.f, bold ? 600 : 400), bold ? BannerView::boldColour(k) : BannerView::textColour(k));
+    return as;
+}
+
+// ================================================================== apps
+
+class AppRowView : public juce::Component {
+public:
+    explicit AppRowView(app::Core& c) : core(c) {
+        for (auto* b : {&pin, &mute}) addAndMakeVisible(*b);
+        addAndMakeVisible(slider);
+        makeIconButton(pin, icons::star, 1.8f);
+        makeIconButton(mute, icons::speaker, 1.8f);
+        pin.onClick = [this] { core.setAppPinned(row.name, row.bundleID, !row.pinned); };
+        mute.onClick = [this] { core.setAppMuted(row.name, !row.muted); };
+        slider.onChange = [this](float db) {
+            row.gainDb = db;
+            if (row.muted) core.setAppMuted(row.name, false);
+            core.setAppGain(row.name, db);
+            repaint();
+        };
+        slider.setWantsKeyboardFocus(true);
+    }
+
+    void set(const app::AppRow& r, bool showLevel) {
+        row = r;
+        pin.getProperties().set("iconFill", r.pinned);
+        pin.getProperties().set("textColour", int64_t(r.pinned ? 0xffe7e9ec : 0xff5b626c));
+        pin.setTooltip(r.pinned ? tr("Quitar ", "Unpin ") + r.name + tr(" de fijadas", "") : tr("Fijar ", "Pin ") + r.name);
+        mute.getProperties().set("icon", r.muted ? icons::speakerOff : icons::speaker);
+        mute.getProperties().set("textColour", int64_t(r.muted ? 0xffff8a8a : 0xff9aa1ab));
+        mute.setTooltip((r.muted ? tr("Quitar silencio de ", "Unmute ") : tr("Silenciar ", "Mute ")) + r.name);
+        slider.setDb(r.muted ? app::Core::kAppMinDb : r.gainDb);
+        slider.dimmed = !r.playing;
+        if (!showLevel) slider.level = -1.f;
+        else if (slider.level < 0.f) slider.level = 0.f;
+        pin.repaint();
+        mute.repaint();
+        slider.repaint();
+        repaint();
+    }
+    void setLevel(float lin) {
+        if (slider.level < 0.f) return;
+        const float v = lin <= 0.f ? 0.f : juce::jlimit(0.f, 1.f, (20.f * std::log10(lin) + 60.f) / 60.f);
+        slider.level = std::max(v, slider.level * 0.85f);
+        slider.repaint();
+    }
+
+    void resized() override {
+        auto r = getLocalBounds().withTrimmedLeft(4).withTrimmedRight(12);
+        pin.setBounds(r.removeFromLeft(28).withSizeKeepingCentre(28, 28));
+        r.removeFromLeft(10);
+        iconArea = r.removeFromLeft(28);
+        r.removeFromLeft(10);
+        nameArea = r.removeFromLeft(nameWidth);
+        r.removeFromLeft(10);
+        mute.setBounds(r.removeFromLeft(32).withSizeKeepingCentre(32, 32));
+        r.removeFromLeft(10);
+        valueArea = r.removeFromRight(72);
+        r.removeFromRight(10);
+        slider.setBounds(r.withSizeKeepingCentre(r.getWidth(), 28));
+    }
+
+    void paint(Graphics& g) override {
+        drawAppIcon(g, row.bundleID, row.name, iconArea.withSizeKeepingCentre(28, 28).toFloat());
+        // Pinned shows in the star, playing in the meter and the dimmed slider: the name is all the row needs.
+        g.setColour(row.playing ? strong : muted);
+        g.setFont(fonts::sans(14.f, 500));
+        g.drawText(row.name, nameArea, juce::Justification::centredLeft, true);
+        g.setColour(soft);
+        g.setFont(fonts::mono(12.f));
+        g.drawText(fmtGain(slider.getDb(), row.muted), valueArea, juce::Justification::centredRight);
+    }
+
+    app::AppRow row;
+    int nameWidth = 200;
+
+private:
+    app::Core& core;
+    juce::TextButton pin, mute;
+    GainSlider slider;
+    juce::Rectangle<int> iconArea, nameArea, valueArea;
+};
+
+class OutsideRowView : public juce::Component {
+public:
+    OutsideRowView() {
+        addAndMakeVisible(how);
+        makeGhost(how);
+        how.getProperties().set("textColour", int64_t(0xff8fd8ee));
+        how.onClick = [this] { routingHelp(u8(app.name)); };
+    }
+    void set(const platform::AudioApp& a) {
+        app = a;
+        how.setButtonText(tr("Cómo enrutarla", "How to route it"));
+        resized();
+        repaint();
+    }
+    void resized() override {
+        auto r = getLocalBounds().withTrimmedRight(8);
+        const int w = buttonWidth(how);
+        how.setBounds(r.removeFromRight(w).withSizeKeepingCentre(w, 28));
+    }
+    void paint(Graphics& g) override {
+        g.setOpacity(0.8f);
+        auto r = getLocalBounds().withTrimmedLeft(4 + 28 + 10);
+        drawAppIcon(g, u8(app.bundleID), u8(app.name), r.removeFromLeft(28).withSizeKeepingCentre(28, 28).toFloat());
+        r.removeFromLeft(10);
+        auto n = r.removeFromLeft(nameWidth);
+        g.setColour(strong.withAlpha(0.8f));
+        g.setFont(fonts::sans(14.f, 500));
+        g.drawText(u8(app.name), n.removeFromTop(n.getHeight() / 2 + 2).withTrimmedTop(3), juce::Justification::bottomLeft, true);
+        g.setColour(warn.withAlpha(0.85f));
+        g.setFont(fonts::sans(11.f));
+        g.drawText(app.viaInterface ? tr("directo a la interfaz", "straight to the interface") : u8(app.otherDevice), n.withTrimmedTop(2), juce::Justification::topLeft, true);
+        r.removeFromLeft(10);
+        r.setRight(how.getX() - 10);
+        g.setColour(muted.withAlpha(0.8f));
+        g.setFont(fonts::sans(12.f));
+        g.drawText(app.viaInterface ? tr("No pasa por Zero Hijack: su volumen se ajusta en la propia app", "Doesn't go through Zero Hijack: set its volume in the app itself")
+                                    : tr("No pasa por Zero Hijack", "Doesn't go through Zero Hijack"),
+                   r, juce::Justification::centredLeft, true);
+    }
+    platform::AudioApp app;
+    int nameWidth = 190;
+
+private:
+    juce::TextButton how;
+};
+
+class AppsSection : public juce::Component, private juce::Timer {
+public:
+    explicit AppsSection(app::Core& c) : core(c) {
+        addAndMakeVisible(pinApp);
+        pinApp.getProperties().set("icon", icons::star);
+        pinApp.getProperties().set("chevron", true);
+        pinApp.onClick = [this] { pinMenu(); };
+        startTimerHz(30);
+    }
+
+    void update() {
+        prefs = core.uiPrefs();
+        auto rowsNow = core.appRows();
+        auto outside = core.outsideApps();
+        pinApp.setButtonText(tr("Fijar app", "Pin app"));
+        // Reuse row components so a slider being dragged keeps its mouse.
+        while (rows.size() > rowsNow.size()) rows.pop_back();
+        while (rows.size() < rowsNow.size()) { rows.push_back(std::make_unique<AppRowView>(core)); addAndMakeVisible(*rows.back()); }
+        for (size_t i = 0; i < rowsNow.size(); ++i) { rows[i]->nameWidth = prefs.appLevel ? 190 : 200; rows[i]->set(rowsNow[i], prefs.appLevel); }
+        const size_t nOut = prefs.outsideRows ? outside.size() : 0;
+        while (outRows.size() > nOut) outRows.pop_back();
+        while (outRows.size() < nOut) { outRows.push_back(std::make_unique<OutsideRowView>()); addAndMakeVisible(*outRows.back()); }
+        for (size_t i = 0; i < nOut; ++i) outRows[i]->set(outside[i]);
+        outsideNames.clear();
+        for (auto& a : outside) outsideNames.add(u8(a.name));
+        resized();
+        repaint();
+    }
+
+    int preferredHeight() const {
+        int h = 14 + 40 + 6 + int(std::max<size_t>(1, rows.size()) + outRows.size()) * 42 + 10;
+        if (footerVisible()) h += 34;
+        return h;
+    }
+
+    void resized() override {
+        auto r = getLocalBounds().reduced(16, 0).withTrimmedTop(14);
+        auto head = r.removeFromTop(40);
+        const int w = buttonWidth(pinApp);
+        pinApp.setBounds(head.removeFromRight(w).withSizeKeepingCentre(w, 32));
+        titleArea = head;
+        r.removeFromTop(6);
+        for (auto& row : rows) row->setBounds(r.removeFromTop(42));
+        if (rows.empty()) emptyArea = r.removeFromTop(42); else emptyArea = {};
+        for (auto& row : outRows) row->setBounds(r.removeFromTop(42));
+        footerArea = footerVisible() ? r.removeFromTop(34) : juce::Rectangle<int>();
+    }
+
+    void paint(Graphics& g) override {
+        panelBox(g, getLocalBounds());
+        auto t = titleArea;
+        g.setColour(text);
+        g.setFont(fonts::sans(16.f, 600));
+        g.drawText(tr("Aplicaciones", "Apps"), t, juce::Justification::centredLeft);
+        if (!emptyArea.isEmpty()) {
+            g.setColour(faint);
+            g.setFont(fonts::sans(13.f));
+            g.drawText(tr("Ninguna app está sonando por Zero Hijack. Fija las que quieras tener siempre a mano.",
+                          "No app is playing through Zero Hijack. Pin the ones you want to keep at hand."), emptyArea.withTrimmedLeft(4), juce::Justification::centredLeft, true);
+        }
+        if (!footerArea.isEmpty()) {
+            g.setColour(panelLine);
+            g.fillRect(footerArea.getX(), footerArea.getY() + 6, footerArea.getWidth(), 1);
+            auto f = footerArea.withTrimmedTop(8).reduced(4, 0);
+            const String hint = tr("Doble clic en un deslizador lo devuelve a 0 dB", "Double-click a slider to reset it to 0 dB");
+            g.setFont(fonts::sans(12.f));
+            g.setColour(faint);
+            const int hw = textWidth(fonts::sans(12.f), hint);
+            g.drawText(hint, f.removeFromRight(hw), juce::Justification::centredRight);
+            if (!outsideNames.isEmpty() && !prefs.outsideRows) {
+                g.setColour(warn);
+                g.fillEllipse(juce::Rectangle<float>(float(f.getX()), float(f.getCentreY()) - 3.f, 6.f, 6.f));
+                g.setColour(muted);
+                const String n = String(outsideNames.size());
+                g.drawText((outsideNames.size() == 1 ? tr("1 app fuera de la cadena no se puede ajustar aquí: ", "1 app outside the chain can't be adjusted here: ")
+                                                     : n + tr(" apps fuera de la cadena no se pueden ajustar aquí: ", " apps outside the chain can't be adjusted here: ")) +
+                               outsideNames.joinIntoString(", "),
+                           f.withTrimmedLeft(14).withTrimmedRight(12), juce::Justification::centredLeft, true);
+            }
+        }
+    }
+
+private:
+    bool footerVisible() const { return !rows.empty() && !prefs.appLevel; }
+    void timerCallback() override {
+        if (!isShowing()) return;
+        auto peaks = core.takeAppPeaks();
+        for (auto& r : rows) r->setLevel(peaks.count(r->row.name) ? peaks[r->row.name] : 0.f);
+    }
+    void pinMenu() {
+        juce::PopupMenu m;
+        auto open = platform::regularApps();
+        std::set<String> listed;
+        for (auto& r : core.appRows()) if (r.pinned) listed.insert(r.name);
+        int id = 1;
+        std::vector<platform::NamedApp> items;
+        for (auto& a : open) {
+            if (listed.count(u8(a.name))) continue;
+            items.push_back(a);
+            auto img = appIcon(u8(a.bundleID), u8(a.name));
+            m.addItem(juce::PopupMenu::Item(u8(a.name)).setID(id++).setImage(img.isValid() ? std::make_unique<juce::DrawableImage>(img) : nullptr));
+        }
+        if (items.empty()) m.addItem(-1, tr("No hay más apps abiertas", "No other open apps"), false);
+        m.addSeparator();
+        m.addItem(10000, tr("Otra app…", "Other app…"));
+        m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&pinApp), [this, items](int r) {
+            if (r > 0 && r <= int(items.size())) core.setAppPinned(u8(items[size_t(r - 1)].name), u8(items[size_t(r - 1)].bundleID), true);
+            if (r == 10000) chooseApp();
+        });
+    }
+    void chooseApp() {
+        chooser = std::make_unique<juce::FileChooser>(tr("Elige una app para fijar", "Choose an app to pin"), juce::File("/Applications"), "*.app");
+        chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [this](const juce::FileChooser& fc) {
+            const auto f = fc.getResult();
+            if (f == juce::File()) return;
+            const auto a = platform::appAt(f.getFullPathName().toStdString());
+            if (a.bundleID.empty()) return;
+            core.setAppPinned(u8(a.name), u8(a.bundleID), true);
+        });
+    }
+
+    app::Core& core;
+    app::UiPrefs prefs;
+    juce::TextButton pinApp;
+    std::unique_ptr<juce::FileChooser> chooser;
+    std::vector<std::unique_ptr<AppRowView>> rows;
+    std::vector<std::unique_ptr<OutsideRowView>> outRows;
+    juce::StringArray outsideNames;
+    juce::Rectangle<int> titleArea, footerArea, emptyArea;
+};
+
+// ================================================================== chain
+
+class SlotRow : public juce::Component {
+public:
+    explicit SlotRow(app::Core& c) : core(c) {
+        addAndMakeVisible(power);
+        addAndMakeVisible(open);
+        addAndMakeVisible(more);
+        makeIconButton(more, "M5 12m-1.8 0a1.8 1.8 0 1 0 3.6 0a1.8 1.8 0 1 0-3.6 0M12 12m-1.8 0a1.8 1.8 0 1 0 3.6 0a1.8 1.8 0 1 0-3.6 0M19 12m-1.8 0a1.8 1.8 0 1 0 3.6 0a1.8 1.8 0 1 0-3.6 0", 1.f, true);
+        power.onClick = [this] { if (!view.failed) core.setActive(view.id, !view.active); };
+        open.onClick = [this] {
+            if (view.failed) core.retrySlot(view.id);
+            else core.openEditor(view.id);
+        };
+        more.onClick = [this] { menu(); };
+    }
+
+    void set(const app::SlotView& s, int index, double r, const app::UiPrefs& p) {
+        view = s;
+        n = index;
+        rate = r;
+        prefs = p;
+        power.setState(s.failed ? PowerButton::State::Error : s.active ? PowerButton::State::On : PowerButton::State::Off);
+        power.setTooltip(tr("Activar o desactivar ", "Turn on or off: ") + u8(s.name));
+        open.setButtonText(s.failed ? tr("Reintentar", "Retry") : tr("Abrir", "Open"));
+        more.setTooltip(tr("Más opciones", "More options"));
+        resized();
+        repaint();
+    }
+
+    void resized() override {
+        auto r = getLocalBounds().withTrimmedLeft(8).withTrimmedRight(12);
+        r.removeFromLeft(14 + 12 + 16 + 12);
+        power.setBounds(r.removeFromLeft(30).withSizeKeepingCentre(30, 30));
+        more.setBounds(r.removeFromRight(32).withSizeKeepingCentre(32, 32));
+        r.removeFromRight(12);
+        const int w = buttonWidth(open);
+        open.setBounds(r.removeFromRight(w).withSizeKeepingCentre(w, 32));
+        r.removeFromRight(12);
+        textRight = r.getRight();
+    }
+
+    void paint(Graphics& g) override {
+        panelBox(g, getLocalBounds(), slot, view.failed ? juce::Colour(0xff4a2626) : slotLine, 10.f);
+        auto r = getLocalBounds().withTrimmedLeft(8);
+        // Drag handle: six dots.
+        auto h = r.removeFromLeft(14).withSizeKeepingCentre(14, 18).toFloat();
+        g.setColour(handle);
+        for (int y = 0; y < 3; ++y)
+            for (int x = 0; x < 2; ++x) g.fillEllipse(h.getX() + 2.5f + x * 6.f, h.getY() + 2.5f + y * 5.f, 3.f, 3.f);
+        r.removeFromLeft(12);
+        g.setColour(juce::Colour(0xff6f7681));
+        g.setFont(fonts::mono(12.f));
+        g.drawText(String(n), r.removeFromLeft(16), juce::Justification::centred);
+        r.removeFromLeft(12 + 30 + 12);
+        r.setRight(textRight);
+
+        // Latency on the right.
+        const bool counts = view.active && !view.failed;
+        if (prefs.samples) {
+            auto lr = r.removeFromRight(118);
+            const String top = view.failed ? u8("—") : samplesText(view.latency);
+            const String bottom = view.failed ? String() : fmtMs(view.latency, rate);
+            g.setFont(fonts::mono(12.f));
+            g.setColour(view.failed ? dangerText : !counts ? faint : view.latency > 0 && view.latency * 1000.0 / rate >= 3.0 ? warn : dim);
+            g.drawText(top, lr.removeFromTop(lr.getHeight() / 2).withTrimmedBottom(1), juce::Justification::bottomRight);
+            g.setColour(faint);
+            g.drawText(bottom, lr.withTrimmedTop(1), juce::Justification::topRight);
+        } else {
+            String pill;
+            juce::Colour fg = dim, bgc = juce::Colour(0xff1f2329);
+            if (view.failed) { pill = tr("error", "error"); fg = dangerText; bgc = dangerBg; }
+            else if (view.latency <= 0) { pill = tr("sin latencia", "no latency"); fg = faint; bgc = juce::Colours::transparentBlack; }
+            else {
+                pill = fmtMs(view.latency, rate);
+                if (counts && view.latency * 1000.0 / rate >= 3.0) { fg = warn; bgc = warnBg; }
+            }
+            const int pw = textWidth(fonts::mono(12.f), pill) + 16;
+            auto pr = r.removeFromRight(pw).withSizeKeepingCentre(pw, 22);
+            g.setColour(bgc);
+            g.fillRoundedRectangle(pr.toFloat(), 5.f);
+            g.setColour(fg);
+            g.setFont(fonts::mono(12.f));
+            g.drawText(pill, pr, juce::Justification::centred);
+        }
+        r.removeFromRight(12);
+
+        auto top = r.removeFromTop(r.getHeight() / 2 + 1);
+        g.setColour(view.failed ? dangerText : view.active ? strong : muted);
+        g.setFont(fonts::sans(14.f, 600));
+        g.drawText(u8(view.name), top.withTrimmedBottom(1), juce::Justification::bottomLeft, true);
+        g.setColour(muted);
+        g.setFont(fonts::sans(12.f));
+        g.drawText(subtitle(), r.withTrimmedTop(1), juce::Justification::topLeft, true);
+    }
+
+    String subtitle() const {
+        const String fmt = view.format == "AudioUnit" ? "AU" : u8(view.format);
+        String sub = view.name != view.pluginName ? u8(view.pluginName) : u8(view.maker);
+        if (view.name != view.pluginName && view.maker.size() && !u8(view.pluginName).startsWith(u8(view.maker))) sub = u8(view.maker) + " " + sub;
+        if (prefs.formatMaker) sub += u8(" · ") + fmt;
+        if (view.failed) return (prefs.formatMaker ? fmt + u8(" · ") : String()) + tr("No se pudo cargar · el audio lo salta", "Couldn't load · audio skips it");
+        return sub;
+    }
+
+    app::SlotView view{};
+    int n = 0;
+
+    // The whole row (outside its buttons) can be dragged to reorder; the chain section does the work.
+    std::function<void(const juce::MouseEvent&, int phase)> onDrag;   // 0 down, 1 drag, 2 up
+    void mouseDown(const juce::MouseEvent& e) override { if (onDrag) onDrag(e, 0); }
+    void mouseDrag(const juce::MouseEvent& e) override { if (onDrag) onDrag(e, 1); }
+    void mouseUp(const juce::MouseEvent& e) override { if (onDrag) onDrag(e, 2); }
+    void mouseEnter(const juce::MouseEvent&) override { setMouseCursor(juce::MouseCursor::DraggingHandCursor); }
+
+private:
+    void menu() {
+        juce::PopupMenu m;
+        m.addItem(1, tr("Renombrar…", "Rename…"));
+        m.addItem(5, tr("Añadir plugin después…", "Add plug-in after…"));
+        m.addItem(2, tr("Subir", "Move up"), n > 1);
+        m.addItem(3, tr("Bajar", "Move down"), n < total);
+        m.addSeparator();
+        m.addItem(4, tr("Quitar de la cadena", "Remove from chain"));
+        m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&more), [this](int r) {
+            const int id = view.id;
+            if (r == 1) askText(tr("Renombrar plugin", "Rename plug-in"), u8(view.pluginName) + tr(": el nombre solo cambia en Zero Hijack. Vacío vuelve al original.", ": the name only changes in Zero Hijack. Empty restores the original."),
+                                view.name == view.pluginName ? String() : u8(view.name), [c = &core, id](String a) { c->setAlias(id, a); });
+            if (r == 2) core.moveSlot(id, -1);
+            if (r == 3) core.moveSlot(id, +1);
+            if (r == 4) juce::MessageManager::callAsync([c = &core, id] { c->removeSlot(id); });
+            if (r == 5 && onAddAfter) onAddAfter(id);
+        });
+    }
+
+public:
+    int total = 0;
+    std::function<void(int)> onAddAfter;
+
+private:
+    app::Core& core;
+    app::UiPrefs prefs;
+    double rate = 48000;
+    PowerButton power;
+    juce::TextButton open, more;
+    int textRight = 0;
+};
+
+class ChainSection : public juce::Component {
+public:
+    explicit ChainSection(app::Core& c) : core(c), preset(c) {
+        addAndMakeVisible(preset);
+        addAndMakeVisible(add);
+        makePrimary(add);
+        add.getProperties().set("icon", icons::plus);
+        add.getProperties().set("iconStroke", 2.4);
+        addChildComponent(emptyAdd);
+        addChildComponent(emptyLoad);
+        makePrimary(emptyAdd);
+        emptyAdd.getProperties().set("icon", icons::plus);
+        emptyAdd.getProperties().set("iconStroke", 2.4);
+        add.onClick = [this] { if (onAdd) onAdd(-1); };
+        emptyAdd.onClick = [this] { if (onAdd) onAdd(-1); };
+        emptyLoad.onClick = [this] {
+            juce::PopupMenu m;
+            auto infos = core.chainInfos();
+            for (size_t i = 0; i < infos.size(); ++i) m.addItem(int(i) + 1, infos[i].name);
+            if (infos.empty()) m.addItem(-1, tr("Aún no hay cadenas guardadas", "No saved chains yet"), false);
+            m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&emptyLoad), [this, infos](int r) { if (r > 0) core.loadChain(infos[size_t(r - 1)].name); });
+        };
+    }
+    std::function<void(int)> onAdd;   // after slot id, -1 = at the end
+
+    void update() {
+        prefs = core.uiPrefs();
+        auto s = core.slots();
+        const auto info = core.deviceInfo();
+        rate = info.sampleRate > 0 ? info.sampleRate : 48000.0;
+        cfg = core.engineConfig();
+        device = deviceShort(core);
+        driverFrames = core.driverAddedFrames();
+        chainSamples = core.totalLatencySamples();
+        safety = core.engine().driverSafety();
+        cycle = core.engine().driverCycleFrames();
+        const int64_t m = core.engine().health().minMargin.load();
+        margin = m == INT64_MAX ? 0 : m;
+        add.setButtonText(tr("Añadir plugin", "Add plug-in"));
+        preset.update();
+        emptyAdd.setButtonText(tr("Añadir plugin", "Add plug-in"));
+        emptyLoad.setButtonText(tr("Cargar cadena", "Load chain"));
+        while (rows.size() > s.size()) rows.pop_back();
+        while (rows.size() < s.size()) {
+            rows.push_back(std::make_unique<SlotRow>(core));
+            rows.back()->onAddAfter = [this](int id) { if (onAdd) onAdd(id); };
+            rows.back()->onDrag = [this, row = rows.back().get()](const juce::MouseEvent& e, int phase) { dragRow(row, e.getEventRelativeTo(this), phase); };
+            addAndMakeVisible(*rows.back());
+        }
+        active = 0;
+        for (size_t i = 0; i < s.size(); ++i) {
+            rows[i]->total = int(s.size());
+            rows[i]->set(s[i], int(i) + 1, rate, prefs);
+            active += s[i].active && !s[i].failed;
+        }
+        emptyAdd.setVisible(s.empty());
+        emptyLoad.setVisible(s.empty());
+        resized();
+        repaint();
+    }
+
+    void resized() override {
+        if (dragIndex >= 0 && moved) return;   // a layout pass would snap the dragged row back
+        auto r = getLocalBounds().reduced(16, 14);
+        auto head = r.removeFromTop(40);
+        const int w = buttonWidth(add);
+        add.setBounds(head.removeFromRight(w).withSizeKeepingCentre(w, 32));
+        head.removeFromRight(16);
+        // The saved-chain selector sits to the right of the title, as long as it leaves the title its room.
+        const int pw = std::min(preset.preferredWidth(), std::max(0, head.getWidth() - 300));
+        preset.setBounds(head.removeFromRight(pw).withSizeKeepingCentre(pw, 34));
+        head.removeFromRight(16);
+        titleArea = head;
+        r.removeFromTop(prefs.latencyBreakdown ? 10 : 12);
+        const int gap = prefs.latencyBreakdown ? 7 : 8, slotH = prefs.latencyBreakdown ? 50 : 54, nodeH = prefs.latencyBreakdown ? 38 : 40;
+        healthArea = prefs.driverHealth ? r.removeFromBottom(26) : juce::Rectangle<int>();
+        inputArea = prefs.latencyBreakdown || prefs.rawCopyInChain ? r.removeFromTop(nodeH) : juce::Rectangle<int>();
+        if (!inputArea.isEmpty()) r.removeFromTop(gap);
+        emptyArea = {};
+        if (rows.empty()) {
+            emptyArea = r.removeFromTop(96);
+            r.removeFromTop(gap);
+            auto e = emptyArea.reduced(24, 0);
+            const int lw = buttonWidth(emptyLoad), aw = buttonWidth(emptyAdd);
+            emptyLoad.setBounds(e.removeFromRight(lw).withSizeKeepingCentre(lw, 32));
+            e.removeFromRight(10);
+            emptyAdd.setBounds(e.removeFromRight(aw).withSizeKeepingCentre(aw, 32));
+            emptyTextRight = e.getRight() - 20;
+        }
+        // Rows scroll out of sight rather than overlapping when the window is short: keep the output node visible.
+        const int avail = r.getHeight() - nodeH - gap;
+        const int fit = std::max(0, (avail + gap) / (slotH + gap));
+        for (size_t i = 0; i < rows.size(); ++i) {
+            rows[i]->setVisible(int(i) < fit);
+            if (int(i) < fit) { rows[i]->setBounds(r.removeFromTop(slotH)); r.removeFromTop(gap); }
+        }
+        hiddenRows = std::max(0, int(rows.size()) - fit);
+        firstY = rows.empty() ? 0 : rows[0]->getY();
+        outputArea = r.removeFromTop(nodeH);
+        slotHeight = slotH + gap;
+    }
+
+    void paint(Graphics& g) override {
+        panelBox(g, getLocalBounds());
+        auto t = titleArea;
+        g.setColour(text);
+        g.setFont(fonts::sans(16.f, 600));
+        g.drawText(tr("Cadena de señal", "Signal chain"), t, juce::Justification::centredLeft);
+
+        auto node = [&](juce::Rectangle<int> r, const String& cap) {
+            dashedBox(g, r.toFloat(), ctlLine, 10.f);
+            auto in = r.reduced(12, 0);
+            drawLabel(g, cap, in.removeFromLeft(62));
+            in.removeFromLeft(12);
+            return in;
+        };
+        if (!inputArea.isEmpty()) {
+            auto in = node(inputArea, tr("Entrada", "Input"));
+            if (prefs.latencyBreakdown) {
+                const String right = "+" + samplesText(driverFrames) + u8(" · ") + fmtMs(driverFrames, rate);
+                g.setFont(fonts::mono(12.f));
+                g.setColour(muted);
+                const int rw = textWidth(fonts::mono(12.f), right);
+                g.drawText(right, in.removeFromRight(rw), juce::Justification::centredRight);
+                in.removeFromRight(12);
+            }
+            g.setFont(fonts::sans(13.f));
+            g.setColour(dim);
+            const String drv = tr("Zero Hijack (driver)", "Zero Hijack (driver)");
+            const int dw = textWidth(fonts::sans(13.f), drv);
+            g.drawText(drv, in.removeFromLeft(dw), juce::Justification::centredLeft);
+            if (prefs.rawCopyInChain && cfg.analyzerEnabled) {
+                in.removeFromLeft(12);
+                String raw = u8("↳ ") + tr("copia sin procesar a ", "unprocessed copy to ") + pairName(cfg.analyzerOut);
+                if (chainSamples > 0) raw += u8(", ") + fmtMs(chainSamples, rate) + tr(" por delante", " ahead");
+                g.setColour(violet);
+                g.setFont(fonts::sans(12.f));
+                g.drawText(raw, in, juce::Justification::centredLeft, true);
+            }
+        }
+        if (!emptyArea.isEmpty()) {
+            dashedBox(g, emptyArea.toFloat(), ctlLine, 12.f);
+            auto e = emptyArea.reduced(24, 0);
+            auto ic = e.removeFromLeft(48).withSizeKeepingCentre(48, 48);
+            g.setColour(control);
+            g.fillRoundedRectangle(ic.toFloat(), 12.f);
+            icon(g, icons::layers, ic.toFloat().withSizeKeepingCentre(22.f, 22.f), accent, 2.f);
+            e.removeFromLeft(20);
+            e.setRight(emptyTextRight);
+            g.setColour(text);
+            g.setFont(fonts::sans(15.f, 600));
+            g.drawText(tr("La cadena está vacía", "The chain is empty"), e.withTrimmedTop(e.getHeight() / 2 - 24).withHeight(22), juce::Justification::bottomLeft, true);
+            wrapped(g, tr("El audio pasa directo, sin latencia añadida. Añade un Audio Unit o VST3 para corregir o procesar lo que oyes.",
+                          "Audio passes straight through, with no added latency. Add an Audio Unit or VST3 to correct or process what you hear."),
+                    e.withTrimmedTop(e.getHeight() / 2 + 1), fonts::sans(13.f), muted);
+        }
+        if (hiddenRows > 0) {
+            g.setColour(faint);
+            g.setFont(fonts::sans(12.f));
+            g.drawText(u8("+ ") + String(hiddenRows) + tr(" más: agranda la ventana para verlos", " more: make the window taller to see them"),
+                       outputArea.withY(outputArea.getY() - 6).withHeight(0).expanded(0, 6).translated(0, -2), juce::Justification::centredRight);
+        }
+        auto out = node(outputArea, tr("Salida", "Output"));
+        g.setColour(dim);
+        g.setFont(fonts::sans(13.f));
+        g.drawText(device + u8(" · ") + pairName(cfg.mainOut), out, juce::Justification::centredLeft, true);
+
+        if (!healthArea.isEmpty()) {
+            g.setColour(panelLine);
+            g.fillRect(healthArea.getX(), healthArea.getY(), healthArea.getWidth(), 1);
+            g.setColour(faint);
+            g.setFont(fonts::mono(11.f));
+            const String parts[] = {tr("Margen mínimo ", "Minimum margin ") + String(margin) + tr(" muestras", " samples"),
+                                    tr("Seguridad driver ", "Driver safety ") + String(safety), tr("Ciclo driver ", "Driver cycle ") + String(cycle),
+                                    tr("Lectura +", "Read +") + String(cfg.readDelay)};
+            int x = healthArea.getX();
+            for (auto& p : parts) {
+                const int w = textWidth(fonts::mono(11.f), p);
+                g.drawText(p, x, healthArea.getY() + 8, w + 2, 16, juce::Justification::centredLeft);
+                x += w + 18;
+            }
+        }
+        if (dragIndex >= 0 && moved) {
+            g.setColour(accent);
+            const int y = firstY + dropIndex * slotHeight - 4;
+            g.fillRoundedRectangle(float(titleArea.getX()), float(y) - 1.f, float(getWidth() - 32), 2.f, 1.f);
+        }
+    }
+
+    // Reorder: the dragged row follows the mouse and a line shows where it will land.
+    void dragRow(SlotRow* row, const juce::MouseEvent& e, int phase) {
+        if (phase == 0) {
+            dragIndex = -1;
+            for (size_t i = 0; i < rows.size(); ++i) if (rows[i].get() == row) dragIndex = int(i);
+            dropIndex = dragIndex;
+            grabOffset = e.y - row->getY();
+            moved = false;
+            return;
+        }
+        if (dragIndex < 0) return;
+        if (phase == 1) {
+            if (!moved && e.getDistanceFromDragStart() < 4) return;
+            moved = true;
+            row->toFront(false);
+            const int top = rows[0]->getY() - (dragIndex == 0 ? 0 : 0);
+            row->setTopLeftPosition(row->getX(), juce::jlimit(firstY - 10, firstY + (int(rows.size()) - 1) * slotHeight + 10, e.y - grabOffset));
+            juce::ignoreUnused(top);
+            dropIndex = juce::jlimit(0, int(rows.size()), (e.y - firstY + slotHeight / 2) / std::max(1, slotHeight));
+            repaint();
+            return;
+        }
+        const int from = dragIndex, to = dropIndex;
+        dragIndex = dropIndex = -1;
+        if (moved && to != from && to != from + 1) {
+            const int id = row->view.id;
+            const int target = to > from ? to - 1 : to;
+            for (int k = 0; k < std::abs(target - from); ++k) core.moveSlot(id, target > from ? 1 : -1);
+        }
+        resized();
+        repaint();
+    }
+
+private:
+    app::Core& core;
+    app::UiPrefs prefs;
+    engine::Config cfg;
+    PresetBar preset;
+    juce::TextButton add, emptyAdd, emptyLoad;
+    std::vector<std::unique_ptr<SlotRow>> rows;
+    juce::Rectangle<int> titleArea, inputArea, outputArea, healthArea, emptyArea;
+    String device;
+    double rate = 48000, driverFrames = 0, chainSamples = 0;
+    int active = 0, hiddenRows = 0, slotHeight = 62, emptyTextRight = 0;
+    uint32_t safety = 0, cycle = 0;
+    int64_t margin = 0;
+    int dragIndex = -1, dropIndex = -1, grabOffset = 0, firstY = 0;
+    bool moved = false;
+};
+
+// ================================================================== levels
+
+class Levels : public juce::Component, private juce::Timer {
+public:
+    explicit Levels(app::Core& c) : core(c) {
+        addChildComponent(mode);
+        mode.onClick = [this](int i) { showLufs = i == 1; mode.setSelected(i); repaint(); };
+        mode.setSelected(0);
+        startTimerHz(30);
+    }
+    void update() {
+        prefs = core.uiPrefs();
+        mode.setItems({tr("Pico", "Peak"), "LUFS-S"});
+        mode.setVisible(false);   // the Δ column shows peak and loudness side by side
+        if (!prefs.lufs) { showLufs = false; mode.setSelected(0); }
+        resized();
+        repaint();
+    }
+    void resized() override {
+        auto r = getLocalBounds().reduced(16, 14);
+        const int w = mode.preferredWidth();
+        mode.setBounds(r.removeFromTop(34).removeFromRight(w).withSizeKeepingCentre(w, 34));
+    }
+    void mouseDown(const juce::MouseEvent&) override { peakMax[0] = peakMax[1] = 0.f; }
+
+    void paint(Graphics& g) override {
+        panelBox(g, getLocalBounds());
+        auto r = getLocalBounds().reduced(16, 14);
+        g.setColour(text);
+        g.setFont(fonts::sans(16.f, 600));
+        g.drawText(tr("Niveles", "Levels"), r.removeFromTop(34), juce::Justification::centredLeft);
+        r.removeFromTop(prefs.delta ? 6 : 0);
+        const int range = rangeDb;
+        auto pos = [range](float lin) { return lin <= 0.f ? 0.f : juce::jlimit(0.f, 1.f, (20.f * std::log10(lin) + float(range)) / float(range)); };
+
+        auto drawBar = [&](juce::Rectangle<float> b, float v, float h) {
+            g.setColour(meterBg);
+            g.fillRoundedRectangle(b, 2.f);
+            // Green up to -12 dB, yellow up to -3 dB, red above (as fractions of the bar so any range works).
+            const float yG = pos(juce::Decibels::decibelsToGain(-12.f)), yY = pos(juce::Decibels::decibelsToGain(-3.f));
+            const float fill = pos(v);
+            juce::Graphics::ScopedSaveState s(g);
+            g.reduceClipRegion(b.withTop(b.getBottom() - b.getHeight() * fill).toNearestInt());
+            g.setColour(green);
+            g.fillRect(b.withTop(b.getBottom() - b.getHeight() * yG));
+            g.setColour(altered);
+            g.fillRect(b.withTop(b.getBottom() - b.getHeight() * yY).withBottom(b.getBottom() - b.getHeight() * yG));
+            g.setColour(danger);
+            g.fillRect(b.withBottom(b.getBottom() - b.getHeight() * yY));
+            juce::ignoreUnused(h);
+        };
+        auto hold = [&](juce::Rectangle<float> b, float v) {
+            const float p = pos(v);
+            if (p <= 0.02f) return;
+            g.setColour(p > 0.97f ? danger : text);
+            g.fillRect(b.getX(), b.getBottom() - b.getHeight() * p - 1.f, b.getWidth(), 2.f);
+        };
+        auto peakDb = [](float lin) { return lin <= 0.f ? String(u8("—")) : num(20.f * std::log10(lin), 1); };
+        auto lufsText = [](float l) { return l <= -150.f ? String(u8("—")) : num(l, 1); };
+
+        if (!prefs.delta) {
+            // Essential: two pairs of bars with a scale between them, then four readouts.
+            const int tilesH = prefs.lufs ? 2 * 58 + 10 : 58;
+            auto barsArea = r.withTrimmedBottom(tilesH + 18);
+            const float barH = float(std::max(80, barsArea.getHeight() - 22));
+            const int groupW = 2 * 10 + 4, scaleW = 24, gap = 22;
+            const int total = groupW * 2 + scaleW + gap * 2;
+            int x = barsArea.getCentreX() - total / 2;
+            const float top = float(barsArea.getY() + 22);
+            for (int grp = 0; grp < 2; ++grp) {
+                drawLabel(g, grp == 0 ? tr("Entrada", "Input") : tr("Salida", "Output"), {x - 20, barsArea.getY(), groupW + 40, 14}, muted, juce::Justification::centred);
+                for (int ch = 0; ch < 2; ++ch) {
+                    juce::Rectangle<float> b(float(x + ch * 14), top, 10.f, barH);
+                    drawBar(b, level[grp * 2 + ch], barH);
+                    hold(b, holdV[grp * 2 + ch]);
+                }
+                x += groupW + gap;
+                if (grp == 0) {
+                    g.setFont(fonts::mono(10.f));
+                    g.setColour(faint);
+                    for (int db : {0, -6, -12, -18, -24, -36, -48, -60}) {
+                        if (-db > range) continue;
+                        const float y = top + barH * (1.f - float(range + db) / float(range));
+                        g.drawText(db == 0 ? String("0") : num(db, 0), juce::Rectangle<float>(float(x), y - 6.f, float(scaleW), 12.f), juce::Justification::centredRight);
+                    }
+                    x += scaleW + gap;
+                }
+            }
+            auto tiles = r.withTrimmedTop(r.getHeight() - tilesH);
+            const int tw = (tiles.getWidth() - 10) / 2;
+            auto tile = [&](juce::Rectangle<int> t, const String& cap, const String& v, const String& unit) {
+                g.setColour(slot);
+                g.fillRoundedRectangle(t.toFloat(), 8.f);
+                auto in = t.reduced(12, 10);
+                drawLabel(g, cap, in.removeFromTop(14), muted, juce::Justification::centredLeft, 10.f);
+                in.removeFromTop(4);
+                g.setColour(text);
+                g.setFont(fonts::mono(17.f, 600));
+                g.drawText(v, in, juce::Justification::centredLeft);
+                if (unit.isNotEmpty()) {
+                    g.setColour(muted);
+                    g.setFont(fonts::mono(11.f));
+                    g.drawText(unit, in.withTrimmedLeft(textWidth(fonts::mono(17.f, 600), v) + 5), juce::Justification::centredLeft);
+                }
+            };
+            auto row1 = tiles.removeFromTop(58);
+            tile(row1.removeFromLeft(tw), tr("Pico entrada", "Input peak"), peakDb(peakMax[0]), "dBFS");
+            tile(row1.withTrimmedLeft(10), tr("Pico salida", "Output peak"), peakDb(peakMax[1]), "dBFS");
+            if (prefs.lufs) {
+                tiles.removeFromTop(10);
+                tile(tiles.removeFromLeft(tw), tr("LUFS-S entrada", "Input LUFS-S"), lufsText(lufs[0]), {});
+                tile(tiles.withTrimmedLeft(10), tr("LUFS-S salida", "Output LUFS-S"), lufsText(lufs[1]), {});
+            }
+            return;
+        }
+
+        // Expert: input, output and the difference, each with its figures under the bars.
+        const int under = 14 + 6 + 20 + 16 + 12;
+        const float barH = float(std::max(80, r.getHeight() - under - 8));
+        const float top = float(r.getY() + 8);
+        const int colW = r.getWidth() / 3;
+        const bool havePeak = recent[0] > 0.f && recent[1] > 0.f, haveLufs = lufs[0] > -150.f && lufs[1] > -150.f;
+        const float dPeak = havePeak ? 20.f * std::log10(recent[1] / recent[0]) : 0.f;
+        const float dLufs = haveLufs ? lufs[1] - lufs[0] : 0.f;
+        auto signedText = [](float v, bool have) { return have ? (v > 0.05f ? "+" : "") + num(v, 1) : String(u8("—")); };
+        for (int col = 0; col < 3; ++col) {
+            auto c = juce::Rectangle<int>(r.getX() + col * colW, r.getY(), colW, r.getHeight());
+            const float cx = float(c.getCentreX());
+            if (col < 2) {
+                for (int ch = 0; ch < 2; ++ch) {
+                    juce::Rectangle<float> b(cx - 11.5f + float(ch) * 13.f, top, 10.f, barH);
+                    drawBar(b, level[col * 2 + ch], barH);
+                    hold(b, holdV[col * 2 + ch]);
+                }
+            } else {
+                // Two centred bars: peak difference on the left, loudness difference on the right (±12 dB).
+                const float ds[2] = {dPeak, dLufs};
+                const bool hv[2] = {havePeak, haveLufs && prefs.lufs};
+                for (int k = 0; k < (prefs.lufs ? 2 : 1); ++k) {
+                    juce::Rectangle<float> b(prefs.lufs ? cx - 11.5f + float(k) * 13.f : cx - 5.f, top, 10.f, barH);
+                    g.setColour(meterBg);
+                    g.fillRoundedRectangle(b, 2.f);
+                    g.setColour(handle);
+                    g.fillRect(b.getX(), b.getCentreY() - 1.f, b.getWidth(), 2.f);
+                    if (hv[k]) {
+                        const float frac = juce::jlimit(-1.f, 1.f, ds[k] / 12.f) * b.getHeight() / 2.f;
+                        g.setColour(k == 0 ? accent : accentSoft.withAlpha(0.6f));
+                        g.fillRect(frac >= 0 ? juce::Rectangle<float>(b.getX(), b.getCentreY() - frac, b.getWidth(), frac)
+                                             : juce::Rectangle<float>(b.getX(), b.getCentreY(), b.getWidth(), -frac));
+                    }
+                }
+            }
+            int y = int(top + barH) + 8;
+            drawLabel(g, col == 0 ? tr("Entrada", "Input") : col == 1 ? tr("Salida", "Output") : u8("Δ"), {c.getX(), y, c.getWidth(), 14}, muted, juce::Justification::centred);
+            y += 20;
+            g.setFont(fonts::mono(14.f, 600));
+            g.setColour(col == 2 ? accentSoft : text);
+            const String main = col < 2 ? peakDb(peakMax[col]) : signedText(dPeak, havePeak) + " dB";
+            g.drawText(main, c.getX(), y, c.getWidth(), 18, juce::Justification::centred);
+            y += 20;
+            if (prefs.lufs) {
+                g.setFont(fonts::mono(11.f));
+                g.setColour(muted);
+                const String sub = col < 2 ? lufsText(lufs[col]) + " LUFS" : signedText(dLufs, haveLufs) + " LU";
+                g.drawText(sub, c.getX(), y, c.getWidth(), 14, juce::Justification::centred);
+            }
+        }
+    }
+
+    void tick() { timerCallback(); }
+
+private:
+    void timerCallback() override {
+        if (!isShowing() && !preview) return;
+        auto& m = core.engine().meters();
+        const auto ms = core.meterSettings();
+        rangeDb = ms.rangeDb;
+        const int holdTicks = int(std::min(1e6, ms.holdSeconds * 30.0));
+        const int win = juce::jlimit(1, kMaxWin, int(std::lround(ms.diffWindowSeconds * 30.0)));
+        float now[4] = {m.inL.exchange(0.f), m.inR.exchange(0.f), m.outL.exchange(0.f), m.outR.exchange(0.f)};
+        if (preview) { const float demo[4] = {0.32f, 0.30f, 0.49f, 0.47f}; for (int i = 0; i < 4; ++i) now[i] = demo[i]; }
+        for (int i = 0; i < 4; ++i) {
+            level[i] = std::max(now[i], level[i] * 0.86f);
+            if (now[i] >= holdV[i]) { holdV[i] = now[i]; holdAge[i] = 0; }
+            else if (++holdAge[i] > holdTicks) holdV[i] *= 0.93f;
+        }
+        for (int grp = 0; grp < 2; ++grp) peakMax[grp] = std::max({peakMax[grp], now[grp * 2], now[grp * 2 + 1]});
+        histPos = (histPos + 1) % kMaxWin;
+        for (int grp = 0; grp < 2; ++grp) {
+            hist[grp][histPos] = std::max(now[grp * 2], now[grp * 2 + 1]);
+            float mx = 0.f;
+            for (int k = 0; k < win; ++k) mx = std::max(mx, hist[grp][(histPos - k + kMaxWin) % kMaxWin]);
+            recent[grp] = mx;
+        }
+        lufs[0] = preview ? -16.4f : m.lufsIn.load(std::memory_order_relaxed);
+        lufs[1] = preview ? -13.9f : m.lufsOut.load(std::memory_order_relaxed);
+        repaint();
+    }
+
+public:
+    bool preview = false;
+
+private:
+    static constexpr int kMaxWin = 90;
+    app::Core& core;
+    app::UiPrefs prefs;
+    Seg mode;
+    bool showLufs = false;
+    float level[4] = {}, holdV[4] = {}, peakMax[2] = {}, recent[2] = {}, lufs[2] = {-200.f, -200.f};
+    int holdAge[4] = {};
+    float hist[2][kMaxWin] = {};
+    int histPos = 0, rangeDb = 60;
+};
+
+// ================================================================== isolated listening
+
+class ListenFooter : public juce::Component {
+public:
+    explicit ListenFooter(app::Core& c) : core(c) {
+        for (auto* s : {&channels, &bands}) addAndMakeVisible(*s);
+        channels.setStyle(Seg::Style::Solo);
+        bands.setStyle(Seg::Style::Solo);
+        channels.onClick = [this](int i) { core.toggleMonitor(i == 0 ? "stereo" : kChannels[i]); };
+        bands.onClick = [this](int i) { core.toggleMonitor(i == 0 ? "full" : kBands[i]); };
+        addAndMakeVisible(normal);
+        setKind(normal, "altered");
+        normal.onClick = [this] { core.toggleMonitor("off"); };
+    }
+
+    void update() {
+        prefs = core.uiPrefs();
+        const auto ch = core.monitorChannel(), band = core.monitorBand();
+        altered = ch.isNotEmpty() || band.isNotEmpty();
+        channels.setItems({tr("Estéreo", "Stereo"), "Mono", "L", "R", "Side"});
+        if (prefs.crossovers || prefs.latencyBreakdown)
+            bands.setItems({tr("Todo", "Full"), tr("Graves", "Lows"), tr("M-graves", "Low mids"), tr("Medios", "Mids"), tr("Agudos", "Highs"), tr("M-agudos", "Very highs")});
+        else
+            bands.setItems({tr("Todo", "Full"), tr("Graves", "Lows"), tr("Medios-graves", "Low mids"), tr("Medios", "Mids"), tr("Agudos", "Highs"), tr("Muy agudos", "Very highs")});
+        const auto e = core.monitorEdges();
+        auto hz = [](double v) { return v >= 1000 ? num(v / 1000.0, std::fmod(v, 1000.0) < 1 ? 0 : 1) + " kHz" : String(juce::roundToInt(v)) + " Hz"; };
+        bands.setItemTips({tr("Todo el rango de frecuencias", "The whole frequency range"),
+                           tr("Por debajo de ", "Below ") + hz(e[0]), hz(e[0]) + u8(" – ") + hz(e[1]), hz(e[1]) + u8(" – ") + hz(e[2]),
+                           hz(e[2]) + u8(" – ") + hz(e[3]), tr("Por encima de ", "Above ") + hz(e[3])});
+        channels.setItemTips({tr("Todo el estéreo", "Full stereo"), tr("Suma L+R: lo que oye quien escucha en un solo altavoz", "L+R sum: what a single speaker plays"),
+                              tr("Solo el canal izquierdo, en los dos altavoces", "Left channel only, in both speakers"),
+                              tr("Solo el canal derecho, en los dos altavoces", "Right channel only, in both speakers"),
+                              tr("Solo la diferencia L−R (lo que no está en el centro)", "Only the L−R difference (what isn't centred)")});
+        int ci = 0, bi = 0;
+        for (int i = 1; i < 5; ++i) if (ch == kChannels[i]) ci = i;
+        for (int i = 1; i < 6; ++i) if (band == kBands[i]) bi = i;
+        channels.setSelected(ci);
+        bands.setSelected(bi);
+        // Each group keeps its selection; it turns amber only when that group is altering what you hear.
+        channels.setStyle(ci ? Seg::Style::Solo : Seg::Style::Normal);
+        bands.setStyle(bi ? Seg::Style::Solo : Seg::Style::Normal);
+        edges = e;
+        activeBand = bi;
+        normal.setButtonText(tr("Volver a normal", "Back to normal"));
+        normal.setVisible(altered);
+        resized();
+        repaint();
+    }
+
+    void resized() override {
+        auto r = getLocalBounds().reduced(20, 0);
+        r.removeFromLeft(84 + 18);   // same in both states: the buttons must not move under the mouse
+        channels.setBounds(r.removeFromLeft(channels.preferredWidth()).withSizeKeepingCentre(channels.preferredWidth(), 34));
+        r.removeFromLeft(18);
+        bands.setBounds(r.removeFromLeft(bands.preferredWidth()).withSizeKeepingCentre(bands.preferredWidth(), 34));
+        r.removeFromLeft(14);
+        if (normal.isVisible()) { const int w = buttonWidth(normal); normal.setBounds(r.removeFromRight(w).withSizeKeepingCentre(w, 32)); }
+        chips.clear();
+        if (prefs.crossovers) {
+            int x = r.getX();
+            for (int i = 0; i < 4; ++i) {
+                const int w = textWidth(fonts::mono(12.f), chipText(i)) + 14;
+                chips.push_back({x, r.getCentreY() - 12, w, 24});
+                x += w + 6;
+            }
+            hzX = x;
+        }
+        statusArea = r;
+    }
+
+    void paint(Graphics& g) override {
+        g.fillAll(altered ? juce::Colour(0xff1a170c) : bar);
+        g.setColour(altered ? juce::Colour(0xff4a3d12) : edge);
+        g.fillRect(0, 0, getWidth(), 1);
+        drawLabel(g, tr("Escucha", "Monitor"), getLocalBounds().reduced(20, 0).removeFromLeft(84), altered ? juce::Colour(altered_c) : muted);
+        if (prefs.crossovers) {
+            for (int i = 0; i < 4; ++i) {
+                const bool on = activeBand > 0 && (i == activeBand - 1 || i == activeBand - 2);
+                g.setColour(on ? pal::altered : juce::Colour(altered ? 0xff3a3320 : 0xff2a2f37));
+                g.drawRoundedRectangle(chips[size_t(i)].toFloat().reduced(0.5f), 5.f, 1.f);
+                g.setColour(on ? pal::altered : juce::Colour(altered ? 0xffb8ae8a : 0xffaeb4bd));
+                g.setFont(fonts::mono(12.f));
+                g.drawText(chipText(i), chips[size_t(i)], juce::Justification::centred);
+            }
+            g.setColour(juce::Colour(altered ? 0xffb8ae8a : 0xff8b929c));
+            g.drawText("Hz", hzX, getHeight() / 2 - 8, 24, 16, juce::Justification::centredLeft);
+        }
+    }
+
+    void mouseUp(const juce::MouseEvent& e) override {
+        for (int i = 0; i < int(chips.size()); ++i)
+            if (chips[size_t(i)].contains(e.getPosition())) editEdge(i);
+    }
+
+private:
+    static constexpr uint32_t altered_c = 0xfff5c542;
+    String chipText(int i) const {
+        const double v = edges[size_t(i)];
+        return v >= 1000 ? num(v / 1000.0, std::fmod(v, 1000.0) < 1 ? 0 : 1) + "k" : String(juce::roundToInt(v));
+    }
+    void editEdge(int i) {
+        auto ed = std::make_unique<juce::TextEditor>();
+        ed->setSize(90, 28);
+        ed->setFont(fonts::mono(13.f));
+        ed->setJustification(juce::Justification::centred);
+        ed->setText(String(juce::roundToInt(edges[size_t(i)])));
+        ed->selectAll();
+        auto* raw = ed.get();
+        auto apply = [this, raw, i] {
+            auto e = core.monitorEdges();
+            e[size_t(i)] = raw->getText().replace(",", ".").getDoubleValue() * (raw->getText().containsIgnoreCase("k") ? 1000.0 : 1.0);
+            core.setMonitorEdges(e);
+            if (auto* box = raw->findParentComponentOfClass<juce::CallOutBox>()) box->dismiss();
+        };
+        raw->onReturnKey = apply;
+        juce::CallOutBox::launchAsynchronously(std::move(ed), localAreaToGlobal(chips[size_t(i)]), nullptr);
+        juce::MessageManager::callAsync([raw] { raw->grabKeyboardFocus(); });
+    }
+
+    static inline const char* const kChannels[] = {"", "mono", "left", "right", "side"};
+    static inline const char* const kBands[] = {"", "lows", "lowmids", "mids", "highs", "veryhighs"};
+    app::Core& core;
+    app::UiPrefs prefs;
+    Seg channels, bands;
+    juce::TextButton normal;
+    bool altered = false;
+    std::array<double, 4> edges{};
+    int activeBand = 0, hzX = 0;
+    std::vector<juce::Rectangle<int>> chips;
+    juce::Rectangle<int> statusArea;
+};
+
+}  // namespace
+
+// ================================================================== main component
+
+class MainComponent : public juce::Component, private juce::ChangeListener {
+public:
+    explicit MainComponent(app::Core& c) : core(c), header(c), apps(c), chain(c), levels(c), listen(c) {
+        for (auto* comp : std::initializer_list<juce::Component*>{&header, &apps, &chain, &levels, &listen}) addAndMakeVisible(comp);
+        header.onSettings = [this] { if (onSettings) onSettings(-1); };
+        header.settings.onClick = [this] { if (onSettings) onSettings(-1); };
+        chain.onAdd = [this](int after) { openBrowser(after); };
+        core.addChangeListener(this);
+        setWantsKeyboardFocus(true);
+        setSize(1240, 900);
+        refresh();
+    }
+    ~MainComponent() override { core.removeChangeListener(this); }
+
+    std::function<void(int)> onSettings;
+
+    void openBrowser(int after) {
+        browser = std::make_unique<PluginBrowser>(core, after);
+        browser->onClose = [this] { juce::MessageManager::callAsync([this] { browser.reset(); }); };
+        addAndMakeVisible(*browser);
+        browser->setBounds(getLocalBounds());
+    }
+
+    void paint(Graphics& g) override {
+        g.fillAll(bg);
+        // Title strip under the (transparent) native title bar.
+        auto t = getLocalBounds().removeFromTop(kTitle);
+        g.setColour(edge);
+        g.fillRect(t.removeFromBottom(1));
+        g.setColour(dim);
+        g.setFont(fonts::sans(13.f, 600));
+        g.drawText("Zero Hijack", t, juce::Justification::centred);
+        if (alteredBadge.isNotEmpty()) {
+            const auto f = fonts::sans(11.f, 700).withExtraKerningFactor(0.06f);
+            const int w = textWidth(f, alteredBadge) + 18;
+            auto b = t.removeFromRight(14 + w).withTrimmedRight(14).withSizeKeepingCentre(w, 22);
+            g.setColour(pal::altered);
+            g.fillRoundedRectangle(b.toFloat(), 5.f);
+            g.setColour(onAltered);
+            g.setFont(f);
+            g.drawText(alteredBadge, b, juce::Justification::centred);
+        }
+    }
+
+    void resized() override {
+        auto r = getLocalBounds();
+        r.removeFromTop(kTitle);
+        header.setBounds(r.removeFromTop(76));
+        listen.setBounds(r.removeFromBottom(prefs.latencyBreakdown ? 62 : 60));
+        for (auto& b : banners) {
+            r.removeFromTop(12);
+            b->setBounds(r.removeFromTop(40).reduced(20, 0));
+        }
+        r = r.reduced(20, banners.empty() ? 14 : 12);
+        levels.setBounds(r.removeFromRight(300));
+        r.removeFromRight(16);
+        const int appsH = std::min(apps.preferredHeight(), r.getHeight() / 2);
+        apps.setBounds(r.removeFromTop(appsH));
+        r.removeFromTop(12);
+        chain.setBounds(r);
+        if (browser) browser->setBounds(getLocalBounds());
+    }
+
+    void mouseDown(const juce::MouseEvent& e) override {
+        if (e.y < kTitle && getPeer()) platform::dragWindow(getPeer()->getNativeHandle(), e.getNumberOfClicks() == 2);
+    }
+    bool keyPressed(const juce::KeyPress& k) override {
+        if (k == juce::KeyPress(',', juce::ModifierKeys::commandModifier, 0)) { if (onSettings) onSettings(-1); return true; }
+        return false;
+    }
+
+    void refresh() {
+        prefs = core.uiPrefs();
+        header.update();
+        apps.update();
+        chain.update();
+        levels.update();
+        listen.update();
+        const auto ch = core.monitorChannel(), band = core.monitorBand();
+        alteredBadge = {};
+        if (ch.isNotEmpty() || band.isNotEmpty()) {
+            static const std::map<String, std::pair<const char*, const char*>> names = {
+                {"mono", {"MONO", "MONO"}}, {"left", {"L", "L"}}, {"right", {"R", "R"}}, {"side", {"SIDE", "SIDE"}},
+                {"lows", {"GRAVES", "LOWS"}}, {"lowmids", {"MEDIOS-GRAVES", "LOW MIDS"}}, {"mids", {"MEDIOS", "MIDS"}},
+                {"highs", {"AGUDOS", "HIGHS"}}, {"veryhighs", {"MUY AGUDOS", "VERY HIGHS"}}};
+            alteredBadge = tr("ESCUCHA ALTERADA", "ALTERED MONITORING");
+            for (auto& k : {ch, band})
+                if (k.isNotEmpty()) alteredBadge += u8(" · ") + tr(names.at(k).first, names.at(k).second);
+        }
+        rebuildBanners();
+        resized();
+        repaint();
+    }
+
+    Levels& levelsView() { return levels; }
+    std::unique_ptr<PluginBrowser> browser;
+
+private:
+    static constexpr int kTitle = 38;
+
+    void changeListenerCallback(juce::ChangeBroadcaster*) override { refresh(); }
+
+    void rebuildBanners() {
+        using K = BannerView::Kind;
+        std::vector<BannerView::Spec> specs;
+        auto add = [&](BannerView::Spec s) { if (!dismissed.contains(s.key)) specs.push_back(std::move(s)); };
+        const auto state = core.engine().state();
+        const bool previewing = core.running() && state != engine::State::Running;   // offline rendering
+        if (core.safeMode() && core.lastError().isNotEmpty())
+            add({"safe", K::Error, rich(K::Error, {{core.lastError(), false}}), {}, tr("Desbloquear", "Unblock"), [this] { core.unblockPlugins(); }, false});
+        else if (core.lastError().isNotEmpty())
+            add({"error", K::Error, rich(K::Error, {{core.lastError(), false}}), {}, {}, nullptr, true});
+        if (state == engine::State::NoDevice && !previewing)
+            add({"nodevice", K::Neutral, rich(K::Neutral, {{deviceShort(core) + tr(" desconectada. La cadena está en pausa hasta que vuelva.", " disconnected. The chain is paused until it's back."), false}}), {}, {}, nullptr, false});
+        if (!core.driverIsDefault() && core.running())
+            add({"default", K::Warn, rich(K::Warn, {{tr("El sonido del sistema no sale por Zero Hijack, así que no pasa por la cadena.", "System sound isn't going out through Zero Hijack, so it doesn't pass through the chain."), false}}), {},
+                 tr("Usar Zero Hijack", "Use Zero Hijack"), [this] { core.takeDefaultNow(); }, false});
+        for (auto& c : core.conflicts())
+            add({"conflict:" + u8(c), K::Warn, rich(K::Warn, {{tr("Cierra ", "Quit "), false}, {u8(c), true}, {tr(": captura el mismo audio y se pisaría con Zero Hijack.", ": it captures the same audio and would clash with Zero Hijack."), false}}), {}, {}, nullptr, false});
+        const auto late = core.engine().health().late.load();
+        if (late > 0 && prefs.latencyBreakdown)
+            add({"cuts", K::Warn, rich(K::Warn, {{tr(" cortes desde que pusiste el contador a cero. Prueba un buffer mayor o más margen de lectura.", " dropouts since you reset the counter. Try a bigger buffer or more read margin."), false}}),
+                 String(late), tr("Poner a cero", "Reset"), [this] { core.resetCounters(); }, false});
+        if (!prefs.outsideRows) {
+            juce::StringArray outside;
+            for (auto& a : core.outsideApps()) outside.add(u8(a.name));
+            if (!outside.isEmpty()) {
+                juce::AttributedString as;
+                for (int i = 0; i < outside.size(); ++i) {
+                    if (i > 0) as.append(i == outside.size() - 1 ? tr(" y ", " and ") : String(", "), fonts::sans(13.f), BannerView::textColour(K::Info));
+                    as.append(outside[i], fonts::sans(13.f, 600), BannerView::boldColour(K::Info));
+                }
+                as.append(outside.size() == 1 ? tr(" suena fuera de la cadena: tiene otra salida elegida.", " plays outside the chain: it uses a different output.")
+                                              : tr(" suenan fuera de la cadena: tienen otra salida elegida.", " play outside the chain: they use a different output."),
+                          fonts::sans(13.f), BannerView::textColour(K::Info));
+                add({"outside:" + outside.joinIntoString(","), K::Info, as, {}, tr("Cómo arreglarlo", "How to fix it"),
+                     [o = outside.joinIntoString(", ")] { routingHelp(o); }, true});
+            }
+        }
+        while (banners.size() > specs.size()) banners.pop_back();
+        while (banners.size() < specs.size()) {
+            banners.push_back(std::make_unique<BannerView>());
+            banners.back()->onDismiss = [this](const String& key) { dismissed.add(key); refresh(); };
+            addAndMakeVisible(*banners.back());
+        }
+        for (size_t i = 0; i < specs.size(); ++i) banners[i]->set(specs[i]);
+    }
+
+    app::Core& core;
+    app::UiPrefs prefs;
+    Header header;
+    AppsSection apps;
+    ChainSection chain;
+    Levels levels;
+    ListenFooter listen;
+    std::vector<std::unique_ptr<BannerView>> banners;
+    juce::StringArray dismissed;
+    String alteredBadge;
+};
+
+// ================================================================== window
+
+MainWindow::MainWindow(app::Core& c) : juce::DocumentWindow("Zero Hijack", bg, juce::DocumentWindow::allButtons), core(c) {
+    setUsingNativeTitleBar(true);
+    auto* content = new MainComponent(c);
+    content->onSettings = [this](int page) { showSettings(page); };
+    setContentOwned(content, true);
+    setResizable(true, false);
+    setResizeLimits(1080, 760, 2000, 1500);
+    centreWithSize(getWidth(), getHeight());
+}
+
+MainWindow::~MainWindow() = default;
+
+void MainWindow::show() {
+    setVisible(true);
+    platform::styleWindow(getPeer() ? getPeer()->getNativeHandle() : nullptr);
+    toFront(true);
+    juce::Process::makeForegroundProcess();
+}
+
+void MainWindow::showSettings(int page) {
+    if (!settings) settings = std::make_unique<SettingsWindow>(core);
+    settings->show(page);
+}
+
+void MainWindow::showAbout() {
+    if (!about) about = std::make_unique<AboutWindow>();
+    about->show();
+}
+
+void MainWindow::snapshot(const juce::File& dir) {
+    dir.createDirectory();
+    juce::PNGImageFormat png;
+    auto write = [&](juce::Component& comp, const String& name) {
+        auto img = comp.createComponentSnapshot(comp.getLocalBounds(), true, 2.0f);
+        juce::FileOutputStream out(dir.getChildFile(name + ".png"));
+        if (out.openedOk()) { out.setPosition(0); out.truncate(); png.writeImageToStream(img, out); }
+    };
+    auto* m = dynamic_cast<MainComponent*>(getContentComponent());
+    if (!m) return;
+    m->setSize(1280, 960);
+    m->levelsView().preview = true;
+    m->refresh();
+    for (int i = 0; i < 5; ++i) m->levelsView().tick();
+    write(*m, "1-main");
+    m->openBrowser(-1);
+    write(*m, "3-browser");
+    m->browser.reset();
+    showSettings(SettingsWindow::General);
+    settings->snapshot(dir);
+    showAbout();
+    if (auto* a = about->getContentComponent()) write(*a, "4b-about");
+    Tray::snapshot(core, dir.getChildFile("4-menubar.png"));
+}
+
+}  // namespace zh::ui
