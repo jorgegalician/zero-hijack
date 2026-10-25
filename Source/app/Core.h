@@ -14,11 +14,6 @@
 
 namespace zh::app {
 
-struct Preset {
-    juce::String name;
-    std::map<int, bool> active;   // slot id -> active
-};
-
 struct ChainInfo {
     juce::String name;
     juce::String summary;   // "Pro-Q 4, Sonarworks SoundID Reference"
@@ -72,14 +67,7 @@ public:
     juce::String monitorChannel() const;            // "" when stereo
     juce::String monitorBand() const;               // "" when full range
 
-    // ---- presets
-    void savePreset(const juce::String& name);
-    bool applyPreset(const juce::String& name);   // any thread
-    void deletePreset(const juce::String& name);
-    juce::StringArray presetNames() const;
-    juce::String currentPreset() const;
-
-    // ---- saved chains: the plugins, their order and exact settings, and the listening presets of that chain
+    // ---- saved chains: the plugins, their order, which are active and their exact settings
     void saveChain(const juce::String& name);
     void loadChain(const juce::String& name);      // asynchronous: plugins load in the background, then swap in at once
     void deleteChain(const juce::String& name);
@@ -147,7 +135,7 @@ private:
     juce::File chainsDir() const;
     juce::File chainFile(const juce::String& name) const;
     bool chainIsPristine(const juce::String& name, const std::vector<engine::SlotPtr>& slots) const;
-    void applyChain(const juce::String& name, std::vector<engine::SlotPtr> slots, std::vector<Preset> presets);
+    void applyChain(const juce::String& name, std::vector<engine::SlotPtr> slots);
     void ensurePrepared(const engine::SlotPtr& slot);
     void loadState();
     void instantiateSaved();
@@ -162,10 +150,8 @@ private:
     std::unique_ptr<hosting::PluginHost> host_;
     control::HttpServer http_;
 
-    mutable juce::CriticalSection lock_;   // guards chain_, presets_, current_
+    mutable juce::CriticalSection lock_;   // guards chain_
     std::shared_ptr<engine::Chain> chain_ = std::make_shared<engine::Chain>();
-    std::vector<Preset> presets_;
-    juce::String current_;
     int nextId_ = 1;
 
     struct SavedSlot {

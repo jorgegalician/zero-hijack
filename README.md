@@ -22,7 +22,7 @@ apps ──► [Zero Hijack] driver virtual ──► anillo en memoria comparti
 ## Cadenas guardadas
 
 Una cadena guardada es una captura completa: los plugins, su orden, el estado interno de cada uno (el mismo que muestra
-su editor) y si estaban activos, más los presets de escucha de esa cadena. Se guarda en
+su editor), sus alias y si estaban activos. Se guarda en
 `~/Library/ZeroHijack/chains/<nombre>-<hash>.json`. Al cargarla, los plugins se instancian en segundo plano con su
 estado y el cambio es atómico (el audio sigue por la cadena anterior hasta entonces). Las cadenas ya cargadas y sin
 tocar quedan en memoria, así que volver a ellas es instantáneo. Desde el Stream Deck: `/chain/<nombre>`,
@@ -74,6 +74,7 @@ Las apps deben sacar el audio por «Zero Hijack» (la app lo pone como salida po
 elijan otra salida se muestran como «fuera de la cadena».
 
 Stream Deck: acción *Website* con la URL de la pestaña «Stream Deck» y «Access in background». Rutas:
-`/plugin/<id>/toggle|on|off`, `/preset/<nombre>|next|prev`, `/all/on|off`, `/status` (todas con `?token=`).
+`/plugin/<id>/toggle|on|off`, `/plugin/<id>/alias/<nombre>`, `/chain/<nombre>|next|prev`, `/chain/save/<nombre>`,
+`/monitor/<modo>`, `/all/on|off`, `/status` (todas con `?token=`).
 
 `Tools/legacy-tap` y la opción `ZH_BUILD_LEGACY_TAP` conservan el prototipo con tap (≈78 ms), solo como referencia.

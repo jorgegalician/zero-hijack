@@ -89,6 +89,7 @@ private:
     juce::Component* refreshComponentForRow(int row, bool, juce::Component* existing) override;
     void changeListenerCallback(juce::ChangeBroadcaster*) override;
     void showAddMenu();
+    void askChainName();
 
     app::Core& core;
     std::vector<app::SlotView> rows;
@@ -96,55 +97,17 @@ private:
     juce::TextButton add, refreshList, scanVst3;
     juce::Label scanStatus;
     juce::Rectangle<int> titleArea, emptyArea;
-};
 
-class PresetsPanel : public juce::Component, private juce::ListBoxModel, private juce::ChangeListener {
-public:
-    explicit PresetsPanel(app::Core& c);
-    ~PresetsPanel() override;
-    void resized() override;
-    void paint(juce::Graphics&) override;
-
-private:
-    class Row;
-    int getNumRows() override { return names.size(); }
-    void paintListBoxItem(int, juce::Graphics&, int, int, bool) override {}
-    juce::Component* refreshComponentForRow(int row, bool, juce::Component* existing) override;
-    void changeListenerCallback(juce::ChangeBroadcaster*) override;
-
-    app::Core& core;
-    juce::StringArray names;
-    juce::ListBox list;
-    juce::TextEditor nameField;
-    juce::TextButton save;
-    juce::Rectangle<int> emptyArea;
+    // Saved chains: pick one to load it, save changes to it, save the current chain under a new name, delete.
+    std::vector<app::ChainInfo> infos;
+    juce::ComboBox chainBox;
+    juce::TextButton saveChanges, restore, saveAs, deleteChain;
+    juce::String current, loadStatus;
+    bool modified = false, updatingBar = false;
+    juce::Rectangle<int> barArea, statusArea;
 };
 
 // Saved chains: plugins, order and exact settings, loaded together.
-class ChainsPanel : public juce::Component, private juce::ListBoxModel, private juce::ChangeListener {
-public:
-    explicit ChainsPanel(app::Core& c);
-    ~ChainsPanel() override;
-    void resized() override;
-    void paint(juce::Graphics&) override;
-
-private:
-    class Row;
-    int getNumRows() override { return int(infos.size()); }
-    void paintListBoxItem(int, juce::Graphics&, int, int, bool) override {}
-    juce::Component* refreshComponentForRow(int row, bool, juce::Component* existing) override;
-    void changeListenerCallback(juce::ChangeBroadcaster*) override;
-
-    app::Core& core;
-    std::vector<app::ChainInfo> infos;
-    juce::ListBox list;
-    juce::TextEditor nameField;
-    juce::TextButton save;
-    juce::String loadStatus, current;
-    bool modified = false;
-    juce::Rectangle<int> emptyArea;
-};
-
 class StreamDeckPanel : public juce::Component, private juce::ListBoxModel, private juce::ChangeListener {
 public:
     explicit StreamDeckPanel(app::Core& c);
@@ -227,7 +190,7 @@ public:
     void show();
 };
 
-// Menu-bar icon: status, per-plugin toggles, presets, show window, quit.
+// Menu-bar icon: status, per-plugin toggles, show window, quit.
 class Tray {
 public:
     Tray(app::Core& c, std::function<void()> showWindow, std::function<void()> quit);

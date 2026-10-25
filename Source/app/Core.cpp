@@ -124,9 +124,6 @@ void Core::startPreview() {
     a = {}; a.name = "Brave Browser"; a.viaDriver = true; demoApps_.push_back(a);
     a = {}; a.name = "Ableton Live"; a.viaInterface = true; demoApps_.push_back(a);
     a = {}; a.name = "Zoom"; a.otherDevice = "MacBook Pro Speakers"; demoApps_.push_back(a);
-    Preset p1; p1.name = "Escucha neutra"; Preset p2; p2.name = u8("Mezcla con corrección"); Preset p3; p3.name = "Master";
-    presets_ = {p1, p2, p3};
-    current_ = u8("Mezcla con corrección");
     chainName_ = u8("Auriculares DT 990");
     chainModified_ = true;
 }
@@ -365,10 +362,6 @@ void Core::removeSlot(int id) {
     editors_.erase(id);
     auto slots = chainCopy()->slots;
     slots.erase(std::remove_if(slots.begin(), slots.end(), [&](auto& s) { return s->id == id; }), slots.end());
-    {
-        juce::ScopedLock sl(lock_);
-        for (auto& p : presets_) p.active.erase(id);
-    }
     { juce::ScopedLock sl(lock_); chainModified_ = true; }
     rebuildChainFrom(std::move(slots));
 }
@@ -442,7 +435,6 @@ void Core::setActive(int id, bool active) {
         if (active && !s->wantActive.load()) noteRisk(s);
         s->wantActive.store(active, std::memory_order_relaxed);
     }
-    { juce::ScopedLock sl(lock_); current_ = {}; }
     stateDirty_ = true;
     changed();
 }
@@ -458,7 +450,6 @@ bool Core::toggleActive(int id) {
 void Core::setAllActive(bool active) {
     auto chain = chainCopy();   // keep the copy alive for the whole loop
     for (auto& s : chain->slots) s->wantActive.store(active, std::memory_order_relaxed);
-    { juce::ScopedLock sl(lock_); current_ = {}; }
     stateDirty_ = true;
     changed();
 }
@@ -483,60 +474,6 @@ int Core::totalLatencySamples() const {
     for (auto& s : chain_->slots)
         if (s->wantActive.load()) total += s->latency.load();
     return total;
-}
-
-// ------------------------------------------------------------------ presets
-
-void Core::savePreset(const juce::String& name) {
-    if (name.trim().isEmpty()) return;
-    Preset p;
-    p.name = name.trim();
-    {
-        juce::ScopedLock sl(lock_);
-        for (auto& s : chain_->slots) p.active[s->id] = s->wantActive.load();
-        auto it = std::find_if(presets_.begin(), presets_.end(), [&](auto& q) { return q.name == p.name; });
-        if (it != presets_.end()) *it = p; else presets_.push_back(p);
-        current_ = p.name;
-    }
-    stateDirty_ = true;
-    changed();
-}
-
-bool Core::applyPreset(const juce::String& name) {
-    Preset p;
-    {
-        juce::ScopedLock sl(lock_);
-        auto it = std::find_if(presets_.begin(), presets_.end(), [&](auto& q) { return q.name == name; });
-        if (it == presets_.end()) return false;
-        p = *it;
-        current_ = name;
-        for (auto& s : chain_->slots) {
-            auto f = p.active.find(s->id);
-            if (f != p.active.end()) s->wantActive.store(f->second, std::memory_order_relaxed);
-        }
-    }
-    stateDirty_ = true;
-    changed();
-    return true;
-}
-
-void Core::deletePreset(const juce::String& name) {
-    juce::ScopedLock sl(lock_);
-    presets_.erase(std::remove_if(presets_.begin(), presets_.end(), [&](auto& q) { return q.name == name; }), presets_.end());
-    if (current_ == name) current_ = {};
-    stateDirty_ = true;
-}
-
-juce::StringArray Core::presetNames() const {
-    juce::StringArray n;
-    juce::ScopedLock sl(lock_);
-    for (auto& p : presets_) n.add(p.name);
-    return n;
-}
-
-juce::String Core::currentPreset() const {
-    juce::ScopedLock sl(lock_);
-    return current_;
 }
 
 // ------------------------------------------------------------------ saved chains
@@ -585,7 +522,7 @@ void Core::saveChain(const juce::String& rawName) {
 
     juce::DynamicObject::Ptr root = new juce::DynamicObject();
     root->setProperty("name", name);
-    juce::Array<juce::var> slotsVar, namesVar, presetsVar;
+    juce::Array<juce::var> slotsVar, namesVar;
     for (auto& s : chain->slots) {
         juce::DynamicObject::Ptr o = new juce::DynamicObject();
         o->setProperty("active", s->wantActive.load());
@@ -599,24 +536,8 @@ void Core::saveChain(const juce::String& rawName) {
         slotsVar.add(juce::var(o.get()));
         namesVar.add(u8(s->name));
     }
-    {
-        // Listening presets belong to the chain: they are stored by slot position, not by the session's slot ids.
-        juce::ScopedLock sl(lock_);
-        for (auto& p : presets_) {
-            juce::DynamicObject::Ptr o = new juce::DynamicObject();
-            o->setProperty("name", p.name);
-            juce::Array<juce::var> flags;
-            for (auto& s : chain->slots) {
-                auto it = p.active.find(s->id);
-                flags.add(it != p.active.end() ? it->second : true);
-            }
-            o->setProperty("active", flags);
-            presetsVar.add(juce::var(o.get()));
-        }
-    }
     root->setProperty("slots", slotsVar);
     root->setProperty("plugins", namesVar);
-    root->setProperty("presets", presetsVar);
 
     chainsDir().createDirectory();
     auto file = chainFile(name);
@@ -674,7 +595,7 @@ bool Core::chainIsPristine(const juce::String& name, const std::vector<SlotPtr>&
     return true;
 }
 
-void Core::applyChain(const juce::String& name, std::vector<SlotPtr> slots, std::vector<Preset> presets) {
+void Core::applyChain(const juce::String& name, std::vector<SlotPtr> slots) {
     // The chain being replaced stays loaded in memory when it is exactly as it was saved, so coming back is instant.
     juce::String outgoingName;
     bool outgoingModified;
@@ -699,8 +620,6 @@ void Core::applyChain(const juce::String& name, std::vector<SlotPtr> slots, std:
     rebuildChainFrom(std::move(slots));
     {
         juce::ScopedLock sl(lock_);
-        presets_ = std::move(presets);
-        current_ = {};
         chainName_ = name;
         chainModified_ = false;
         chainLoadStatus_ = {};
@@ -731,20 +650,6 @@ void Core::loadChain(const juce::String& rawName) {
     }
     const int token = ++loadToken_;
 
-    // The chain's listening presets, mapped from slot positions to the ids of the slots that end up loaded.
-    auto makePresets = [parsed](const std::vector<SlotPtr>& slots) {
-        std::vector<Preset> out;
-        if (auto* arr = parsed.getProperty("presets", {}).getArray())
-            for (auto& pv : *arr) {
-                Preset p;
-                p.name = pv["name"].toString();
-                if (auto* flags = pv["active"].getArray())
-                    for (size_t i = 0; i < slots.size() && int(i) < flags->size(); ++i) p.active[slots[i]->id] = bool((*flags)[int(i)]);
-                out.push_back(std::move(p));
-            }
-        return out;
-    };
-
     {
         juce::ScopedLock sl(lock_);
         if (name == chainName_) chainCache_.erase(name);   // modified: go back to the file, not to the edited instances
@@ -752,7 +657,7 @@ void Core::loadChain(const juce::String& rawName) {
     if (auto it = chainCache_.find(name); it != chainCache_.end()) {
         auto slots = it->second;
         for (auto& s : slots) ensurePrepared(s);
-        applyChain(name, slots, makePresets(slots));
+        applyChain(name, slots);
         return;
     }
 
@@ -768,7 +673,7 @@ void Core::loadChain(const juce::String& rawName) {
             pending.push_back(std::move(p));
         }
     if (pending.empty()) {
-        applyChain(name, {}, makePresets({}));
+        applyChain(name, {});
         return;
     }
 
@@ -778,13 +683,13 @@ void Core::loadChain(const juce::String& rawName) {
     { juce::ScopedLock sl(lock_); chainLoadStatus_ = u8("Cargando «") + name + u8("»…"); }
     changed();
 
-    auto finish = [this, name, token, result, errors, makePresets] {
+    auto finish = [this, name, token, result, errors] {
         if (token != loadToken_) return;   // a newer load took over
         std::vector<SlotPtr> slots;
         for (auto& s : *result)
             if (s) slots.push_back(s);
         for (auto& s : slots) ensurePrepared(s);
-        applyChain(name, slots, makePresets(slots));
+        applyChain(name, slots);
         lastError_ = errors->isEmpty() ? juce::String() : errors->joinIntoString("  ");
         changed();
     };
@@ -951,11 +856,10 @@ void Core::saveState() {
     }
     root->setProperty("token", token_);
     root->setProperty("nextId", nextId_);
-    root->setProperty("current", currentPreset());
     root->setProperty("chainName", currentChain());
     root->setProperty("chainModified", chainModified());
 
-    juce::Array<juce::var> slotsVar, presetsVar;
+    juce::Array<juce::var> slotsVar;
     {
         juce::ScopedLock sl(lock_);
         for (auto& s : chain_->slots) {
@@ -981,17 +885,8 @@ void Core::saveState() {
             o->setProperty("state", p.state.toBase64Encoding());
             slotsVar.add(juce::var(o.get()));
         }
-        for (auto& p : presets_) {
-            juce::DynamicObject::Ptr o = new juce::DynamicObject();
-            o->setProperty("name", p.name);
-            juce::DynamicObject::Ptr flags = new juce::DynamicObject();
-            for (auto& [id, on] : p.active) flags->setProperty(juce::String(id), on);
-            o->setProperty("active", juce::var(flags.get()));
-            presetsVar.add(juce::var(o.get()));
-        }
     }
     root->setProperty("slots", slotsVar);
-    root->setProperty("presets", presetsVar);
 
     dataDir().createDirectory();
     auto file = dataDir().getChildFile("state.json");
@@ -1021,19 +916,10 @@ void Core::loadState() {
     if (o->hasProperty("httpPort")) httpPort_ = int(o->getProperty("httpPort"));
     if (o->getProperty("token").toString().isNotEmpty()) token_ = o->getProperty("token").toString();
     nextId_ = std::max(1, int(o->getProperty("nextId")));
-    current_ = o->getProperty("current").toString();
     chainName_ = o->getProperty("chainName").toString();
     chainModified_ = bool(o->getProperty("chainModified"));
     if (chainName_.isNotEmpty() && !chainFile(chainName_).existsAsFile()) chainName_ = {};
 
-    if (auto* arr = o->getProperty("presets").getArray())
-        for (auto& pv : *arr) {
-            Preset p;
-            p.name = pv["name"].toString();
-            if (auto* flags = pv["active"].getDynamicObject())
-                for (auto& nv : flags->getProperties()) p.active[nv.name.toString().getIntValue()] = bool(nv.value);
-            presets_.push_back(p);
-        }
     if (auto* arr = o->getProperty("slots").getArray())
         for (auto& sv : *arr) {
             SavedSlot s;
@@ -1105,7 +991,6 @@ juce::String Core::statusJson() const {
     o->setProperty("chainLatencySamples", totalLatencySamples());
     o->setProperty("chainLatencyMs", info.sampleRate > 0 ? 1000.0 * totalLatencySamples() / info.sampleRate : 0.0);
     o->setProperty("driverAddedSamples", int(engine_.driverAddedFrames()));
-    o->setProperty("preset", currentPreset());
     o->setProperty("windowVisible", windowVisible.load());
     o->setProperty("error", lastError_);
     if (trayDump) {
@@ -1125,7 +1010,7 @@ juce::String Core::statusJson() const {
         o->setProperty("minMarginFrames", juce::String(m == INT64_MAX ? 0 : m));   // since the previous /status
     }
     o->setProperty("callbackMaxMicros", double(h.maxCallbackNs.load()) / 1000.0);
-    juce::Array<juce::var> pl, pr;
+    juce::Array<juce::var> pl;
     for (auto& s : slots()) {
         juce::DynamicObject::Ptr p = new juce::DynamicObject();
         p->setProperty("id", s.id);
@@ -1134,7 +1019,6 @@ juce::String Core::statusJson() const {
         p->setProperty("latencySamples", s.latency);
         pl.add(juce::var(p.get()));
     }
-    for (auto& n : presetNames()) pr.add(n);
     juce::Array<juce::var> chainsVar;
     for (auto& c : chainInfos()) chainsVar.add(c.name);
     o->setProperty("chain", currentChain());
@@ -1164,7 +1048,6 @@ juce::String Core::statusJson() const {
     }
     o->setProperty("apps", appsVar);
     o->setProperty("plugins", pl);
-    o->setProperty("presets", pr);
     return juce::JSON::toString(juce::var(o.get()), true);
 }
 
@@ -1227,16 +1110,6 @@ control::HttpResponse Core::handleHttp(const control::HttpRequest& r) {
     } else if (parts.size() == 2 && parts[0] == "window" && (parts[1] == "show" || parts[1] == "hide")) {
         const bool show = parts[1] == "show";
         juce::MessageManager::callAsync([this, show] { if (onWindowRequest) onWindowRequest(show); });
-    } else if (parts.size() == 2 && parts[0] == "preset") {
-        juce::String name = parts[1];
-        auto names = presetNames();
-        if (name == "next" || name == "prev") {
-            if (names.isEmpty()) return err(404, "preset");
-            int i = names.indexOf(currentPreset());
-            i = name == "next" ? (i + 1) % names.size() : (i <= 0 ? names.size() - 1 : i - 1);
-            name = names[i];
-        }
-        if (!applyPreset(name)) return err(404, "preset");
     } else {
         return err(404, "route");
     }

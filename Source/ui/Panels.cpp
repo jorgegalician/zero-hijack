@@ -646,8 +646,46 @@ ChainPanel::ChainPanel(app::Core& c) : core(c) {
                                  [this] { scanStatus.setText(u8("Escaneo de VST3 terminado"), juce::dontSendNotification); });
         scanStatus.setText(u8("Escaneando VST3 en segundo plano…"), juce::dontSendNotification);
     };
+    for (auto* b : {&saveChanges, &restore, &saveAs, &deleteChain}) addAndMakeVisible(*b);
+    addAndMakeVisible(chainBox);
+    chainBox.setTextWhenNothingSelected(u8("Cadena sin guardar"));
+    chainBox.setTooltip(u8("Cadenas guardadas: los plugins, su orden y su configuración exacta. Elige una para cargarla."));
+    chainBox.onChange = [this] {
+        if (updatingBar) return;
+        const int i = chainBox.getSelectedId() - 1;
+        if (i >= 0 && i < int(infos.size())) core.loadChain(infos[size_t(i)].name);
+    };
+    saveChanges.setButtonText("Guardar cambios");
+    saveChanges.setTooltip(u8("Sobrescribe la cadena guardada con los plugins y ajustes actuales"));
+    makePrimary(saveChanges);
+    saveChanges.onClick = [this] { const String n = current; juce::MessageManager::callAsync([c = &core, n] { c->saveChain(n); }); };
+    restore.setButtonText("Restaurar");
+    restore.setTooltip(u8("Descarta los cambios y vuelve a cargar la cadena guardada"));
+    restore.onClick = [this] { core.loadChain(current); };
+    saveAs.setButtonText(u8("Guardar como…"));
+    saveAs.setTooltip(u8("Guarda la cadena actual con un nombre nuevo (si el nombre ya existe, lo sobrescribe)"));
+    saveAs.onClick = [this] { askChainName(); };
+    deleteChain.setButtonText("Borrar");
+    deleteChain.setTooltip(u8("Borra la cadena guardada seleccionada (no toca los plugins que tienes ahora)"));
+    makeGhost(deleteChain);
+    deleteChain.onClick = [this] {
+        const String n = current;
+        juce::AlertWindow::showOkCancelBox(juce::MessageBoxIconType::WarningIcon, u8("Borrar cadena"),
+            u8("¿Borrar la cadena guardada «") + n + u8("»? Los plugins que tienes cargados no cambian."), "Borrar", "Cancelar", this,
+            juce::ModalCallbackFunction::create([c = &core, n](int r) { if (r == 1) c->deleteChain(n); }));
+    };
     core.addChangeListener(this);
     changeListenerCallback(nullptr);
+}
+
+void ChainPanel::askChainName() {
+    auto* w = new juce::AlertWindow(u8("Guardar cadena"), u8("Nombre para esta cadena, por ejemplo «Auriculares DT 990»."), juce::MessageBoxIconType::NoIcon);
+    w->addTextEditor("name", String(), u8("Nombre"));
+    w->addButton(u8("Guardar"), 1, juce::KeyPress(juce::KeyPress::returnKey));
+    w->addButton(u8("Cancelar"), 0, juce::KeyPress(juce::KeyPress::escapeKey));
+    w->enterModalState(true, juce::ModalCallbackFunction::create([c = &core, w](int result) {
+        if (result == 1) c->saveChain(w->getTextEditorContents("name"));
+    }), true);
 }
 
 ChainPanel::~ChainPanel() { core.removeChangeListener(this); }
@@ -662,6 +700,21 @@ void ChainPanel::resized() {
     refreshList.setBounds(top.removeFromRight(132).withSizeKeepingCentre(132, 34));
     titleArea = top;
     r.removeFromTop(34);   // subtitle
+    barArea = r.removeFromTop(52);
+    r.removeFromTop(10);
+    {
+        auto b = barArea.reduced(14, 0);
+        b.removeFromLeft(130);   // caption
+        chainBox.setBounds(b.removeFromLeft(220).withSizeKeepingCentre(220, 34));
+        deleteChain.setBounds(b.removeFromRight(76).withSizeKeepingCentre(76, 30));
+        b.removeFromRight(6);
+        saveAs.setBounds(b.removeFromRight(116).withSizeKeepingCentre(116, 30));
+        b.removeFromRight(6);
+        restore.setBounds(b.removeFromRight(92).withSizeKeepingCentre(92, 30));
+        b.removeFromRight(6);
+        saveChanges.setBounds(b.removeFromRight(124).withSizeKeepingCentre(124, 30));
+        statusArea = b.reduced(8, 0);
+    }
     scanStatus.setBounds(r.removeFromBottom(24));
     list.setBounds(r);
     emptyArea = r;
@@ -675,11 +728,57 @@ void ChainPanel::paint(Graphics& g) {
     g.setFont(font(13.f));
     g.drawText(u8("El audio pasa de arriba abajo. Un plugin desactivado se salta y no añade latencia."),
                getLocalBounds().withTrimmedTop(38).withHeight(26), juce::Justification::centredLeft, true);
+    // Saved chains bar.
+    card(g, barArea, false);
+    g.setColour(muted);
+    g.setFont(font(10.5f, true));
+    g.drawText(u8("CADENA GUARDADA"), barArea.reduced(18, 0).removeFromLeft(124), juce::Justification::centredLeft);
+    {
+        String label;
+        juce::Colour colour = muted;
+        if (loadStatus.isNotEmpty()) { label = loadStatus; colour = amber; }
+        else if (current.isEmpty()) label = u8("La cadena actual no está guardada");
+        else if (modified) { label = u8("MODIFICADA"); colour = warn; }
+        else { label = u8("SIN CAMBIOS"); colour = accent; }
+        if (label.isNotEmpty() && statusArea.getWidth() > 20) {
+            const bool tag = current.isNotEmpty() && loadStatus.isEmpty();
+            g.setColour(colour);
+            if (tag) {
+                const int w = std::min(statusArea.getWidth(), textWidth(font(11.5f, true), label) + 20);
+                auto t = statusArea.withWidth(w).withSizeKeepingCentre(w, 22);
+                g.setColour(colour.withAlpha(0.18f));
+                g.fillRoundedRectangle(t.toFloat(), 11.f);
+                g.setColour(colour);
+                g.setFont(font(11.5f, true));
+                g.drawText(label, t, juce::Justification::centred);
+            } else {
+                g.setFont(font(12.5f));
+                g.drawText(label, statusArea, juce::Justification::centredLeft, true);
+            }
+        }
+    }
     if (rows.empty())
         emptyState(g, emptyArea, u8("Todavía no hay plugins"), u8("Pulsa «Añadir plugin…» para elegir un Audio Unit o VST3 instalado. Mientras tanto el audio pasa directo."));
 }
 
 void ChainPanel::changeListenerCallback(juce::ChangeBroadcaster*) {
+    infos = core.chainInfos();
+    current = core.currentChain();
+    modified = core.chainModified() && current.isNotEmpty();
+    loadStatus = core.chainLoadStatus();
+    {
+        const juce::ScopedValueSetter<bool> guard(updatingBar, true);
+        chainBox.clear(juce::dontSendNotification);
+        int sel = 0;
+        for (size_t i = 0; i < infos.size(); ++i) {
+            chainBox.addItem(infos[i].name + u8(" · ") + String(infos[i].plugins) + (infos[i].plugins == 1 ? " plugin" : " plugins"), int(i) + 1);
+            if (infos[i].name == current) sel = int(i) + 1;
+        }
+        chainBox.setSelectedId(sel, juce::dontSendNotification);
+    }
+    saveChanges.setVisible(modified);
+    restore.setVisible(modified);
+    deleteChain.setEnabled(current.isNotEmpty());
     rows = core.slots();
     list.updateContent();
     list.repaint();
@@ -723,262 +822,6 @@ void ChainPanel::showAddMenu() {
     root.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&add), [this, effects](int result) {
         if (result > 0) core.addPlugin(effects[result - 1]);
     });
-}
-
-// ================================================================== presets
-
-class PresetsPanel::Row : public juce::Component {
-public:
-    explicit Row(app::Core& c) : core(c) {
-        addAndMakeVisible(apply);
-        addAndMakeVisible(remove);
-        apply.setButtonText("Aplicar");
-        remove.setButtonText("Borrar");
-        makeGhost(remove);
-        apply.onClick = [this] { core.applyPreset(name); };
-        remove.onClick = [this] { const String n = name; juce::MessageManager::callAsync([c = &core, n] { c->deletePreset(n); c->sendChangeMessage(); }); };
-    }
-    void update(const String& n, bool current) {
-        name = n;
-        isCurrent = current;
-        repaint();
-    }
-    void resized() override {
-        auto r = getLocalBounds().reduced(14, 0);
-        remove.setBounds(r.removeFromRight(76).withSizeKeepingCentre(76, 30));
-        r.removeFromRight(6);
-        apply.setBounds(r.removeFromRight(84).withSizeKeepingCentre(84, 30));
-    }
-    void paint(Graphics& g) override {
-        auto r = getLocalBounds().reduced(0, 3);
-        card(g, r, isCurrent);
-        auto c = r.reduced(18, 0);
-        c.removeFromRight(180);
-        if (isCurrent) {
-            auto tag = c.removeFromRight(64).withSizeKeepingCentre(60, 22);
-            g.setColour(accent.withAlpha(0.18f));
-            g.fillRoundedRectangle(tag.toFloat(), 11.f);
-            g.setColour(accent);
-            g.setFont(font(11.5f, true));
-            g.drawText("ACTIVO", tag, juce::Justification::centred);
-        }
-        g.setColour(text);
-        g.setFont(font(15.f, true));
-        g.drawText(name, c, juce::Justification::centredLeft, true);
-    }
-    app::Core& core;
-    String name;
-    bool isCurrent = false;
-    juce::TextButton apply, remove;
-};
-
-PresetsPanel::PresetsPanel(app::Core& c) : core(c) {
-    list.setModel(this);
-    list.setRowHeight(58);
-    list.setOutlineThickness(0);
-    addAndMakeVisible(list);
-    addAndMakeVisible(nameField);
-    addAndMakeVisible(save);
-    nameField.setTextToShowWhenEmpty("Nombre del preset", faint);
-    nameField.setFont(font(14.f));
-    nameField.setIndents(10, 7);
-    save.setButtonText("Guardar estado actual");
-    makePrimary(save);
-    save.onClick = [this] { core.savePreset(nameField.getText()); nameField.clear(); };
-    nameField.onReturnKey = [this] { save.triggerClick(); };
-    core.addChangeListener(this);
-    changeListenerCallback(nullptr);
-}
-
-PresetsPanel::~PresetsPanel() { core.removeChangeListener(this); }
-
-void PresetsPanel::resized() {
-    auto r = getLocalBounds();
-    r.removeFromTop(64);   // title and description
-    auto row = r.removeFromTop(38);
-    save.setBounds(row.removeFromRight(190).withSizeKeepingCentre(190, 36));
-    row.removeFromRight(8);
-    nameField.setBounds(row.withSizeKeepingCentre(row.getWidth(), 36));
-    r.removeFromTop(12);
-    list.setBounds(r);
-    emptyArea = r;
-}
-
-void PresetsPanel::paint(Graphics& g) {
-    g.setColour(text);
-    g.setFont(font(18.f, true));
-    g.drawText(u8("Presets de escucha de la cadena actual"), getLocalBounds().removeFromTop(32), juce::Justification::centredLeft);
-    g.setColour(muted);
-    g.setFont(font(13.f));
-    g.drawText(u8("Un preset recuerda qué plugins de esta cadena están activos. Se guardan con la cadena. Cambiar de preset es instantáneo."),
-               getLocalBounds().withTrimmedTop(34).withHeight(24), juce::Justification::centredLeft, true);
-    if (names.isEmpty())
-        emptyState(g, emptyArea, u8("Aún no hay presets"), u8("Activa los plugins que quieras, ponle un nombre arriba y pulsa «Guardar estado actual»."));
-}
-
-void PresetsPanel::changeListenerCallback(juce::ChangeBroadcaster*) {
-    names = core.presetNames();
-    list.updateContent();
-    list.repaint();
-    repaint();
-}
-
-juce::Component* PresetsPanel::refreshComponentForRow(int row, bool, juce::Component* existing) {
-    if (row < 0 || row >= names.size()) {
-        delete existing;
-        return nullptr;
-    }
-    auto* r = dynamic_cast<Row*>(existing);
-    if (!r) {
-        delete existing;
-        r = new Row(core);
-    }
-    r->update(names[row], names[row] == core.currentPreset());
-    return r;
-}
-
-// ================================================================== saved chains
-
-class ChainsPanel::Row : public juce::Component {
-public:
-    explicit Row(app::Core& c) : core(c) {
-        addAndMakeVisible(load);
-        addAndMakeVisible(remove);
-        addChildComponent(saveChanges);   // only while the active chain differs from its file
-        load.setButtonText("Cargar");
-        remove.setButtonText("Borrar");
-        saveChanges.setButtonText("Guardar cambios");
-        saveChanges.setTooltip(u8("Sobrescribe esta cadena guardada con los plugins y ajustes actuales"));
-        makePrimary(saveChanges);
-        makeGhost(remove);
-        saveChanges.onClick = [this] { const String n = name; juce::MessageManager::callAsync([c = &core, n] { c->saveChain(n); }); };
-        load.onClick = [this] { core.loadChain(name); };
-        remove.onClick = [this] { const String n = name; juce::MessageManager::callAsync([c = &core, n] { c->deleteChain(n); }); };
-    }
-    void update(const app::ChainInfo& info, bool isCurrent, bool isModified) {
-        name = info.name;
-        summary = info.summary;
-        plugins = info.plugins;
-        current = isCurrent;
-        modified = isCurrent && isModified;
-        load.setEnabled(!current || modified);
-        load.setButtonText(modified ? u8("Restaurar") : String("Cargar"));
-        saveChanges.setVisible(modified);
-        resized();
-        repaint();
-    }
-    void resized() override {
-        auto r = getLocalBounds().reduced(14, 0);
-        remove.setBounds(r.removeFromRight(76).withSizeKeepingCentre(76, 30));
-        r.removeFromRight(6);
-        load.setBounds(r.removeFromRight(92).withSizeKeepingCentre(92, 30));
-        r.removeFromRight(6);
-        saveChanges.setBounds(r.removeFromRight(132).withSizeKeepingCentre(132, 30));
-    }
-    void paint(Graphics& g) override {
-        auto r = getLocalBounds().reduced(0, 3);
-        card(g, r, current);
-        auto c = r.reduced(18, 0);
-        c.removeFromRight(192 + (modified ? 138 : 0));
-        auto tag = [&](const String& label, juce::Colour colour) {
-            const int w = textWidth(font(11.5f, true), label) + 20;
-            auto t = c.removeFromRight(w).withSizeKeepingCentre(w, 22);
-            g.setColour(colour.withAlpha(0.18f));
-            g.fillRoundedRectangle(t.toFloat(), 11.f);
-            g.setColour(colour);
-            g.setFont(font(11.5f, true));
-            g.drawText(label, t, juce::Justification::centred);
-            c.removeFromRight(8);
-        };
-        if (modified) tag("MODIFICADA", warn);
-        if (current) tag("ACTIVA", accent);
-        g.setColour(text);
-        g.setFont(font(15.f, true));
-        g.drawText(name, c.removeFromTop(c.getHeight() / 2 + 4).withTrimmedTop(6), juce::Justification::bottomLeft, true);
-        g.setColour(muted);
-        g.setFont(font(12.5f));
-        g.drawText(plugins == 0 ? u8("Sin plugins (audio directo)") : (plugins == 1 ? String("1 plugin: ") : String(plugins) + " plugins: ") + summary, c, juce::Justification::topLeft, true);
-    }
-    app::Core& core;
-    String name, summary;
-    int plugins = 0;
-    bool current = false, modified = false;
-    juce::TextButton load, remove, saveChanges;
-};
-
-ChainsPanel::ChainsPanel(app::Core& c) : core(c) {
-    list.setModel(this);
-    list.setRowHeight(66);
-    list.setOutlineThickness(0);
-    addAndMakeVisible(list);
-    addAndMakeVisible(nameField);
-    addAndMakeVisible(save);
-    nameField.setTextToShowWhenEmpty(u8("Nombre de la cadena (p. ej. «Auriculares DT 990»)"), faint);
-    nameField.setFont(font(14.f));
-    nameField.setIndents(10, 7);
-    save.setButtonText("Guardar cadena actual");
-    makePrimary(save);
-    save.onClick = [this] { core.saveChain(nameField.getText()); nameField.clear(); };
-    nameField.onReturnKey = [this] { save.triggerClick(); };
-    core.addChangeListener(this);
-    changeListenerCallback(nullptr);
-}
-
-ChainsPanel::~ChainsPanel() { core.removeChangeListener(this); }
-
-void ChainsPanel::resized() {
-    auto r = getLocalBounds();
-    r.removeFromTop(64);   // title and description
-    auto row = r.removeFromTop(38);
-    save.setBounds(row.removeFromRight(200).withSizeKeepingCentre(200, 36));
-    row.removeFromRight(8);
-    nameField.setBounds(row.withSizeKeepingCentre(row.getWidth(), 36));
-    r.removeFromTop(12);
-    list.setBounds(r);
-    emptyArea = r;
-}
-
-void ChainsPanel::paint(Graphics& g) {
-    g.setColour(text);
-    g.setFont(font(18.f, true));
-    g.drawText(u8("Cadenas guardadas"), getLocalBounds().removeFromTop(32), juce::Justification::centredLeft);
-    g.setColour(muted);
-    g.setFont(font(13.f));
-    auto sub = getLocalBounds().withTrimmedTop(34).withHeight(24);
-    if (loadStatus.isNotEmpty()) {
-        g.setColour(amber);
-        g.drawText(loadStatus, sub, juce::Justification::centredLeft, true);
-    } else {
-        g.drawText(u8("Una cadena guarda los plugins, su orden y su configuración exacta. Cámbiala desde aquí o desde el Stream Deck."),
-                   sub, juce::Justification::centredLeft, true);
-    }
-    if (infos.empty())
-        emptyState(g, emptyArea, u8("Aún no hay cadenas guardadas"),
-                   u8("Monta la cadena en la pestaña «Cadena», ponle un nombre arriba y pulsa «Guardar cadena actual». Por ejemplo, una por cada par de auriculares o de altavoces."));
-}
-
-void ChainsPanel::changeListenerCallback(juce::ChangeBroadcaster*) {
-    infos = core.chainInfos();
-    loadStatus = core.chainLoadStatus();
-    current = core.currentChain();
-    modified = core.chainModified();
-    list.updateContent();
-    list.repaint();
-    repaint();
-}
-
-juce::Component* ChainsPanel::refreshComponentForRow(int row, bool, juce::Component* existing) {
-    if (row < 0 || row >= int(infos.size())) {
-        delete existing;
-        return nullptr;
-    }
-    auto* r = dynamic_cast<Row*>(existing);
-    if (!r) {
-        delete existing;
-        r = new Row(core);
-    }
-    r->update(infos[size_t(row)], infos[size_t(row)].name == current, modified);
-    return r;
 }
 
 // ================================================================== stream deck
@@ -1073,9 +916,6 @@ void StreamDeckPanel::rebuild() {
         entries.push_back({"Cadena siguiente", url("/chain/next")});
         entries.push_back({"Cadena anterior", url("/chain/prev")});
     }
-    for (auto& n : core.presetNames()) entries.push_back({"Preset: " + n, url("/preset/" + juce::URL::addEscapeChars(n, false))});
-    entries.push_back({"Preset siguiente", url("/preset/next")});
-    entries.push_back({"Preset anterior", url("/preset/prev")});
     entries.push_back({"Activar todos los plugins", url("/all/on")});
     entries.push_back({"Desactivar todos (audio directo)", url("/all/off")});
     entries.push_back({"Estado (JSON)", url("/status")});
@@ -1312,8 +1152,6 @@ MainComponent::MainComponent(app::Core& c) : core(c), meters(c), listen(c) {
     const auto bg0 = juce::Colours::transparentBlack;
     tabs.setTabBarDepth(42);
     tabs.addTab("Cadena", bg0, new Padded(new ChainPanel(core)), true);
-    tabs.addTab("Cadenas", bg0, new Padded(new ChainsPanel(core)), true);
-    tabs.addTab("Presets", bg0, new Padded(new PresetsPanel(core)), true);
     tabs.addTab("Stream Deck", bg0, new Padded(new StreamDeckPanel(core)), true);
     tabs.addTab("Grafo", bg0, new Padded(new GraphPanel(core)), true);
     tabs.addTab("Ajustes", bg0, new Padded(new SettingsPanel(core)), true);
@@ -1495,20 +1333,6 @@ std::vector<platform::MenuEntry> Tray::buildMenu() {
             e.checked = c.name == cur;
             const auto n = c.name;
             e.action = [this, n] { core.loadChain(n); };
-            sub.children.push_back(std::move(e));
-        }
-        menu.push_back(std::move(sub));
-    }
-
-    auto presets = core.presetNames();
-    if (!presets.isEmpty()) {
-        MenuEntry sub;
-        sub.title = (u8("Presets de escucha") + (core.currentPreset().isEmpty() ? String() : u8(": ") + core.currentPreset())).toStdString();
-        for (auto& p : presets) {
-            MenuEntry e;
-            e.title = p.toStdString();
-            e.checked = p == core.currentPreset();
-            e.action = [this, p] { core.applyPreset(p); };
             sub.children.push_back(std::move(e));
         }
         menu.push_back(std::move(sub));
