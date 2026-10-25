@@ -1,0 +1,61 @@
+#pragma once
+
+#include <mach/mach.h>
+
+#include <atomic>
+#include <cstdint>
+
+// Memory and message layout shared by the driver (inside coreaudiod) and the app.
+// The app owns the block: it allocates it, hands the driver a memory-entry port over the driver's Mach
+// service, and both map the same pages. The driver writes audio; the app writes the clock model.
+namespace zh::shared {
+
+inline constexpr const char* kServiceName = "com.zerohijack.driver";
+inline constexpr uint32_t kMagic = 0x5A485342;          // 'ZHSB'
+inline constexpr uint32_t kVersion = 3;
+inline constexpr uint32_t kRingFrames = 1u << 15;       // power of two
+inline constexpr uint32_t kChannels = 2;
+
+struct alignas(128) Block {
+    // --- written once by the app before the block is handed over
+    uint32_t magic;
+    uint32_t version;
+    uint32_t ringFrames;
+    uint32_t channels;
+
+    // --- written by the app: model of the output device's clock (seqlock-protected)
+    alignas(128) std::atomic<uint32_t> anchorSeq;       // odd while being written
+    std::atomic<uint64_t> anchorSampleBits;             // bit pattern of a double
+    std::atomic<uint64_t> anchorHost;                   // mach host ticks at anchorSample
+    std::atomic<uint64_t> ticksPerFrameBits;            // bit pattern of a double
+    std::atomic<uint64_t> heartbeatHost;                // host ticks of the app's last clock update
+    std::atomic<uint32_t> epoch;                        // bumped when the app restarts its time base
+    std::atomic<uint32_t> requestedSafety;              // safety offset (frames) the app wants the device to declare
+
+    // --- written by the driver
+    alignas(128) std::atomic<int64_t> writeEnd;         // first frame index not yet written
+    std::atomic<uint32_t> ioRunning;                    // clients are playing into the device
+    std::atomic<uint32_t> driverAttached;               // set once the driver has mapped this block
+    std::atomic<uint64_t> sampleRateBits;               // device nominal rate, bit pattern of a double
+    std::atomic<uint64_t> cyclesWritten;
+    std::atomic<uint32_t> lastCycleFrames;              // size of the last WriteMix chunk
+    std::atomic<uint32_t> appliedSafety;                // safety offset the device currently declares
+
+    alignas(128) float ring[kRingFrames * kChannels];
+};
+
+// Attach message: the app sends one complex message with the memory entry; size 0 and a null port detach.
+struct AttachMessage {
+    mach_msg_header_t header;
+    mach_msg_body_t body;
+    mach_msg_port_descriptor_t memory;
+    uint32_t magic;
+    uint32_t size;
+};
+
+struct AttachReceive {
+    AttachMessage msg;
+    mach_msg_trailer_t trailer;
+};
+
+}  // namespace zh::shared

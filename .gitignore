@@ -1,0 +1,5 @@
+build/
+ThirdParty/
+*.xcodeproj
+.DS_Store
+latency-results.csv

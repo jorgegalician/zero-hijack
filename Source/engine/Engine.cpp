@@ -1,0 +1,483 @@
+#include "Engine.h"
+
+#include <mach/mach_time.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstring>
+#include <thread>
+
+namespace zh::engine {
+
+namespace {
+
+constexpr const char* kDriverUID = "com.zerohijack.device";
+constexpr uint32_t kDriverSafetyOffset = 96;   // what the driver declares until the app asks for another value
+constexpr uint32_t kGuardFrames = 24;          // margin kept between when frames arrive and when the interface needs them
+constexpr uint32_t kAssumedCycle = 64;         // driver chunk size assumed when sizing the safety offset (smallest usual client)
+constexpr uint32_t kMeasuredOffset = 30;       // measured: margin = cycle + safety - 2*buffer - 30
+constexpr uint32_t kMinSafety = 48;
+constexpr uint32_t kInterfaceSafetyOffsetFallback = 24;
+
+template <typename T>
+bool getProp(AudioObjectID obj, AudioObjectPropertySelector sel, T& out,
+             AudioObjectPropertyScope scope = kAudioObjectPropertyScopeGlobal) {
+    AudioObjectPropertyAddress a{sel, scope, kAudioObjectPropertyElementMain};
+    UInt32 size = sizeof(T);
+    return AudioObjectGetPropertyData(obj, &a, 0, nullptr, &size, &out) == noErr;
+}
+
+std::string deviceString(AudioObjectID dev, AudioObjectPropertySelector sel) {
+    CFStringRef s = nullptr;
+    if (!getProp(dev, sel, s) || !s) return {};
+    char buf[512] = {};
+    CFStringGetCString(s, buf, sizeof buf, kCFStringEncodingUTF8);
+    CFRelease(s);
+    return buf;
+}
+
+std::vector<AudioObjectID> allDevices() {
+    AudioObjectPropertyAddress a{kAudioHardwarePropertyDevices, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+    UInt32 size = 0;
+    if (AudioObjectGetPropertyDataSize(kAudioObjectSystemObject, &a, 0, nullptr, &size) != noErr) return {};
+    std::vector<AudioObjectID> ids(size / sizeof(AudioObjectID));
+    AudioObjectGetPropertyData(kAudioObjectSystemObject, &a, 0, nullptr, &size, ids.data());
+    return ids;
+}
+
+std::vector<uint32_t> outputBuffers(AudioObjectID dev) {
+    AudioObjectPropertyAddress a{kAudioDevicePropertyStreamConfiguration, kAudioObjectPropertyScopeOutput, kAudioObjectPropertyElementMain};
+    UInt32 size = 0;
+    if (AudioObjectGetPropertyDataSize(dev, &a, 0, nullptr, &size) != noErr || size < sizeof(AudioBufferList)) return {};
+    std::vector<uint8_t> raw(size);
+    auto* l = reinterpret_cast<AudioBufferList*>(raw.data());
+    if (AudioObjectGetPropertyData(dev, &a, 0, nullptr, &size, l) != noErr) return {};
+    std::vector<uint32_t> r;
+    for (UInt32 i = 0; i < l->mNumberBuffers; ++i) r.push_back(l->mBuffers[i].mNumberChannels);
+    return r;
+}
+
+AudioObjectID findDevice(const std::string& needle, bool byUID) {
+    for (AudioObjectID id : allDevices()) {
+        std::string s = byUID ? deviceString(id, kAudioDevicePropertyDeviceUID) : deviceString(id, kAudioObjectPropertyName);
+        if (byUID ? s == needle : s.find(needle) != std::string::npos) {
+            if (!outputBuffers(id).empty()) return id;
+        }
+    }
+    return kAudioObjectUnknown;
+}
+
+float peakOf(const float* x, int n) {
+    float p = 0.f;
+    for (int i = 0; i < n; ++i) p = std::max(p, std::fabs(x[i]));
+    return p;
+}
+
+void raise(std::atomic<float>& a, float v) {
+    float cur = a.load(std::memory_order_relaxed);
+    while (v > cur && !a.compare_exchange_weak(cur, v, std::memory_order_relaxed)) {}
+}
+
+}  // namespace
+
+Engine::Engine() {
+    mach_timebase_info_data_t tb;
+    mach_timebase_info(&tb);
+    nsPerTick_ = double(tb.numer) / double(tb.denom);
+    mainL_.assign(kMaxBlock, 0.f);
+    mainR_.assign(kMaxBlock, 0.f);
+    rawL_.assign(kMaxBlock, 0.f);
+    rawR_.assign(kMaxBlock, 0.f);
+}
+
+Engine::~Engine() { stop(); }
+
+void Engine::setConfig(const Config& c) {
+    {
+        std::lock_guard<std::mutex> g(mutex_);
+        config_ = c;
+    }
+    mainOut_.store(c.mainOut);
+    analyzerOut_.store(c.analyzerOut);
+    analyzerOn_.store(c.analyzerEnabled);
+    readDelay_.store(c.readDelay);
+}
+
+Config Engine::config() const {
+    std::lock_guard<std::mutex> g(mutex_);
+    return config_;
+}
+
+DeviceInfo Engine::deviceInfo() const {
+    std::lock_guard<std::mutex> g(mutex_);
+    return info_;
+}
+
+AudioObjectID Engine::driverDevice() const { return findDevice(kDriverUID, true); }
+
+uint32_t Engine::safetyFor(uint32_t buffer) {
+    const uint32_t need = 2 * buffer + kMeasuredOffset + kGuardFrames;
+    return std::max(kMinSafety, need > kAssumedCycle ? need - kAssumedCycle : 0u);
+}
+
+uint32_t Engine::driverAddedFrames() const {
+    DeviceInfo i = deviceInfo();
+    const uint32_t base = i.safetyOffset ? i.safetyOffset : kInterfaceSafetyOffsetFallback;
+    uint32_t declared = driverSafety();
+    if (declared == 0) declared = kDriverSafetyOffset;
+    return (declared > base ? declared - base : 0) + readDelay_.load();
+}
+
+double Engine::probeDevice() {
+    Config cfg = config();
+    AudioObjectID dev = findDevice(cfg.deviceName, false);
+    device_ = dev;
+    std::lock_guard<std::mutex> g(mutex_);
+    if (dev == kAudioObjectUnknown) {
+        info_ = DeviceInfo{};
+        return 0;
+    }
+    info_.name = deviceString(dev, kAudioObjectPropertyName);
+    getProp(dev, kAudioDevicePropertyNominalSampleRate, info_.sampleRate);
+    UInt32 v = 0;
+    if (getProp(dev, kAudioDevicePropertyBufferFrameSize, v)) info_.bufferFrames = v;
+    v = 0;
+    getProp(dev, kAudioDevicePropertyLatency, v, kAudioObjectPropertyScopeOutput);
+    info_.latency = v;
+    v = 0;
+    getProp(dev, kAudioDevicePropertySafetyOffset, v, kAudioObjectPropertyScopeOutput);
+    info_.safetyOffset = v;
+    uint32_t ch = 0;
+    for (uint32_t n : outputBuffers(dev)) ch += n;
+    info_.outChannels = ch;
+    return info_.sampleRate;
+}
+
+double Engine::queryDeviceRate() const {
+    AudioObjectID dev = findDevice(config().deviceName, false);
+    if (dev == kAudioObjectUnknown) return 0;
+    Float64 r = 0;
+    getProp(dev, kAudioDevicePropertyNominalSampleRate, r);
+    return r;
+}
+
+void Engine::setDriverRate(double rate) {
+    AudioObjectID drv = driverDevice();
+    if (drv == kAudioObjectUnknown) return;
+    Float64 current = 0;
+    getProp(drv, kAudioDevicePropertyNominalSampleRate, current);
+    if (current == rate) return;
+    AudioObjectPropertyAddress a{kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+    Float64 want = rate;
+    AudioObjectSetPropertyData(drv, &a, 0, nullptr, sizeof want, &want);
+    for (int i = 0; i < 40; ++i) {   // the HAL applies the change asynchronously
+        std::this_thread::sleep_for(std::chrono::milliseconds(25));
+        getProp(drv, kAudioDevicePropertyNominalSampleRate, current);
+        if (current == rate) break;
+    }
+}
+
+std::string Engine::start() {
+    stop();
+    if (probeDevice() == 0) {
+        state_ = State::NoDevice;
+        return "no encuentro la interfaz de audio";
+    }
+    std::string err = link_.attach();
+    if (!err.empty()) {
+        state_ = State::NoDriver;
+        return err;
+    }
+    if (uint32_t want = config().bufferFrames) {
+        // Held for as long as this process lives, which is how a DAW at 64 samples drives the interface too.
+        AudioObjectPropertyAddress ba{kAudioDevicePropertyBufferFrameSize, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+        UInt32 w = want;
+        AudioObjectSetPropertyData(device_, &ba, 0, nullptr, sizeof w, &w);
+        UInt32 got = 0;
+        if (getProp(device_, kAudioDevicePropertyBufferFrameSize, got)) {
+            std::lock_guard<std::mutex> g(mutex_);
+            info_.bufferFrames = got;
+        }
+    }
+    DeviceInfo info = deviceInfo();
+    rate_ = info.sampleRate;
+    setDriverRate(rate_);
+    requestDriverSafety(safetyFor(info.bufferFrames ? info.bufferFrames : 64));
+
+    auto bufs = outputBuffers(device_);
+    outMap_.clear();
+    for (uint32_t b = 0; b < bufs.size(); ++b)
+        for (uint32_t c = 0; c < bufs[b]; ++c) outMap_.push_back({b, c, bufs[b]});
+    if (outMap_.size() < 2) {
+        link_.detach();
+        state_ = State::NoDevice;
+        return "la interfaz no tiene salidas estéreo";
+    }
+
+    playHead_.rate.store(rate_);
+    nominalTpf_ = 1e9 / nsPerTick_ / rate_;
+    publishEvery_ = uint64_t(0.1e9 / nsPerTick_);
+    haveFirst_ = false;
+    wasRunning_ = false;
+    settleFrames_ = 0;
+    health_.cycles = 0;
+    health_.late = 0;
+    health_.silent = 0;
+    health_.signalCycles = 0;
+    health_.minMargin = INT64_MAX;
+    health_.tuneMargin = INT64_MAX;
+    health_.maxCallbackNs = 0;
+
+    OSStatus st = AudioDeviceCreateIOProcID(device_, &Engine::ioProc, this, &proc_);
+    if (st != noErr) {
+        link_.detach();
+        state_ = State::NoDevice;
+        return "AudioDeviceCreateIOProcID falló (" + std::to_string(st) + ")";
+    }
+    {   // We only play: switch the interface's input streams off so no microphone permission is involved.
+        AudioObjectPropertyAddress a{kAudioDevicePropertyIOProcStreamUsage, kAudioObjectPropertyScopeInput, kAudioObjectPropertyElementMain};
+        UInt32 size = 0;
+        if (AudioObjectGetPropertyDataSize(device_, &a, 0, nullptr, &size) == noErr && size >= sizeof(AudioHardwareIOProcStreamUsage)) {
+            std::vector<uint8_t> raw(size);
+            auto* su = reinterpret_cast<AudioHardwareIOProcStreamUsage*>(raw.data());
+            su->mIOProc = reinterpret_cast<void*>(proc_);
+            if (AudioObjectGetPropertyData(device_, &a, 0, nullptr, &size, su) == noErr) {
+                for (UInt32 i = 0; i < su->mNumberStreams; ++i) su->mStreamIsOn[i] = 0;
+                AudioObjectSetPropertyData(device_, &a, 0, nullptr, size, su);
+            }
+        }
+    }
+    st = AudioDeviceStart(device_, proc_);
+    if (st != noErr) {
+        AudioDeviceDestroyIOProcID(device_, proc_);
+        proc_ = nullptr;
+        link_.detach();
+        state_ = State::NoDevice;
+        return "AudioDeviceStart falló (" + std::to_string(st) + ")";
+    }
+    addListeners();
+    state_ = State::Running;
+    return {};
+}
+
+void Engine::stop() {
+    removeListeners();
+    if (proc_ && device_ != kAudioObjectUnknown) {
+        AudioDeviceStop(device_, proc_);
+        AudioDeviceDestroyIOProcID(device_, proc_);
+    }
+    proc_ = nullptr;
+    link_.detach();
+    state_ = State::Stopped;
+}
+
+void Engine::publishChain(std::shared_ptr<Chain> chain) {
+    std::lock_guard<std::mutex> g(chainMutex_);
+    const Chain* fresh = chain.get();
+    owned_.push_back(std::move(chain));
+    const Chain* old = current_.exchange(fresh, std::memory_order_seq_cst);
+    if (old) {
+        // Wait for the audio thread to leave the old chain before letting go of it.
+        for (int i = 0; i < 400 && inUse_.load(std::memory_order_seq_cst) == old; ++i)
+            std::this_thread::sleep_for(std::chrono::microseconds(500));
+        owned_.erase(std::remove_if(owned_.begin(), owned_.end(), [&](auto& p) { return p.get() == old; }), owned_.end());
+    }
+}
+
+OSStatus Engine::hardwareListener(AudioObjectID, UInt32, const AudioObjectPropertyAddress*, void* self) {
+    auto* e = static_cast<Engine*>(self);
+    if (e->onDeviceEvent) e->onDeviceEvent();
+    return noErr;
+}
+
+void Engine::addListeners() {
+    if (listenersOn_) return;
+    AudioObjectPropertyAddress devs{kAudioHardwarePropertyDevices, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+    AudioObjectAddPropertyListener(kAudioObjectSystemObject, &devs, &Engine::hardwareListener, this);
+    for (auto sel : {kAudioDevicePropertyNominalSampleRate, kAudioDevicePropertyDeviceIsAlive}) {
+        AudioObjectPropertyAddress a{sel, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+        AudioObjectAddPropertyListener(device_, &a, &Engine::hardwareListener, this);
+    }
+    listenersOn_ = true;
+}
+
+void Engine::removeListeners() {
+    if (!listenersOn_) return;
+    AudioObjectPropertyAddress devs{kAudioHardwarePropertyDevices, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+    AudioObjectRemovePropertyListener(kAudioObjectSystemObject, &devs, &Engine::hardwareListener, this);
+    for (auto sel : {kAudioDevicePropertyNominalSampleRate, kAudioDevicePropertyDeviceIsAlive}) {
+        AudioObjectPropertyAddress a{sel, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+        AudioObjectRemovePropertyListener(device_, &a, &Engine::hardwareListener, this);
+    }
+    listenersOn_ = false;
+}
+
+bool Engine::driverIsDefaultOutput() const {
+    AudioObjectID def = kAudioObjectUnknown;
+    getProp(kAudioObjectSystemObject, kAudioHardwarePropertyDefaultOutputDevice, def);
+    return def != kAudioObjectUnknown && deviceString(def, kAudioDevicePropertyDeviceUID) == kDriverUID;
+}
+
+bool Engine::takeDefaultOutput() {
+    AudioObjectID drv = driverDevice();
+    if (drv == kAudioObjectUnknown) return false;
+    if (!driverIsDefaultOutput()) getProp(kAudioObjectSystemObject, kAudioHardwarePropertyDefaultOutputDevice, previousDefault_);
+    // Both the normal default and the "sound effects" output, so alerts and system sounds are captured too.
+    bool ok = true;
+    for (auto sel : {kAudioHardwarePropertyDefaultOutputDevice, kAudioHardwarePropertyDefaultSystemOutputDevice}) {
+        AudioObjectPropertyAddress a{sel, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+        ok = AudioObjectSetPropertyData(kAudioObjectSystemObject, &a, 0, nullptr, sizeof drv, &drv) == noErr && ok;
+    }
+    return ok;
+}
+
+void Engine::restoreDefaultOutput() {
+    if (!driverIsDefaultOutput()) return;
+    AudioObjectID target = previousDefault_;
+    if (target == kAudioObjectUnknown) target = findDevice(config().deviceName, false);   // fall back to the interface
+    if (target == kAudioObjectUnknown) return;
+    for (auto sel : {kAudioHardwarePropertyDefaultOutputDevice, kAudioHardwarePropertyDefaultSystemOutputDevice}) {
+        AudioObjectPropertyAddress a{sel, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+        AudioObjectSetPropertyData(kAudioObjectSystemObject, &a, 0, nullptr, sizeof target, &target);
+    }
+}
+
+OSStatus Engine::ioProc(AudioObjectID, const AudioTimeStamp*, const AudioBufferList*, const AudioTimeStamp*,
+                        AudioBufferList* out, const AudioTimeStamp* outTime, void* self) {
+    static_cast<Engine*>(self)->process(out, outTime);
+    return noErr;
+}
+
+void Engine::process(AudioBufferList* out, const AudioTimeStamp* outTime) {
+    const uint64_t t0 = mach_absolute_time();
+    juce::ScopedNoDenormals noDenormals;
+    shared::Block* b = link_.block();
+
+    for (UInt32 i = 0; i < out->mNumberBuffers; ++i) std::memset(out->mBuffers[i].mData, 0, out->mBuffers[i].mDataByteSize);
+    if (!b || outMap_.size() < 2) return;
+
+    // Tell the driver where the interface's clock is, so its sample times line up with ours.
+    if (!haveFirst_) {
+        haveFirst_ = true;
+        firstSample_ = outTime->mSampleTime;
+        firstHost_ = outTime->mHostTime;
+        lastPublish_ = 0;
+    }
+    if (outTime->mHostTime - lastPublish_ >= publishEvery_) {
+        const double ds = outTime->mSampleTime - firstSample_;
+        double tpf = nominalTpf_;
+        if (ds >= 2.0 * rate_) tpf = double(outTime->mHostTime - firstHost_) / ds;
+        link_.publishClock(outTime->mSampleTime, outTime->mHostTime, tpf);
+        lastPublish_ = outTime->mHostTime;
+    }
+
+    const OutBuf first = outMap_[0];
+    int frames = int(out->mBuffers[first.buffer].mDataByteSize / (sizeof(float) * first.stride));
+    if (frames > kMaxBlock) frames = kMaxBlock;
+
+    // Read what the apps played into Zero Hijack at this very sample time.
+    const int64_t start = int64_t(outTime->mSampleTime) - int64_t(readDelay_.load(std::memory_order_relaxed));
+    const int64_t writeEnd = b->writeEnd.load(std::memory_order_acquire);
+    const bool running = b->ioRunning.load(std::memory_order_acquire) != 0;
+
+    // When the driver restarts (a buffer change, a safety change) its sample numbering starts over and the ring
+    // holds stale positions for a moment. Those readings say nothing about timing, so they are left out for a second.
+    if (running && (!wasRunning_ || writeEnd < prevWriteEnd_ || writeEnd - prevWriteEnd_ > 16384)) settleFrames_ = int64_t(rate_);
+    wasRunning_ = running;
+    prevWriteEnd_ = writeEnd;
+    const bool settling = settleFrames_ > 0;
+    if (settling) settleFrames_ -= frames;
+
+    if (running && !settling) {
+        const int64_t margin = writeEnd - (start + frames);
+        int64_t cur = health_.minMargin.load(std::memory_order_relaxed);
+        while (margin < cur && !health_.minMargin.compare_exchange_weak(cur, margin, std::memory_order_relaxed)) {}
+        int64_t tune = health_.tuneMargin.load(std::memory_order_relaxed);
+        while (margin < tune && !health_.tuneMargin.compare_exchange_weak(tune, margin, std::memory_order_relaxed)) {}
+        if (margin < 0) health_.late.fetch_add(1, std::memory_order_relaxed);
+    }
+    const uint32_t mask = shared::kRingFrames - 1;
+    int silentFrames = 0;
+    for (int f = 0; f < frames; ++f) {
+        const int64_t s = start + f;
+        if (s >= writeEnd || s < writeEnd - int64_t(shared::kRingFrames)) {
+            mainL_[f] = mainR_[f] = 0.f;
+            ++silentFrames;
+            continue;
+        }
+        const size_t i = size_t(uint32_t(s) & mask) * shared::kChannels;
+        mainL_[f] = b->ring[i];
+        mainR_[f] = b->ring[i + 1];
+    }
+    if (running && !settling && silentFrames) health_.silent.fetch_add(uint64_t(silentFrames), std::memory_order_relaxed);
+    const float pkL = peakOf(mainL_.data(), frames), pkR = peakOf(mainR_.data(), frames);
+    raise(meters_.inL, pkL);
+    raise(meters_.inR, pkR);
+    if (pkL > 1e-5f || pkR > 1e-5f) health_.signalCycles.fetch_add(1, std::memory_order_relaxed);
+
+    auto writePair = [&](int pair, const float* l, const float* r) {
+        if (pair < 0 || size_t(pair) + 1 >= outMap_.size()) return;
+        const OutBuf a = outMap_[size_t(pair)], c = outMap_[size_t(pair) + 1];
+        auto* pl = static_cast<float*>(out->mBuffers[a.buffer].mData) + a.offset;
+        auto* pr = static_cast<float*>(out->mBuffers[c.buffer].mData) + c.offset;
+        for (int f = 0; f < frames; ++f) {
+            pl[size_t(f) * a.stride] = l[f];
+            pr[size_t(f) * c.stride] = r[f];
+        }
+    };
+
+    // Unprocessed copy, taken before any plugin touches the signal.
+    const int mainPair = mainOut_.load(std::memory_order_relaxed);
+    const int rawPair = analyzerOut_.load(std::memory_order_relaxed);
+    if (analyzerOn_.load(std::memory_order_relaxed) && rawPair != mainPair) writePair(rawPair, mainL_.data(), mainR_.data());
+
+    // Plugin chain. The audio thread announces which chain it is in so the control thread can retire old ones.
+    const Chain* chain;
+    do {
+        chain = current_.load(std::memory_order_acquire);
+        inUse_.store(chain, std::memory_order_seq_cst);
+    } while (chain != current_.load(std::memory_order_seq_cst));
+    if (chain) {
+        const float step = float(1.0 / (0.005 * rate_));   // 5 ms bypass fade
+        for (const SlotPtr& sp : chain->slots) {
+            Slot& s = *sp;
+            const float target = s.wantActive.load(std::memory_order_relaxed) ? 1.f : 0.f;
+            if (s.wet == 0.f && target == 0.f) continue;   // bypassed: no processing, no plugin latency
+            if (!s.plugin || s.maxBlock < frames) continue;
+            std::memcpy(s.work.getWritePointer(0), mainL_.data(), size_t(frames) * sizeof(float));
+            std::memcpy(s.work.getWritePointer(1), mainR_.data(), size_t(frames) * sizeof(float));
+            for (int c = 2; c < s.work.getNumChannels(); ++c) std::memset(s.work.getWritePointer(c), 0, size_t(frames) * sizeof(float));
+            s.midi.clear();
+            juce::AudioBuffer<float> view(s.work.getArrayOfWritePointers(), s.work.getNumChannels(), frames);
+            s.plugin->processBlock(view, s.midi);
+            const float* wl = s.work.getReadPointer(0);
+            const float* wr = s.work.getReadPointer(1);
+            if (s.wet == 1.f && target == 1.f) {
+                std::memcpy(mainL_.data(), wl, size_t(frames) * sizeof(float));
+                std::memcpy(mainR_.data(), wr, size_t(frames) * sizeof(float));
+            } else {
+                float g = s.wet;
+                for (int f = 0; f < frames; ++f) {
+                    g = target > g ? std::min(target, g + step) : std::max(target, g - step);
+                    mainL_[f] += (wl[f] - mainL_[f]) * g;
+                    mainR_[f] += (wr[f] - mainR_[f]) * g;
+                }
+                s.wet = g;
+            }
+        }
+    }
+    inUse_.store(nullptr, std::memory_order_release);
+
+    writePair(mainPair, mainL_.data(), mainR_.data());
+    raise(meters_.outL, peakOf(mainL_.data(), frames));
+    raise(meters_.outR, peakOf(mainR_.data(), frames));
+
+    playHead_.samples.fetch_add(frames, std::memory_order_relaxed);
+    health_.cycles.fetch_add(1, std::memory_order_relaxed);
+    const uint64_t used = uint64_t(double(mach_absolute_time() - t0) * nsPerTick_);
+    uint64_t m = health_.maxCallbackNs.load(std::memory_order_relaxed);
+    while (used > m && !health_.maxCallbackNs.compare_exchange_weak(m, used, std::memory_order_relaxed)) {}
+}
+
+}  // namespace zh::engine

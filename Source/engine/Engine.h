@@ -1,0 +1,155 @@
+#pragma once
+
+#include <CoreAudio/CoreAudio.h>
+
+#include <atomic>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <vector>
+
+#include "Chain.h"
+#include "link/DriverLink.h"
+
+namespace zh::engine {
+
+enum class State { Stopped, NoDriver, NoDevice, Running };
+
+struct Config {
+    std::string deviceName = "Babyface";
+    int mainOut = 0;               // first channel (0-based) of the pair that carries the processed signal
+    bool analyzerEnabled = true;   // unprocessed copy, taken before any plugin
+    int analyzerOut = 4;           // first channel (0-based) of the analyzer pair
+    uint32_t readDelay = 0;        // extra frames the ring read is held back (0 = tightest)
+    uint32_t bufferFrames = 64;    // interface IO buffer to request while running; 0 = leave as is
+};
+
+struct DeviceInfo {
+    std::string name;
+    double sampleRate = 48000;
+    uint32_t bufferFrames = 0;
+    uint32_t outChannels = 0;
+    uint32_t latency = 0, safetyOffset = 0;
+};
+
+struct Meters {
+    std::atomic<float> inL{0.f}, inR{0.f}, outL{0.f}, outR{0.f};
+};
+
+struct Health {
+    std::atomic<uint64_t> cycles{0};
+    std::atomic<uint64_t> late{0};     // callbacks where the driver had not delivered the frames yet
+    std::atomic<uint64_t> silent{0};
+    std::atomic<uint64_t> signalCycles{0};   // callbacks that carried audible input (diagnostics)
+    std::atomic<int64_t> minMargin{INT64_MAX};     // diagnostics: reset whenever /status is read
+    std::atomic<int64_t> tuneMargin{INT64_MAX};    // used by the safety auto-tuner
+    std::atomic<uint64_t> maxCallbackNs{0};
+};
+
+// The whole real-time path: one IOProc on the interface, reading the driver's ring at the interface's own
+// sample times, running the plugin chain and writing the configured output pairs.
+class Engine {
+public:
+    Engine();
+    ~Engine();
+
+    static constexpr int kMaxBlock = 4096;
+
+    // Locates the interface and returns its current sample rate; 0 if absent. Plugins must be prepared
+    // with this rate before start().
+    double probeDevice();
+
+    // Non-intrusive checks used to decide whether a running engine still matches reality.
+    double queryDeviceRate() const;   // 0 if the interface is gone
+    bool driverPresent() const { return driverDevice() != kAudioObjectUnknown; }
+    double runningRate() const { return rate_; }
+
+    // Starts audio. On failure returns a message and state() says why.
+    std::string start();
+    void stop();
+
+    State state() const { return state_.load(); }
+    DeviceInfo deviceInfo() const;
+    void setConfig(const Config& c);
+    Config config() const;
+
+    void publishChain(std::shared_ptr<Chain> chain);
+
+    HostPlayHead& playHead() { return playHead_; }
+    Meters& meters() { return meters_; }
+    Health& health() { return health_; }
+    const Health& health() const { return health_; }
+
+    // Size of the chunks the driver is being asked to mix per cycle (set by the smallest client buffer).
+    uint32_t driverCycleFrames() const { auto* b = link_.block(); return b ? b->lastCycleFrames.load() : 0; }
+
+    // The driver's safety offset is the lead it needs over the interface so frames arrive in time. It grows with the
+    // interface buffer (the interface reads a whole buffer at once, well ahead of when it plays it).
+    static uint32_t safetyFor(uint32_t interfaceBuffer);
+    uint32_t driverSafety() const { auto* b = link_.block(); return b ? b->appliedSafety.load() : 0; }
+    uint32_t requestedDriverSafety() const { auto* b = link_.block(); return b ? b->requestedSafety.load() : 0; }
+    void requestDriverSafety(uint32_t frames) { if (auto* b = link_.block()) b->requestedSafety.store(frames, std::memory_order_release); }
+
+    // Frames the driver adds on top of playing straight into the interface.
+    uint32_t driverAddedFrames() const;
+
+    // Called from a HAL thread when devices come, go or change rate/buffer; hop threads before using it.
+    std::function<void()> onDeviceEvent;
+
+    // System default output device helpers.
+    bool driverIsDefaultOutput() const;
+    bool takeDefaultOutput();
+    void restoreDefaultOutput();
+
+    AudioObjectID driverDevice() const;
+
+private:
+    struct OutBuf { uint32_t buffer = 0, offset = 0, stride = 1; };
+
+    static OSStatus ioProc(AudioObjectID, const AudioTimeStamp*, const AudioBufferList*, const AudioTimeStamp*,
+                           AudioBufferList*, const AudioTimeStamp*, void*);
+    static OSStatus hardwareListener(AudioObjectID, UInt32, const AudioObjectPropertyAddress*, void*);
+    void process(AudioBufferList* out, const AudioTimeStamp* outTime);
+    void addListeners();
+    void removeListeners();
+    void setDriverRate(double rate);
+
+    link::DriverLink link_;
+    std::atomic<State> state_{State::Stopped};
+    mutable std::mutex mutex_;   // protects config_ and info_ against the message thread
+    Config config_;
+    DeviceInfo info_;
+    AudioObjectID device_ = kAudioObjectUnknown;
+    AudioDeviceIOProcID proc_ = nullptr;
+    std::vector<OutBuf> outMap_;
+    AudioObjectID previousDefault_ = kAudioObjectUnknown;
+    bool listenersOn_ = false;
+
+    // Config mirrored for the audio thread.
+    std::atomic<int> mainOut_{0}, analyzerOut_{4};
+    std::atomic<bool> analyzerOn_{true};
+    std::atomic<uint32_t> readDelay_{0};
+
+    // Chain handoff: control thread swaps the pointer, then waits until the audio thread is out of the old one.
+    std::atomic<const Chain*> current_{nullptr};
+    std::atomic<const Chain*> inUse_{nullptr};
+    std::vector<std::shared_ptr<Chain>> owned_;
+    std::mutex chainMutex_;
+
+    // Audio-thread scratch.
+    std::vector<float> mainL_, mainR_, rawL_, rawR_;
+    bool wasRunning_ = false;          // margin readings are meaningless right after the driver (re)starts
+    int64_t prevWriteEnd_ = 0, settleFrames_ = 0;
+    double rate_ = 48000;
+    double nominalTpf_ = 0, nsPerTick_ = 1;
+    bool haveFirst_ = false;
+    double firstSample_ = 0;
+    uint64_t firstHost_ = 0, lastPublish_ = 0, publishEvery_ = 0;
+
+    HostPlayHead playHead_;
+    Meters meters_;
+    Health health_;
+};
+
+}  // namespace zh::engine
