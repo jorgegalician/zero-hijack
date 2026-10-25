@@ -87,7 +87,10 @@ void routingHelp(const String& app) {
 class Header : public juce::Component {
 public:
     explicit Header(app::Core& c) : core(c) {
-        for (auto* b : {&bypass, &settings}) addAndMakeVisible(*b);
+        for (auto* b : {&bypass, &settings, &deviceHit}) addAndMakeVisible(*b);
+        deviceHit.setAlpha(0.f);   // the device name and chevron are painted by the header
+        deviceHit.setMouseCursor(juce::MouseCursor::PointingHandCursor);
+        deviceHit.onClick = [this] { deviceMenu(); };
         makeIconButton(settings, icons::sliders);
         bypass.onClick = [this] { core.setBypass(!core.bypass()); };
         bypass.setClickingTogglesState(false);
@@ -116,6 +119,10 @@ public:
         cutsHit.setTooltip(tr("Cortes: veces que el audio llegó tarde a la interfaz. Pulsa para ponerlo a cero.",
                               "Dropouts: times audio reached the interface late. Click to reset."));
         bypass.setTooltip(tr("El audio pasa sin plugins y sin su latencia", "Audio passes without plug-ins and without their latency"));
+        deviceHit.setTooltip(tr("Salida de audio: elige por dónde suena la cadena", "Audio output: choose where the chain plays"));
+        preferred = core.preferredDevice();
+        onFallback = running && !core.activeDevice().startsWith(preferred) && preferred.isNotEmpty();
+        if (onFallback) detail = shortName(preferred) + tr(" no está · suena aquí", " isn't there · playing here");
         resized();
         repaint();
     }
@@ -133,11 +140,13 @@ public:
         auto t = statusArea.withTrimmedLeft(20);
         g.setColour(text);
         g.setFont(fonts::sans(14.f, 600));
-        g.drawText(device, t.withHeight(t.getHeight() / 2 + (detail.isEmpty() ? t.getHeight() / 2 : 0)).withTrimmedTop(detail.isEmpty() ? 0 : 6),
-                   detail.isEmpty() ? juce::Justification::centredLeft : juce::Justification::bottomLeft, true);
+        auto nameRow = t.withHeight(t.getHeight() / 2 + (detail.isEmpty() ? t.getHeight() / 2 : 0)).withTrimmedTop(detail.isEmpty() ? 0 : 6);
+        const int nw = std::min(nameRow.getWidth() - 18, textWidth(fonts::sans(14.f, 600), device));
+        g.drawText(device, nameRow.withWidth(nw), detail.isEmpty() ? juce::Justification::centredLeft : juce::Justification::bottomLeft, true);
+        icon(g, icons::chevron, juce::Rectangle<float>(float(nameRow.getX() + nw + 4), float(detail.isEmpty() ? nameRow.getCentreY() - 6 : nameRow.getBottom() - 13), 12.f, 12.f), muted, 2.f);
         if (detail.isNotEmpty()) {
-            g.setColour(muted);
-            g.setFont(fonts::mono(12.f));
+            g.setColour(onFallback ? warn : muted);
+            g.setFont(onFallback ? fonts::sans(12.f) : fonts::mono(12.f));
             g.drawText(detail, t.withTrimmedTop(t.getHeight() / 2 + 2), juce::Justification::topLeft, true);
         }
 
@@ -195,7 +204,8 @@ public:
     void resized() override {
         auto r = getLocalBounds().reduced(20, 0);
         const bool x = prefs.latencyBreakdown;
-        statusArea = r.removeFromLeft(x ? 180 : 220).withSizeKeepingCentre(x ? 180 : 220, 40);
+        statusArea = r.removeFromLeft(260).withSizeKeepingCentre(260, 40);
+        deviceHit.setBounds(statusArea);
         settings.setBounds(r.removeFromRight(32).withSizeKeepingCentre(32, 32));
         r.removeFromRight(x ? 22 : 28);
         bypass.setBounds(r.removeFromRight(118).withSizeKeepingCentre(118, 44));
@@ -212,7 +222,22 @@ public:
 
     app::Core& core;
     app::UiPrefs prefs;
-    juce::TextButton bypass, cutsHit;
+    void deviceMenu() {
+        juce::PopupMenu m;
+        m.addSectionHeader(tr("Salida", "Output"));
+        const auto devices = core.outputDevices();
+        const String active = core.activeDevice();
+        for (size_t i = 0; i < devices.size(); ++i)
+            m.addItem(int(i) + 1, devices[i], true, devices[i] == active || (active.isNotEmpty() && devices[i].startsWith(active)));
+        m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&deviceHit), [this, devices](int r) {
+            if (r > 0 && r <= int(devices.size())) core.setOutputDevice(devices[size_t(r - 1)]);
+        });
+    }
+    static String shortName(String n) { return n.contains(" (") ? n.upToFirstOccurrenceOf(" (", false, false) : n; }
+
+    juce::TextButton bypass, cutsHit, deviceHit;
+    String preferred;
+    bool onFallback = false;
     juce::Rectangle<int> statusArea, latencyArea, statsArea;
     String device, detail;
     bool running = false, bypassOn = false;

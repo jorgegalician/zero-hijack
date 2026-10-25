@@ -167,6 +167,7 @@ void Core::shutdown() {
 
 void Core::restartEngine() {
     engine_.stop();
+    pickDevice();
     const double rate = engine_.probeDevice();
     if (rate == 0) {
         lastError_ = tr("No encuentro la interfaz de audio. Reintentando…", "Can't find the audio interface. Retrying…");
@@ -218,6 +219,10 @@ void Core::reconcile() {
     }
     const double now = engine_.queryDeviceRate();
     if (now == 0 || now != engine_.runningRate() || !engine_.driverPresent()) restartEngine();
+    // Playing on the fallback while the chosen device came back: go back to it.
+    else if (activeDevice() != preferredDevice_ && engine::Engine::deviceAvailable(preferredDevice_.toStdString())) restartEngine();
+    // macOS moves the system output to headphones when they connect: keep it on Zero Hijack if the user asked for that.
+    else if (takeDefault_ && !engine_.driverIsDefaultOutput()) engine_.takeDefaultOutput();
 }
 
 void Core::timerCallback() {
@@ -999,6 +1004,41 @@ bool Core::loadChainRelative(int delta) {
     return true;
 }
 
+std::vector<juce::String> Core::outputDevices() const {
+    std::vector<juce::String> out;
+    if (preview_) return {u8("Babyface Pro (73013074)"), u8("AirPods Pro de Jorge"), u8("Altavoces del MacBook Pro")};
+    for (auto& n : engine::Engine::outputDevices()) out.push_back(u8(n));
+    return out;
+}
+
+void Core::pickDevice() {
+    auto cfg = engine_.config();
+    std::string want = preferredDevice_.toStdString();
+    if (!engine::Engine::deviceAvailable(want) && fallbackDevice_.isNotEmpty() && engine::Engine::deviceAvailable(fallbackDevice_.toStdString()))
+        want = fallbackDevice_.toStdString();
+    if (cfg.deviceName == want) return;
+    cfg.deviceName = want;
+    // Another device may have fewer outputs: the pairs that do not exist fall back to the first ones.
+    engine_.setConfig(cfg);
+}
+
+void Core::setOutputDevice(const juce::String& name) {
+    if (name.isEmpty() || name == preferredDevice_) return;
+    // What was playing until now is where audio goes back to if the new device goes away.
+    if (activeDevice().isNotEmpty() && activeDevice() != name) fallbackDevice_ = activeDevice();
+    preferredDevice_ = name;
+    auto cfg = engine_.config();
+    if (!preview_) {
+        cfg.mainOut = 0;
+        if (cfg.analyzerOut == cfg.mainOut) cfg.analyzerOut = 2;
+        engine_.setConfig(cfg);
+    }
+    stateDirty_ = true;
+    if (preview_) { changed(); return; }
+    restartEngine();
+    saveState();
+}
+
 std::vector<platform::AudioApp> Core::audioApps() const {
     if (preview_) return demoApps_;
     std::lock_guard<std::mutex> g(appsMutex_);
@@ -1031,7 +1071,8 @@ void Core::saveState() {
     stateDirty_ = false;
     juce::DynamicObject::Ptr root = new juce::DynamicObject();
     auto cfg = engine_.config();
-    root->setProperty("deviceName", u8(cfg.deviceName));
+    root->setProperty("deviceName", preferredDevice_);
+    root->setProperty("fallbackDevice", fallbackDevice_);
     root->setProperty("mainOut", cfg.mainOut);
     root->setProperty("analyzerEnabled", cfg.analyzerEnabled);
     root->setProperty("analyzerOut", cfg.analyzerOut);
@@ -1122,6 +1163,8 @@ void Core::loadState() {
     engine::Config cfg;
     cfg.deviceName = o->getProperty("deviceName").toString().toStdString();
     if (cfg.deviceName.empty()) cfg.deviceName = "Babyface";
+    preferredDevice_ = u8(cfg.deviceName);
+    fallbackDevice_ = o->getProperty("fallbackDevice").toString();
     cfg.mainOut = int(o->getProperty("mainOut"));
     cfg.analyzerEnabled = o->hasProperty("analyzerEnabled") ? bool(o->getProperty("analyzerEnabled")) : true;
     cfg.analyzerOut = o->hasProperty("analyzerOut") ? int(o->getProperty("analyzerOut")) : 4;

@@ -189,7 +189,8 @@ public:
     explicit AudioPage(app::Core& c) : Page(c) {
         maxWidth = 1100;
         for (auto* s : {&buffer, &readDelay}) { addAndMakeVisible(*s); s->setStyle(Seg::Style::Mono); s->setFontSize(12.f); }
-        for (auto* s : {&mainPair, &rawPair}) addAndMakeVisible(*s);
+        for (auto* s : {&mainPair, &rawPair, &device}) addAndMakeVisible(*s);
+        device.onPick = [this](int i) { if (i >= 0 && i < int(devices.size())) core.setOutputDevice(devices[size_t(i)]); };
         makeSwitch(*this, rawOn);
         buffer.onClick = [this](int i) { static const int v[] = {32, 64, 128, 256, 0}; core.setBuffer(uint32_t(v[i])); };
         readDelay.onClick = [this](int i) { static const int v[] = {0, 16, 32, 64, 128}; core.setReadDelay(uint32_t(v[i])); };
@@ -201,6 +202,17 @@ public:
         const juce::ScopedValueSetter<bool> g(updating, true);
         cfg = core.engineConfig();
         info = core.deviceInfo();
+        devices = core.outputDevices();
+        {
+            juce::StringArray names;
+            int sel = 0;
+            for (size_t i = 0; i < devices.size(); ++i) {
+                names.add(devices[i]);
+                if (devices[i] == core.activeDevice() || devices[i].startsWith(core.activeDevice())) sel = int(i);
+            }
+            if (names.isEmpty()) names.add(tr("Ninguna salida disponible", "No output available"));
+            device.set(names, sel);
+        }
         buffer.setItems({"32", "64", "128", "256", tr("No tocar", "Leave")});
         const int bufIdx = cfg.bufferFrames == 0 ? 4 : cfg.bufferFrames == 32 ? 0 : cfg.bufferFrames == 64 ? 1 : cfg.bufferFrames == 128 ? 2 : cfg.bufferFrames == 256 ? 3 : -1;
         buffer.setSelected(bufIdx);
@@ -227,7 +239,9 @@ public:
         title("Audio", tr("Interfaz, salidas y márgenes.", "Interface, outputs and margins."));
         asideTop = y + 46;
         section(tr("Interfaz", "Interface"));
-        deviceArea = opt(tr("Dispositivo", "Device"), tr("Detectado automáticamente", "Detected automatically"), 260, 20);
+        device.setBounds(opt(tr("Dispositivo", "Device"),
+                             tr("Por dónde suena la cadena. Si se desconecta (por ejemplo unos AirPods), vuelve a la salida anterior hasta que regrese.",
+                                "Where the chain plays. If it disconnects (AirPods, say), audio goes back to the previous output until it returns."), 300, 32));
         buffer.setBounds(opt("Buffer", tr("Zero Hijack lo fija mientras está abierto. Menos muestras: menos latencia, más CPU.",
                                          "Zero Hijack holds it while open. Fewer samples: less latency, more CPU."), buffer.preferredWidth(), 34));
         readDelay.setBounds(opt(tr("Margen extra de lectura", "Extra read margin"),
@@ -247,21 +261,6 @@ public:
         asideArea = {x0 + colW + 36, asideTop, asideW, 0};
     }
     void paintExtra(Graphics& g) override {
-        // Detected device.
-        auto d = deviceArea;
-        const String name = core.statusLine();
-        const String rate = fmtRate(info.sampleRate);
-        g.setFont(fonts::mono(13.f));
-        const int rw = textWidth(fonts::mono(13.f), rate);
-        g.setColour(text);
-        g.drawText(rate, d.removeFromRight(rw), juce::Justification::centredRight);
-        d.removeFromRight(5);
-        g.setFont(fonts::sans(13.f));
-        const String left = name + u8(" ·");
-        const int lw = textWidth(fonts::sans(13.f), left);
-        g.drawText(left, d.removeFromRight(lw), juce::Justification::centredRight);
-        g.setColour(core.running() ? green : warn);
-        g.fillEllipse(juce::Rectangle<float>(float(d.getRight() - 16), float(d.getCentreY()) - 4.f, 8.f, 8.f));
 
         // Output map.
         if (pairs.isEmpty()) return;
@@ -293,12 +292,13 @@ public:
 
 private:
     Seg buffer, readDelay;
-    Select mainPair, rawPair;
+    Select mainPair, rawPair, device;
+    std::vector<String> devices;
     juce::ToggleButton rawOn;
     juce::StringArray pairs;
     engine::Config cfg;
     engine::DeviceInfo info;
-    juce::Rectangle<int> deviceArea, asideArea;
+    juce::Rectangle<int> asideArea;
     int asideTop = 0;
 };
 

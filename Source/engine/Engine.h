@@ -130,6 +130,10 @@ public:
 
     AudioObjectID driverDevice() const;
 
+    // Every output device the system has right now, by name, except Zero Hijack's own.
+    static std::vector<std::string> outputDevices();
+    static bool deviceAvailable(const std::string& name);
+
 private:
     struct OutBuf { uint32_t buffer = 0, offset = 0, stride = 1; };
 

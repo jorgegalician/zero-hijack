@@ -131,6 +131,12 @@ public:
     // ---- outputs and settings
     engine::Config engineConfig() const { return engine_.config(); }
     void setOutputs(int mainOut, bool analyzerOn, int analyzerOut);
+
+    // ---- output device: the chosen one, or the previous one while the chosen one is away (AirPods off, unplugged)
+    std::vector<juce::String> outputDevices() const;   // what the system offers now
+    juce::String preferredDevice() const { return preferredDevice_; }
+    juce::String activeDevice() const { return juce::String::fromUTF8(engine_.config().deviceName.c_str()); }   // what is playing now
+    void setOutputDevice(const juce::String& name);
     void setBuffer(uint32_t frames);
     void setTakeDefault(bool on);
     bool takeDefault() const { return takeDefault_; }
@@ -250,6 +256,8 @@ private:
     std::map<juce::String, AppPref> appPrefs_;   // by app name
     UiPrefs ui_;
     bool httpEnabled_ = false;
+    juce::String preferredDevice_ = "Babyface", fallbackDevice_;
+    void pickDevice();   // points the engine at the preferred device, or the fallback when it is missing
     juce::StringArray favorites_, recents_, blocked_;
 };
 

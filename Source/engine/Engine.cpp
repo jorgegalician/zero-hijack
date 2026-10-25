@@ -59,13 +59,21 @@ std::vector<uint32_t> outputBuffers(AudioObjectID dev) {
 }
 
 AudioObjectID findDevice(const std::string& needle, bool byUID) {
-    for (AudioObjectID id : allDevices()) {
-        std::string s = byUID ? deviceString(id, kAudioDevicePropertyDeviceUID) : deviceString(id, kAudioObjectPropertyName);
-        if (byUID ? s == needle : s.find(needle) != std::string::npos) {
-            if (!outputBuffers(id).empty()) return id;
-        }
+    if (byUID) {
+        for (AudioObjectID id : allDevices())
+            if (deviceString(id, kAudioDevicePropertyDeviceUID) == needle && !outputBuffers(id).empty()) return id;
+        return kAudioObjectUnknown;
     }
-    return kAudioObjectUnknown;
+    // By name: an exact match wins ("AirPods Pro" over "AirPods Pro de Jorge"), else the first that contains it.
+    // Zero Hijack's own device is never the output.
+    AudioObjectID partial = kAudioObjectUnknown;
+    for (AudioObjectID id : allDevices()) {
+        if (deviceString(id, kAudioDevicePropertyDeviceUID) == kDriverUID || outputBuffers(id).empty()) continue;
+        const std::string s = deviceString(id, kAudioObjectPropertyName);
+        if (s == needle) return id;
+        if (partial == kAudioObjectUnknown && !needle.empty() && s.find(needle) != std::string::npos) partial = id;
+    }
+    return partial;
 }
 
 float peakOf(const float* x, int n) {
@@ -113,6 +121,17 @@ DeviceInfo Engine::deviceInfo() const {
     std::lock_guard<std::mutex> g(mutex_);
     return info_;
 }
+
+std::vector<std::string> Engine::outputDevices() {
+    std::vector<std::string> names;
+    for (AudioObjectID id : allDevices()) {
+        if (deviceString(id, kAudioDevicePropertyDeviceUID) == kDriverUID || outputBuffers(id).empty()) continue;
+        names.push_back(deviceString(id, kAudioObjectPropertyName));
+    }
+    return names;
+}
+
+bool Engine::deviceAvailable(const std::string& name) { return findDevice(name, false) != kAudioObjectUnknown; }
 
 AudioObjectID Engine::driverDevice() const { return findDevice(kDriverUID, true); }
 
