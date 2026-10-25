@@ -204,6 +204,8 @@ std::string Engine::start() {
     rate_ = info.sampleRate;
     loudIn_.prepare(rate_);
     loudOut_.prepare(rate_);
+    monitor_.prepare(rate_);
+    edgeApplied_ = 0;
     setDriverRate(rate_);
     requestDriverSafety(safetyFor(info.bufferFrames ? info.bufferFrames : 64));
 
@@ -472,10 +474,19 @@ void Engine::process(AudioBufferList* out, const AudioTimeStamp* outTime) {
     }
     inUse_.store(nullptr, std::memory_order_release);
 
-    writePair(mainPair, mainL_.data(), mainR_.data());
+    // Meters see the chain's output; isolated listening only changes what reaches the monitors.
     raise(meters_.outL, peakOf(mainL_.data(), frames));
     raise(meters_.outR, peakOf(mainR_.data(), frames));
     meters_.lufsOut.store(loudOut_.process(mainL_.data(), mainR_.data(), frames), std::memory_order_relaxed);
+    if (const uint32_t v = edgeVersion_.load(std::memory_order_acquire); v != edgeApplied_) {
+        double edges[4];
+        for (int i = 0; i < 4; ++i) edges[i] = edgeHz_[i].load(std::memory_order_relaxed);
+        monitor_.setEdges(edges);
+        edgeApplied_ = v;
+    }
+    monitor_.process(mainL_.data(), mainR_.data(), frames, MonChannel(monChannel_.load(std::memory_order_relaxed)),
+                     MonBand(monBand_.load(std::memory_order_relaxed)));
+    writePair(mainPair, mainL_.data(), mainR_.data());
 
     playHead_.samples.fetch_add(frames, std::memory_order_relaxed);
     health_.cycles.fetch_add(1, std::memory_order_relaxed);

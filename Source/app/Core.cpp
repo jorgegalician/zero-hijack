@@ -13,7 +13,7 @@ using engine::SlotPtr;
 class Core::EditorWindow : public juce::DocumentWindow {
 public:
     EditorWindow(Core& c, SlotPtr s, juce::AudioProcessorEditor* editor)
-        : juce::DocumentWindow(juce::String(s->name), juce::Colours::darkgrey, juce::DocumentWindow::closeButton), core(c), slot(std::move(s)) {
+        : juce::DocumentWindow(juce::String(s->alias.empty() ? s->name : s->alias), juce::Colours::darkgrey, juce::DocumentWindow::closeButton), core(c), slot(std::move(s)) {
         setUsingNativeTitleBar(true);
         setContentOwned(editor, true);
         setResizable(editor->isResizable(), false);
@@ -115,10 +115,10 @@ void Core::startPreview() {
     host_ = std::make_unique<hosting::PluginHost>(dataDir());
     engine::Config cfg;
     engine_.setConfig(cfg);
-    demoSlots_ = {{1, "FabFilter Pro-Q 4", "FabFilter", "AudioUnit", true, 0, false},
-                  {2, "Pro-L 2", "FabFilter", "AudioUnit", true, 2880, false},
-                  {3, "Sonarworks SoundID Reference", "Sonarworks", "VST3", false, 256, false},
-                  {4, "Plugin que no carga", "Fabricante", "AudioUnit", false, 0, true}};
+    demoSlots_ = {{1, "Corrección Sennheiser HD 650", "FabFilter Pro-Q 4", "FabFilter", "AudioUnit", true, 0, false},
+                  {2, "Pro-L 2", "Pro-L 2", "FabFilter", "AudioUnit", true, 2880, false},
+                  {3, "Sonarworks SoundID Reference", "Sonarworks SoundID Reference", "Sonarworks", "VST3", false, 256, false},
+                  {4, "Plugin que no carga", "Plugin que no carga", "Fabricante", "AudioUnit", false, 0, true}};
     platform::AudioApp a;
     a.name = "Spotify"; a.viaDriver = true; demoApps_.push_back(a);
     a = {}; a.name = "Brave Browser"; a.viaDriver = true; demoApps_.push_back(a);
@@ -396,6 +396,47 @@ void Core::openEditor(int id) {
     if (auto* ed = slot->plugin->createEditorAndMakeActive()) editors_[id] = std::make_unique<EditorWindow>(*this, slot, ed);
 }
 
+void Core::setAlias(int id, const juce::String& alias) {
+    auto s = findSlot(id);
+    if (!s) return;
+    const std::string a = alias.trim().toStdString();
+    if (a == s->alias || (a == s->name && s->alias.empty())) return;
+    s->alias = a == s->name ? std::string() : a;
+    {
+        juce::ScopedLock sl(lock_);
+        if (chainName_.isNotEmpty()) chainModified_ = true;
+    }
+    if (auto it = editors_.find(id); it != editors_.end()) it->second->setName(juce::String(s->alias.empty() ? s->name : s->alias));
+    stateDirty_ = true;
+    changed();
+}
+
+namespace {
+const char* const kChannelNames[] = {"", "mono", "left", "right", "side"};
+const char* const kBandNames[] = {"", "lows", "lowmids", "mids", "highs", "veryhighs"};
+}  // namespace
+
+juce::String Core::monitorChannel() const { return kChannelNames[int(engine_.monitorChannel())]; }
+juce::String Core::monitorBand() const { return kBandNames[int(engine_.monitorBand())]; }
+
+void Core::toggleMonitor(const juce::String& rawName) {
+    const auto name = rawName.trim().toLowerCase();
+    int ch = int(engine_.monitorChannel()), band = int(engine_.monitorBand());
+    if (name == "off" || name == "stereo" || name == "full") {
+        if (name != "full") ch = 0;
+        if (name != "stereo") band = 0;
+    } else {
+        bool found = false;
+        for (int i = 1; i < 5; ++i)
+            if (name == kChannelNames[i]) { ch = ch == i ? 0 : i; found = true; }
+        for (int i = 1; i < 6; ++i)
+            if (name == kBandNames[i]) { band = band == i ? 0 : i; found = true; }
+        if (!found) return;
+    }
+    engine_.setMonitor(engine::MonChannel(ch), engine::MonBand(band));
+    changed();
+}
+
 void Core::setActive(int id, bool active) {
     if (auto s = findSlot(id)) {
         if (active && !s->wantActive.load()) noteRisk(s);
@@ -427,7 +468,7 @@ std::vector<SlotView> Core::slots() const {
     std::vector<SlotView> v;
     juce::ScopedLock sl(lock_);
     for (auto& s : chain_->slots)
-        v.push_back({s->id, s->name, s->description.manufacturerName.toStdString(), s->description.pluginFormatName.toStdString(),
+        v.push_back({s->id, s->alias.empty() ? s->name : s->alias, s->name, s->description.manufacturerName.toStdString(), s->description.pluginFormatName.toStdString(),
                      s->wantActive.load(), s->latency.load(), s->maxBlock == 0});
     return v;
 }
@@ -548,6 +589,7 @@ void Core::saveChain(const juce::String& rawName) {
     for (auto& s : chain->slots) {
         juce::DynamicObject::Ptr o = new juce::DynamicObject();
         o->setProperty("active", s->wantActive.load());
+        if (!s->alias.empty()) o->setProperty("alias", u8(s->alias));
         if (auto xml = s->description.createXml()) o->setProperty("description", xml->toString());
         if (s->plugin) {
             juce::MemoryBlock state;
@@ -625,6 +667,7 @@ bool Core::chainIsPristine(const juce::String& name, const std::vector<SlotPtr>&
         juce::MemoryBlock saved, now;
         saved.fromBase64Encoding((*arr)[int(i)]["state"].toString());
         if (!slots[i]->plugin) return false;
+        if (juce::String((*arr)[int(i)]["alias"].toString()).toStdString() != slots[i]->alias) return false;
         slots[i]->plugin->getStateInformation(now);
         if (!saved.matches(now.getData(), now.getSize())) return false;
     }
@@ -713,7 +756,7 @@ void Core::loadChain(const juce::String& rawName) {
         return;
     }
 
-    struct Pending { juce::String descriptionXml; juce::MemoryBlock state; bool active; };
+    struct Pending { juce::String descriptionXml; juce::MemoryBlock state; bool active; juce::String alias; };
     std::vector<Pending> pending;
     if (auto* arr = obj->getProperty("slots").getArray())
         for (auto& sv : *arr) {
@@ -721,6 +764,7 @@ void Core::loadChain(const juce::String& rawName) {
             p.descriptionXml = sv["description"].toString();
             p.state.fromBase64Encoding(sv["state"].toString());
             p.active = bool(sv["active"]);
+            p.alias = sv["alias"].toString();
             pending.push_back(std::move(p));
         }
     if (pending.empty()) {
@@ -755,7 +799,7 @@ void Core::loadChain(const juce::String& rawName) {
             continue;
         }
         host_->instantiate(d, rate, engine::Engine::kMaxBlock,
-            [this, token, i, d, state = pending[i].state, active = pending[i].active, result, remaining, errors, finish, name](std::unique_ptr<juce::AudioPluginInstance> p, const juce::String& err) {
+            [this, token, i, d, state = pending[i].state, active = pending[i].active, alias = pending[i].alias, result, remaining, errors, finish, name](std::unique_ptr<juce::AudioPluginInstance> p, const juce::String& err) {
                 if (token != loadToken_) return;
                 if (p) {
                     auto slot = std::make_shared<engine::Slot>();
@@ -765,6 +809,7 @@ void Core::loadChain(const juce::String& rawName) {
                     }
                     slot->description = d;
                     slot->name = d.name.toStdString();
+                    slot->alias = alias.toStdString();
                     slot->plugin = std::move(p);
                     if (state.getSize() > 0) slot->plugin->setStateInformation(state.getData(), int(state.getSize()));
                     slot->wantActive.store(active);
@@ -814,6 +859,42 @@ void Core::takeDefaultNow() {
     changed();
 }
 
+void Core::setReadDelay(uint32_t frames) {
+    auto cfg = engine_.config();
+    cfg.readDelay = frames;
+    engine_.setConfig(cfg);
+    stateDirty_ = true;
+    changed();
+}
+
+void Core::setHttpPort(int port) {
+    if (port < 1024 || port > 65535 || port == httpPort_) { changed(); return; }
+    httpPort_ = port;
+    stateDirty_ = true;
+    changed();
+}
+
+void Core::setMeterSettings(const MeterSettings& s) {
+    meters_ = s;
+    stateDirty_ = true;
+    changed();
+}
+
+bool Core::setMonitorEdges(const std::array<double, 4>& hz) {
+    const double minRatio = std::pow(2.0, 1.0 / 3.0);
+    bool ok = hz[0] >= 30.0 && hz[3] <= 18000.0;
+    for (int i = 1; i < 4; ++i) ok = ok && hz[size_t(i)] >= hz[size_t(i) - 1] * minRatio;
+    if (ok) {
+        edges_ = hz;
+        engine_.setMonitorEdges(edges_.data());
+        stateDirty_ = true;
+    }
+    changed();   // the panel redraws with the accepted values either way
+    return ok;
+}
+
+void Core::resetMonitorEdges() { setMonitorEdges({150.0, 600.0, 2500.0, 8000.0}); }
+
 void Core::regenerateToken() {
     juce::Random r;
     token_ = juce::String::toHexString(r.nextInt64()) + juce::String::toHexString(r.nextInt64());
@@ -859,6 +940,15 @@ void Core::saveState() {
     root->setProperty("bufferFrames", int(cfg.bufferFrames));
     root->setProperty("takeDefault", takeDefault_);
     root->setProperty("httpPort", httpPort_);
+    root->setProperty("readDelay", int(cfg.readDelay));
+    root->setProperty("meterHold", meters_.holdSeconds);
+    root->setProperty("meterDiffWindow", meters_.diffWindowSeconds);
+    root->setProperty("meterRange", meters_.rangeDb);
+    {
+        juce::Array<juce::var> e;
+        for (double v : edges_) e.add(v);
+        root->setProperty("monitorEdges", e);
+    }
     root->setProperty("token", token_);
     root->setProperty("nextId", nextId_);
     root->setProperty("current", currentPreset());
@@ -872,6 +962,7 @@ void Core::saveState() {
             juce::DynamicObject::Ptr o = new juce::DynamicObject();
             o->setProperty("id", s->id);
             o->setProperty("active", s->wantActive.load());
+            if (!s->alias.empty()) o->setProperty("alias", u8(s->alias));
             if (auto xml = s->description.createXml()) o->setProperty("description", xml->toString());
             if (s->plugin) {
                 juce::MemoryBlock state;
@@ -885,6 +976,7 @@ void Core::saveState() {
             juce::DynamicObject::Ptr o = new juce::DynamicObject();
             o->setProperty("id", p.id);
             o->setProperty("active", p.active);
+            if (p.alias.isNotEmpty()) o->setProperty("alias", p.alias);
             o->setProperty("description", p.descriptionXml);
             o->setProperty("state", p.state.toBase64Encoding());
             slotsVar.add(juce::var(o.get()));
@@ -918,7 +1010,13 @@ void Core::loadState() {
     cfg.analyzerEnabled = o->hasProperty("analyzerEnabled") ? bool(o->getProperty("analyzerEnabled")) : true;
     cfg.analyzerOut = o->hasProperty("analyzerOut") ? int(o->getProperty("analyzerOut")) : 4;
     if (o->hasProperty("bufferFrames")) cfg.bufferFrames = uint32_t(int(o->getProperty("bufferFrames")));
+    if (o->hasProperty("readDelay")) cfg.readDelay = uint32_t(std::max(0, int(o->getProperty("readDelay"))));
     engine_.setConfig(cfg);
+    if (o->hasProperty("meterHold")) meters_.holdSeconds = double(o->getProperty("meterHold"));
+    if (o->hasProperty("meterDiffWindow")) meters_.diffWindowSeconds = double(o->getProperty("meterDiffWindow"));
+    if (o->hasProperty("meterRange")) meters_.rangeDb = int(o->getProperty("meterRange"));
+    if (auto* arr = o->getProperty("monitorEdges").getArray(); arr && arr->size() == 4)
+        setMonitorEdges({double((*arr)[0]), double((*arr)[1]), double((*arr)[2]), double((*arr)[3])});
     if (o->hasProperty("takeDefault")) takeDefault_ = bool(o->getProperty("takeDefault"));
     if (o->hasProperty("httpPort")) httpPort_ = int(o->getProperty("httpPort"));
     if (o->getProperty("token").toString().isNotEmpty()) token_ = o->getProperty("token").toString();
@@ -943,6 +1041,7 @@ void Core::loadState() {
             s.active = bool(sv["active"]);
             s.descriptionXml = sv["description"].toString();
             s.state.fromBase64Encoding(sv["state"].toString());
+            s.alias = sv["alias"].toString();
             pending_.push_back(std::move(s));
         }
 }
@@ -979,6 +1078,7 @@ void Core::instantiateSaved() {
                 slot->id = saved.id;
                 slot->description = d;
                 slot->name = d.name.toStdString();
+                slot->alias = saved.alias.toStdString();
                 slot->plugin = std::move(p);
                 if (saved.state.getSize() > 0) slot->plugin->setStateInformation(saved.state.getData(), int(saved.state.getSize()));
                 slot->wantActive.store(saved.active);
@@ -1039,6 +1139,18 @@ juce::String Core::statusJson() const {
     for (auto& c : chainInfos()) chainsVar.add(c.name);
     o->setProperty("chain", currentChain());
     o->setProperty("chainModified", chainModified());
+    o->setProperty("monitorChannel", monitorChannel());
+    o->setProperty("monitorBand", monitorBand());
+    {
+        juce::Array<juce::var> e;
+        for (double v : edges_) e.add(v);
+        o->setProperty("monitorEdges", e);
+        o->setProperty("readDelay", int(engine_.config().readDelay));
+        o->setProperty("httpPort", httpPort_);
+        o->setProperty("meterHold", meters_.holdSeconds);
+        o->setProperty("meterDiffWindow", meters_.diffWindowSeconds);
+        o->setProperty("meterRange", meters_.rangeDb);
+    }
     o->setProperty("chainLoading", chainLoadStatus());
     o->setProperty("chains", chainsVar);
     juce::Array<juce::var> appsVar;
@@ -1074,6 +1186,11 @@ control::HttpResponse Core::handleHttp(const control::HttpRequest& r) {
     if (parts.size() == 1 && parts[0] == "status") { res.body = statusJson().toStdString(); return res; }
     if (parts.size() == 2 && parts[0] == "all" && (parts[1] == "on" || parts[1] == "off")) {
         setAllActive(parts[1] == "on");
+    } else if ((parts.size() == 3 || parts.size() == 4) && parts[0] == "plugin" && parts[2] == "alias") {
+        const int id = parts[1].getIntValue();
+        if (!findSlot(id)) return err(404, "plugin");
+        const juce::String alias = parts.size() == 4 ? parts[3] : juce::String();   // no name restores the original
+        juce::MessageManager::callAsync([this, id, alias] { setAlias(id, alias); });
     } else if (parts.size() == 3 && parts[0] == "plugin") {
         const int id = parts[1].getIntValue();
         if (!findSlot(id)) return err(404, "plugin");
@@ -1096,6 +1213,11 @@ control::HttpResponse Core::handleHttp(const control::HttpRequest& r) {
         }
         if (!names.contains(name)) return err(404, "chain");
         juce::MessageManager::callAsync([this, name] { loadChain(name); });
+    } else if (parts.size() == 2 && parts[0] == "monitor") {
+        const juce::String n = parts[1].trim().toLowerCase();
+        static const juce::StringArray valid{"off", "stereo", "full", "mono", "left", "right", "side", "lows", "lowmids", "mids", "highs", "veryhighs"};
+        if (!valid.contains(n)) return err(404, "monitor");
+        juce::MessageManager::callAsync([this, n] { toggleMonitor(n); });
     } else if (parts.size() == 2 && parts[0] == "stats" && parts[1] == "reset") {
         resetCounters();
     } else if (parts.size() == 2 && parts[0] == "buffer") {

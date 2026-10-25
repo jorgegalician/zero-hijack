@@ -36,6 +36,7 @@ struct Slot {
     juce::PluginDescription description;
     std::unique_ptr<juce::AudioPluginInstance> plugin;
     std::string name;
+    std::string alias;   // user-chosen label; empty = show the plugin's own name (message thread only)
 
     std::atomic<bool> wantActive{true};   // set from UI / Stream Deck, read by the audio thread
     std::atomic<int> latency{0};          // plugin-reported samples, refreshed off the audio thread

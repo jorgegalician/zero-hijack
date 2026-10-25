@@ -24,11 +24,42 @@ private:
     float level[4] = {0, 0, 0, 0}, hold[4] = {0, 0, 0, 0};
     int holdAge[4] = {0, 0, 0, 0};
     float peakMax[2] = {0, 0};     // linear, per group (entrada, salida), max since click
-    static constexpr int kWin = 30;   // 1 s of timer ticks
-    float peakHist[2][kWin] = {};     // per-tick peaks for the live difference
+    static constexpr int kMaxWin = 90;   // 3 s of timer ticks (30 Hz)
+    float peakHist[2][kMaxWin] = {};     // per-tick peaks for the live difference
     int histPos = 0;
-    float peakRecent[2] = {0, 0};     // max of peakHist, i.e. the last second
+    float peakRecent[2] = {0, 0};        // max of the last diffWindowSeconds
+    int rangeDb = 60;
     float lufs[2] = {-200.f, -200.f};
+};
+
+// Isolated listening: stereo component (mono, L, R, side) and frequency band, combinable, applied after the whole chain.
+class ListenBar : public juce::Component, private juce::ChangeListener {
+public:
+    explicit ListenBar(app::Core& c);
+    ~ListenBar() override;
+    void resized() override;
+    void paint(juce::Graphics&) override;
+
+private:
+    void changeListenerCallback(juce::ChangeBroadcaster*) override;
+    struct Item { juce::TextButton button; juce::String key; bool isChannel; };
+    app::Core& core;
+    std::vector<std::unique_ptr<Item>> items;
+    juce::TextButton normal;
+    bool active = false;
+};
+
+// "Ajustes": interface, isolated-listening crossovers, meter behaviour and remote control.
+class SettingsPanel : public juce::Component {
+public:
+    explicit SettingsPanel(app::Core& c);
+    ~SettingsPanel() override;
+    void resized() override;
+
+private:
+    class Page;
+    juce::Viewport view;
+    std::unique_ptr<Page> page;
 };
 
 // Coloured notes under the header: what needs the user's attention, and nothing when all is well.
@@ -65,26 +96,6 @@ private:
     juce::TextButton add, refreshList, scanVst3;
     juce::Label scanStatus;
     juce::Rectangle<int> titleArea, emptyArea;
-};
-
-class OutputsPanel : public juce::Component, private juce::ChangeListener {
-public:
-    explicit OutputsPanel(app::Core& c);
-    ~OutputsPanel() override;
-    void resized() override;
-    void paint(juce::Graphics&) override;
-
-private:
-    void changeListenerCallback(juce::ChangeBroadcaster*) override;
-    void fillPairs();
-    void apply();
-
-    app::Core& core;
-    juce::ComboBox mainPair, analyzerPair, bufferBox;
-    juce::ToggleButton analyzerOn;
-    juce::Rectangle<int> cards[3];
-    uint32_t filledFor = 0;
-    bool updating = false;
 };
 
 class PresetsPanel : public juce::Component, private juce::ListBoxModel, private juce::ChangeListener {
@@ -191,9 +202,9 @@ private:
     app::Core& core;
     Meters meters;
     Banner banner;
+    ListenBar listen;
     juce::TabbedComponent tabs{juce::TabbedButtonBar::TabsAtTop};
-    juce::ToggleButton login, takeDefault;
-    juce::TextButton useDriver;
+    juce::TextButton useDriver;   // call to action, only shown while the system output is not Zero Hijack
     juce::TooltipWindow tooltip{this, 500};
 
     juce::String statusText;

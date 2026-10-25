@@ -2,6 +2,7 @@
 
 #include <juce_gui_extra/juce_gui_extra.h>
 
+#include <array>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -24,9 +25,17 @@ struct ChainInfo {
     int plugins = 0;
 };
 
+// How the level meters behave (UI only, saved in state.json).
+struct MeterSettings {
+    double holdSeconds = 1.2;         // how long the peak marker stays before falling; >= 1000 = never
+    double diffWindowSeconds = 1.0;   // the out-in peak difference looks at this much recent signal
+    int rangeDb = 60;                 // the bars span -rangeDb .. 0 dBFS
+};
+
 struct SlotView {
     int id;
-    std::string name;
+    std::string name;         // what the UI shows: the alias when there is one
+    std::string pluginName;   // the plugin's own name
     std::string maker;
     std::string format;
     bool active;
@@ -48,12 +57,20 @@ public:
     void addPlugin(const juce::PluginDescription& d);
     void removeSlot(int id);
     void moveSlot(int id, int delta);
+    void setAlias(int id, const juce::String& alias);   // empty restores the plugin's own name
     void openEditor(int id);
     void setActive(int id, bool active);   // any thread
     bool toggleActive(int id);             // any thread; returns the new state
     void setAllActive(bool active);        // any thread
     std::vector<SlotView> slots() const;   // any thread
     int totalLatencySamples() const;       // active plugins only; any thread
+
+    // ---- isolated listening (main output, after the whole chain; never persisted)
+    // Names: mono left right side | lows lowmids mids highs veryhighs. Pressing the active one again turns it off;
+    // "off" clears both groups. A channel and a band can be combined.
+    void toggleMonitor(const juce::String& name);   // any thread
+    juce::String monitorChannel() const;            // "" when stereo
+    juce::String monitorBand() const;               // "" when full range
 
     // ---- presets
     void savePreset(const juce::String& name);
@@ -82,6 +99,17 @@ public:
     juce::String token() const { return token_; }
     juce::String httpError() const { return httpError_; }
     void regenerateToken();
+
+    // ---- application settings
+    void setReadDelay(uint32_t frames);                  // extra safety against dropouts, adds that much latency
+    void setHttpPort(int port);                          // saved now, in effect after restarting the app
+    MeterSettings meterSettings() const { return meters_; }
+    void setMeterSettings(const MeterSettings& s);
+    std::array<double, 4> monitorEdges() const { return edges_; }
+    // Crossovers between lows | low mids | mids | highs | very highs. Returns false (and changes nothing) unless
+    // they are ascending, at least a third of an octave apart, and between 30 Hz and 18 kHz.
+    bool setMonitorEdges(const std::array<double, 4>& hz);
+    void resetMonitorEdges();
 
     // ---- status
     engine::Engine& engine() { return engine_; }
@@ -145,6 +173,7 @@ private:
         juce::String descriptionXml;
         juce::MemoryBlock state;
         bool active;
+        juce::String alias;
     };
     std::vector<SavedSlot> pending_;   // slots still being instantiated at startup
 
@@ -153,6 +182,8 @@ private:
     std::vector<juce::String> cacheOrder_;
     juce::String chainName_, chainLoadStatus_;
     bool chainModified_ = false;
+    MeterSettings meters_;
+    std::array<double, 4> edges_ = {150.0, 600.0, 2500.0, 8000.0};
     int loadToken_ = 0;
 
     std::map<int, std::unique_ptr<EditorWindow>> editors_;

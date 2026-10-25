@@ -11,6 +11,7 @@
 
 #include "Chain.h"
 #include "Loudness.h"
+#include "Monitor.h"
 #include "link/DriverLink.h"
 
 namespace zh::engine {
@@ -80,6 +81,19 @@ public:
 
     HostPlayHead& playHead() { return playHead_; }
     Meters& meters() { return meters_; }
+
+    // Isolated listening on the main output (never persisted: it always starts off). Any thread.
+    void setMonitor(MonChannel ch, MonBand band) {
+        monChannel_.store(int(ch), std::memory_order_relaxed);
+        monBand_.store(int(band), std::memory_order_relaxed);
+    }
+    MonChannel monitorChannel() const { return MonChannel(monChannel_.load(std::memory_order_relaxed)); }
+    MonBand monitorBand() const { return MonBand(monBand_.load(std::memory_order_relaxed)); }
+    // Crossover frequencies between the five bands, ascending. Applied by the audio thread at its next block.
+    void setMonitorEdges(const double edgesHz[4]) {
+        for (int i = 0; i < 4; ++i) edgeHz_[i].store(edgesHz[i], std::memory_order_relaxed);
+        edgeVersion_.fetch_add(1, std::memory_order_release);
+    }
     Health& health() { return health_; }
     const Health& health() const { return health_; }
 
@@ -152,6 +166,11 @@ private:
     HostPlayHead playHead_;
     Meters meters_;
     ShortTermLoudness loudIn_, loudOut_;
+    Monitor monitor_;
+    std::atomic<int> monChannel_{0}, monBand_{0};
+    std::atomic<double> edgeHz_[4] = {{kMonitorEdges[0]}, {kMonitorEdges[1]}, {kMonitorEdges[2]}, {kMonitorEdges[3]}};
+    std::atomic<uint32_t> edgeVersion_{1};   // starts at 1 so the first block always loads the stored edges
+    uint32_t edgeApplied_ = 0;               // audio thread only
     Health health_;
 };
 
