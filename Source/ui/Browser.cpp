@@ -24,7 +24,7 @@ public:
         d = owner.shown[i];
         sel = i == owner.selected;
         fav = owner.core.favoritePlugins().contains(d.fileOrIdentifier);
-        add.setButtonText(tr("Añadir", "Add"));
+        add.setButtonText(tr("add_079a"));
         setKind(add, sel ? "primary" : "");
         repaint();
     }
@@ -34,9 +34,9 @@ public:
     }
     void paint(Graphics& g) override {
         if (sel) {
-            g.setColour(juce::Colour(0xff16303a));
+            g.setColour(themed(juce::Colour(0xff16303a)));
             g.fillRoundedRectangle(getLocalBounds().toFloat().reduced(0.5f), 8.f);
-            g.setColour(juce::Colour(0xff2b5866));
+            g.setColour(themed(juce::Colour(0xff2b5866)));
             g.drawRoundedRectangle(getLocalBounds().toFloat().reduced(0.5f), 8.f, 1.f);
         }
         auto r = getLocalBounds().reduced(12, 0);
@@ -59,7 +59,7 @@ public:
         const String f = shortFormat(d.pluginFormatName);
         const int fw = textWidth(fonts::mono(11.f), f) + 12;
         auto fr = fmt.removeFromLeft(fw).withSizeKeepingCentre(fw, 18);
-        g.setColour(juce::Colour(0xff1f2329));
+        g.setColour(themed(juce::Colour(0xff1f2329)));
         g.fillRoundedRectangle(fr.toFloat(), 4.f);
         g.setColour(dim);
         g.setFont(fonts::mono(11.f));
@@ -115,7 +115,7 @@ PluginBrowser::PluginBrowser(app::Core& c, int after) : core(c), afterSlot(after
     search.setColour(juce::TextEditor::backgroundColourId, juce::Colours::transparentBlack);
     search.setColour(juce::TextEditor::outlineColourId, juce::Colours::transparentBlack);
     search.setColour(juce::TextEditor::focusedOutlineColourId, juce::Colours::transparentBlack);
-    search.setTextToShowWhenEmpty(tr("Buscar plugin", "Search plug-ins"), faint);
+    search.setTextToShowWhenEmpty(tr("search_plug_ins_6684"), faint);
     search.setIndents(0, 9);
     search.addListener(this);
     search.setWantsKeyboardFocus(true);
@@ -124,7 +124,7 @@ PluginBrowser::PluginBrowser(app::Core& c, int after) : core(c), afterSlot(after
         b->getProperties().set("radius", 13.0);
         b->getProperties().set("size", 12.0);
     }
-    chipAll.setButtonText(tr("Todos", "All"));
+    chipAll.setButtonText(tr("all_0219"));
     chipAU.setButtonText("AU");
     chipVST3.setButtonText("VST3");
     chipAll.onClick = [this] { format = {}; refilter(); };
@@ -134,20 +134,20 @@ PluginBrowser::PluginBrowser(app::Core& c, int after) : core(c), afterSlot(after
     makeGhost(scan);
     makeGhost(refresh);
     scan.getProperties().set("textColour", int64_t(0xff8fd8ee));
-    scan.setButtonText(tr("Escanear VST3…", "Scan VST3…"));
-    refresh.setButtonText(tr("Actualizar lista", "Refresh list"));
-    close.setButtonText(tr("Cerrar", "Close"));
+    scan.setButtonText(tr("scan_vst3_c4bb"));
+    refresh.setButtonText(tr("refresh_list_5eba"));
+    close.setButtonText(tr("close_3c98"));
     close.onClick = [this] { if (onClose) onClose(); };
     refresh.onClick = [this] {
         const int n = core.plugins().quickListAudioUnits();
-        scanText = String(n) + tr(" Audio Units nuevos", " new Audio Units");
+        scanText = String(n) + tr("new_audio_units_cb63");
         refilter();
     };
     scan.onClick = [this] {
         juce::Component::SafePointer<PluginBrowser> safe(this);
-        core.plugins().scanAsync(false, "VST3", [safe](const String& m) { if (safe) { safe->scanText = m; safe->repaint(); } },
+        core.plugins().scanAsync(false, "VST3", [safe](int done, int total) { if (safe) { safe->scanText = tr("scanning_plug_ins_6701") + String(done) + " / " + String(total); safe->repaint(); } },
                                  [safe] { if (safe) { safe->scanText = {}; safe->refilter(); } });
-        scanText = tr("Escaneando VST3 en segundo plano…", "Scanning VST3 in the background…");
+        scanText = tr("scanning_vst3_in_the_background_dd76");
         repaint();
     };
     if (core.plugins().known().getNumTypes() == 0) core.plugins().quickListAudioUnits();
@@ -176,7 +176,7 @@ void PluginBrowser::refilter() {
     const auto favs = core.favoritePlugins();
     const auto recents = core.recentPlugins();
     std::map<String, int> byMaker;
-    for (auto& d : all) byMaker[d.manufacturerName.isEmpty() ? tr("Otros", "Other") : d.manufacturerName]++;
+    for (auto& d : all) byMaker[d.manufacturerName.isEmpty() ? tr("other_60c6") : d.manufacturerName]++;
     makers.assign(byMaker.begin(), byMaker.end());
     std::sort(makers.begin(), makers.end(), [](auto& a, auto& b) { return a.second != b.second ? a.second > b.second : a.first < b.first; });
     if (makers.size() > 12) makers.resize(12);
@@ -187,7 +187,7 @@ void PluginBrowser::refilter() {
         if (format.isNotEmpty() && d.pluginFormatName != format) continue;
         if (group == "recent" && !recents.contains(d.fileOrIdentifier)) continue;
         if (group == "fav" && !favs.contains(d.fileOrIdentifier)) continue;
-        if (group.startsWith("maker:") && (d.manufacturerName.isEmpty() ? tr("Otros", "Other") : d.manufacturerName) != group.fromFirstOccurrenceOf(":", false, false)) continue;
+        if (group.startsWith("maker:") && (d.manufacturerName.isEmpty() ? tr("other_60c6") : d.manufacturerName) != group.fromFirstOccurrenceOf(":", false, false)) continue;
         if (q.isNotEmpty() && !d.name.containsIgnoreCase(q) && !d.manufacturerName.containsIgnoreCase(q)) continue;
         shown.add(d);
     }
@@ -259,28 +259,28 @@ void PluginBrowser::resized() {
     }
 }
 
-juce::String PluginBrowser::hintText() const { return tr("↑↓ elegir · ↵ añadir", "↑↓ choose · ↵ add"); }
+juce::String PluginBrowser::hintText() const { return tr("choose_add_1b9b"); }
 
 juce::String PluginBrowser::countText() const {
     int au = 0, vst = 0;
     for (auto& d : all) (d.pluginFormatName == "VST3" ? vst : au)++;
     if (scanText.isNotEmpty()) return scanText;
-    return String(au) + " Audio Units · " + (vst > 0 ? String(vst) + " VST3" : tr("VST3 sin escanear", "VST3 not scanned"));
+    return String(au) + " Audio Units · " + (vst > 0 ? String(vst) + " VST3" : tr("vst3_not_scanned_e249"));
 }
 
 void PluginBrowser::paint(Graphics& g) {
-    g.fillAll(juce::Colour(0xff090a0c).withAlpha(0.72f));
+    g.fillAll(themed(juce::Colour(0xff090a0c)).withAlpha(0.72f));
     auto d = dialog();
     g.setColour(juce::Colours::black.withAlpha(0.45f));
     g.fillRoundedRectangle(d.toFloat().translated(0, 18).expanded(10), 22.f);
-    panelBox(g, d, juce::Colour(0xff131519), ctlLine, 14.f);
-    g.setColour(juce::Colour(0xff20242b));
+    panelBox(g, d, themed(juce::Colour(0xff131519)), ctlLine, 14.f);
+    g.setColour(themed(juce::Colour(0xff20242b)));
     g.fillRect(d.getX() + 1, d.getY() + 72, d.getWidth() - 2, 1);
     g.fillRect(d.getX() + 1, d.getBottom() - 57, d.getWidth() - 2, 1);
     g.fillRect(navArea.getRight(), navArea.getY(), 1, navArea.getHeight());
 
     // Search box.
-    g.setColour(juce::Colour(0xff0c0d10));
+    g.setColour(themed(juce::Colour(0xff0c0d10)));
     g.fillRoundedRectangle(searchBox.toFloat(), 9.f);
     g.setColour(accent);
     g.drawRoundedRectangle(searchBox.toFloat().reduced(0.5f), 9.f, 1.f);
@@ -304,7 +304,7 @@ void PluginBrowser::paint(Graphics& g) {
         n.removeFromTop(2);
         const bool on = group == key;
         if (on) { g.setColour(navOn); g.fillRoundedRectangle(r.toFloat(), 6.f); }
-        g.setColour(on ? juce::Colours::white : soft);
+        g.setColour(on ? strong : soft);
         g.setFont(fonts::sans(13.f));
         g.drawText(label, r.reduced(10, 0), juce::Justification::centredLeft, true);
         g.setColour(faint);
@@ -315,11 +315,11 @@ void PluginBrowser::paint(Graphics& g) {
     int nRecent = 0, nFav = 0;
     const auto favs = core.favoritePlugins(), recents = core.recentPlugins();
     for (auto& p : all) { nRecent += recents.contains(p.fileOrIdentifier); nFav += favs.contains(p.fileOrIdentifier); }
-    item("all", tr("Todos", "All"), all.size());
-    item("recent", tr("Recientes", "Recent"), nRecent);
-    item("fav", tr("Favoritos", "Favourites"), nFav);
+    item("all", tr("all_0219"), all.size());
+    item("recent", tr("recent_3f01"), nRecent);
+    item("fav", tr("favourites_547c"), nFav);
     n.removeFromTop(12);
-    drawLabel(g, tr("Fabricantes", "Makers"), n.removeFromTop(20).reduced(10, 0));
+    drawLabel(g, tr("makers_35fd"), n.removeFromTop(20).reduced(10, 0));
     n.removeFromTop(4);
     for (auto& [m, count] : makers) {
         if (n.getHeight() < 30) break;
@@ -333,14 +333,14 @@ void PluginBrowser::paint(Graphics& g) {
     auto fmt = h.removeFromRight(72);
     h.removeFromRight(12);
     auto maker = h.removeFromRight(120);
-    drawLabel(g, tr("Nombre", "Name"), h);
-    drawLabel(g, tr("Fabricante", "Maker"), maker);
-    drawLabel(g, tr("Formato", "Format"), fmt);
+    drawLabel(g, tr("name_6255"), h);
+    drawLabel(g, tr("maker_eb05"), maker);
+    drawLabel(g, tr("format_a703"), fmt);
     if (shown.isEmpty()) {
         g.setColour(faint);
         g.setFont(fonts::sans(13.f));
-        g.drawText(all.isEmpty() ? tr("Aún no hay plugins: pulsa «Actualizar lista».", "No plug-ins yet: click “Refresh list”.")
-                                 : tr("Nada coincide con la búsqueda.", "Nothing matches the search."),
+        g.drawText(all.isEmpty() ? tr("no_plug_ins_yet_click_26c5")
+                                 : tr("nothing_matches_the_search_358e"),
                    list->getBounds().withHeight(60), juce::Justification::centred);
     }
 
@@ -350,12 +350,12 @@ void PluginBrowser::paint(Graphics& g) {
     g.setFont(fonts::sans(12.f));
     g.drawText(countText(), f, juce::Justification::centredLeft, true);
     juce::AttributedString as;
-    String where = tr("Se añade al final de la cadena · ", "Added at the end of the chain · ");
+    String where = tr("added_at_the_end_of_a209");
     for (auto& sv : core.slots())
-        if (sv.id == afterSlot) where = tr("Se añade después de «", "Added after “") + u8(sv.name) + tr("» · ", "” · ");
+        if (sv.id == afterSlot) where = tr("added_after_104d") + u8(sv.name) + tr("text_f4e1");
     as.append(where, fonts::sans(12.f), muted);
     as.append(u8("⌥↵"), fonts::sans(12.f, 500), soft);
-    as.append(tr(" lo pone después del seleccionado", " puts it after the selected one"), fonts::sans(12.f), muted);
+    as.append(tr("puts_it_after_the_selected_8f1f"), fonts::sans(12.f), muted);
     as.setJustification(juce::Justification::centredRight);
     as.draw(g, f.withTrimmedLeft(refresh.getRight() - f.getX() + 10).withTrimmedRight(12).toFloat());
 }

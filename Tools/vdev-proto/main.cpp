@@ -195,8 +195,7 @@ int main(int argc, char** argv) {
     if (dev == kAudioObjectUnknown) { std::fprintf(stderr, "no encuentro la salida \"%s\"\n", needle.c_str()); return 1; }
 
     link::DriverLink link;
-    std::string err = link.attach();
-    if (!err.empty()) { std::fprintf(stderr, "error: %s\n", err.c_str()); return 1; }
+    if (const auto err = link.attach()) { std::fprintf(stderr, "attach failed (error %d %s)\n", int(err.code), err.detail.c_str()); return 1; }
 
     State st;
     st.link = &link;

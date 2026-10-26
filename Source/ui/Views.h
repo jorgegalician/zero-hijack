@@ -18,6 +18,30 @@ juce::String fmtGain(float db, bool muted);
 // "48 kHz"
 juce::String fmtRate(double rate);
 
+// First run: install the driver if it is missing, pick the output, choose the optional extras, and only then let Zero Hijack
+// take over the system sound output. Covers the whole window until it is done.
+class SetupSheet : public juce::Component {
+public:
+    explicit SetupSheet(app::Core& c);
+    void refresh();   // the driver's state and the device list may have changed
+    void paint(juce::Graphics&) override;
+    void resized() override;
+    void mouseDown(const juce::MouseEvent&) override {}   // modal: nothing behind it takes clicks
+
+private:
+    juce::Rectangle<int> card() const;
+    bool driverReady() const;
+    void finish(bool takeOver);
+
+    app::Core& core;
+    juce::ComboBox device;
+    juce::ToggleButton rawCopy, fixBuffer;
+    juce::TextButton install, start, later;
+    juce::StringArray devices;
+    bool installing = false;
+    juce::Rectangle<int> driverRow, deviceRow, rawRow, bufferRow, footArea;
+};
+
 // Adds a plugin from the installed list: a dialog over the main window.
 class PluginBrowser : public juce::Component, private juce::TextEditor::Listener {
 public:

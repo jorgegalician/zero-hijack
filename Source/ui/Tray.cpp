@@ -57,7 +57,7 @@ public:
     void set(const app::SlotView& v, double r) {
         view = v;
         rate = r;
-        open.setButtonText(v.failed ? tr("Reintentar", "Retry") : tr("Abrir", "Open"));
+        open.setButtonText(v.failed ? tr("retry_9e2c") : tr("open_a2df"));
         power.setToggleState(v.active && !v.failed, juce::dontSendNotification);
         power.setEnabled(!v.failed);
         resized();
@@ -105,11 +105,11 @@ public:
         mute.setButtonText({});
         setKind(mute, "ghost");
         mute.getProperties().set("iconStroke", 1.8);
-        mute.onClick = [this] { core.setAppMuted(row.name, !row.muted); };
+        mute.onClick = [this] { core.setAppMuted(row.key, !row.muted); };
         slider.thumbPx = 12.f;
         slider.onChange = [this](float db) {
-            if (row.muted) core.setAppMuted(row.name, false);
-            core.setAppGain(row.name, db);
+            if (row.muted) core.setAppMuted(row.key, false);
+            core.setAppGain(row.key, db);
             repaint(valueArea);
         };
     }
@@ -119,7 +119,7 @@ public:
         slider.dimmed = !r.playing;
         mute.getProperties().set("icon", r.muted ? icons::speakerOff : icons::speaker);
         mute.getProperties().set("textColour", int64_t(r.muted ? 0xffff8a8a : 0xff9aa1ab));
-        mute.setTooltip((r.muted ? tr("Quitar silencio de ", "Unmute ") : tr("Silenciar ", "Mute ")) + r.name);
+        mute.setTooltip((r.muted ? tr("unmute_b1da") : tr("mute_2d52")) + r.name);
         mute.repaint();
         slider.repaint();
         repaint();
@@ -193,15 +193,9 @@ public:
         for (auto* b : {&open, &feedback, &about, &quit}) addAndMakeVisible(*b);
         makeIconButton(feedback, icons::message, 1.8f);
         setKind(feedback, "");
-        feedback.onClick = [this] {
-            juce::PopupMenu m;
-            m.addSectionHeader(tr("¿Ideas o fallos? Escríbeme", "Ideas or bugs? Write to me"));
-            m.addItem(1, "X  @jorge_galician");
-            m.addItem(2, "Instagram  @jorge.galician");
-            m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&feedback), [](int r) {
-                if (r > 0) juce::URL(r == 1 ? kFeedbackX : kFeedbackInstagram).launchInDefaultBrowser();
-            });
-        };
+        feedback.setTooltip(tr("about_support"));
+        feedback.setVisible(ZH_SUPPORT_URL[0] != 0);   // only when this build has a support page
+        feedback.onClick = [] { juce::URL(ZH_SUPPORT_URL).launchInDefaultBrowser(); };
         makeIconButton(about, icons::info, 1.8f);
         setKind(about, "");
         about.getProperties().set("textColour", int64_t(0xffaeb4bd));
@@ -229,17 +223,17 @@ public:
         const auto info = core.deviceInfo();
         rate = info.sampleRate > 0 ? info.sampleRate : 48000.0;
         bypass.setToggleState(core.bypass(), juce::dontSendNotification);
-        open.setButtonText(tr("Abrir Zero Hijack", "Open Zero Hijack"));
-        quit.setButtonText(tr("Salir", "Quit"));
-        about.setTooltip(tr("Acerca de Zero Hijack", "About Zero Hijack"));
-        feedback.setTooltip(tr("Enviar comentarios", "Send feedback"));
-        deviceHit.setTooltip(tr("Salida de audio", "Audio output"));
+        open.setButtonText(tr("open_zero_hijack_e6cc"));
+        quit.setButtonText(tr("quit_3fff"));
+        about.setTooltip(tr("about_zero_hijack_d62a"));
+        feedback.setTooltip(tr("send_feedback_ccef"));
+        deviceHit.setTooltip(tr("audio_output_e1ae"));
         updatePin();
 
         // Monitoring: each group keeps its selection, amber only where it alters what you hear.
-        channels.setItems({tr("Estéreo", "Stereo"), "Mono", "L", "R", "Side"});
-        bands.setItems({tr("Todo", "Full"), tr("Graves", "Lows"), tr("M-gr.", "L-mid"), tr("Medios", "Mids"), tr("Agudos", "Highs"), tr("M-ag.", "V-high")});
-        bands.setItemTips({tr("Todo el rango", "Full range"), tr("Graves", "Lows"), tr("Medios-graves", "Low mids"), tr("Medios", "Mids"), tr("Agudos", "Highs"), tr("Muy agudos", "Very highs")});
+        channels.setItems({tr("stereo_50aa"), "Mono", "L", "R", "Side"});
+        bands.setItems({tr("full_3236"), tr("lows_9a13"), tr("l_mid_05a8"), tr("mids_bec9"), tr("highs_5f24"), tr("v_high_73f4")});
+        bands.setItemTips({tr("full_range_17bc"), tr("lows_9a13"), tr("low_mids_5b6a"), tr("mids_bec9"), tr("highs_5f24"), tr("very_highs_e4f7")});
         static const char* ck[] = {"", "mono", "left", "right", "side"};
         static const char* bk[] = {"", "lows", "lowmids", "mids", "highs", "veryhighs"};
         int ci = 0, bi = 0;
@@ -259,12 +253,12 @@ public:
             it.name = chains[i].name;
             it.on = chains[i].name == current;
             it.rightIsState = it.on && modified;
-            it.right = it.rightIsState ? tr("con cambios", "edited") : String(chains[i].plugins);
+            it.right = it.rightIsState ? tr("edited_5900") : String(chains[i].plugins);
             const String n = chains[i].name;
             it.onPick = [this, n] { core.loadChain(n); };
             it.repaint();
         }
-        newChain.name = tr("Nueva cadena vacía", "New empty chain");
+        newChain.name = tr("new_empty_chain_50a7");
         newChain.on = current.isEmpty() && slots.empty();
         newChain.right = {};
 
@@ -310,7 +304,7 @@ public:
         if (snapshotMode) paintMenuBarMock(g);
         g.setColour(juce::Colours::black.withAlpha(0.35f));
         g.fillRoundedRectangle(c.translated(0, 6), 12.f);
-        panelBox(g, card(), juce::Colour(0xff14161a), ctlLine, 12.f);
+        panelBox(g, card(), themed(juce::Colour(0xff14161a)), ctlLine, 12.f);
         auto r = card().reduced(14);
         g.setColour(line);
         g.fillRect(r.getX(), footLine, r.getWidth(), 1);
@@ -325,7 +319,7 @@ public:
     std::vector<std::string> titles() const {
         std::vector<std::string> out;
         out.push_back(core.statusLine().toStdString());
-        out.push_back((tr("Latencia total: ", "Total latency: ") + latencyText() + " ms").toStdString());
+        out.push_back((tr("total_latency_9a16") + latencyText() + " ms").toStdString());
         out.push_back(std::string(core.bypass() ? "[x] " : "[ ] ") + "BYPASS");
         for (auto& c : chains) out.push_back((c.name == current ? "(o) " : "( ) ") + c.name.toStdString());
         for (auto& s : slots) out.push_back((s.active ? "[x] " : "[ ] ") + s.name);
@@ -402,7 +396,7 @@ private:
         g.drawText(fmtMs(total, rate), lat.removeFromTop(24), juce::Justification::bottomRight);
         g.setColour(muted);
         g.setFont(fonts::sans(11.f));
-        g.drawText(tr("latencia total", "total latency"), lat, juce::Justification::topRight);
+        g.drawText(tr("total_latency_115c"), lat, juce::Justification::topRight);
         auto t = head.withTrimmedLeft(18);
         const String dev = core.statusLine();
         auto nameRow = t.removeFromTop(21);
@@ -415,24 +409,24 @@ private:
         g.setFont(fonts::mono(11.f));
         const auto info = core.deviceInfo();
         if (running)
-            g.drawText(fmtRate(rate) + u8(" · ") + String(info.bufferFrames) + u8(" · ") + String(core.engine().health().late.load()) + tr(" cortes", " dropouts"), t, juce::Justification::topLeft, true);
+            g.drawText(fmtRate(rate) + u8(" · ") + String(info.bufferFrames) + u8(" · ") + String(core.engine().health().late.load()) + tr("dropouts_5edc"), t, juce::Justification::topLeft, true);
 
         // Volume and bypass rows.
         panelBox(g, volumeRow, control, line, 9.f);
-        drawLabel(g, tr("Volumen", "Volume"), volumeRow.reduced(12, 0).withWidth(70));
+        drawLabel(g, tr("volume_32ea"), volumeRow.reduced(12, 0).withWidth(70));
         panelBox(g, bypassRow, control, line, 9.f);
         g.setColour(core.bypass() ? warn : text);
         g.setFont(fonts::sans(13.f, 600).withExtraKerningFactor(0.04f));
-        g.drawText(tr("BYPASS TOTAL", "FULL BYPASS"), bypassRow.reduced(12, 0), juce::Justification::centredLeft);
+        g.drawText(tr("full_bypass_6273"), bypassRow.reduced(12, 0), juce::Justification::centredLeft);
 
-        drawLabel(g, tr("Cadena", "Chain"), {2, chainsTop, w, 14});
+        drawLabel(g, tr("chain_b5a2"), {2, chainsTop, w, 14});
         if (!pluginItems.empty()) drawLabel(g, "Plugins", {2, pluginsTop, w, 14});
-        if (!appItems.empty()) drawLabel(g, tr("Aplicaciones", "Apps"), {2, appsTop, w, 14});
-        if (prefs.trayFull) drawLabel(g, tr("Escucha", "Monitor"), {2, listenTop, w, 14});
+        if (!appItems.empty()) drawLabel(g, tr("apps_0ff1"), {2, appsTop, w, 14});
+        if (prefs.trayFull) drawLabel(g, tr("monitor_be06"), {2, listenTop, w, 14});
     }
 
     void paintMenuBarMock(Graphics& g) {
-        g.fillAll(juce::Colour(0xff07080a));
+        g.fillAll(themed(juce::Colour(0xff07080a)));
         const String lat = latencyText();
         const int w = 18 + 6 + textWidth(fonts::mono(12.f, 600), lat) + 16;
         auto m = juce::Rectangle<int>(getWidth() - 50 - w, 10, w, 22);
@@ -447,7 +441,7 @@ private:
 
     void deviceMenu() {
         juce::PopupMenu m;
-        m.addSectionHeader(tr("Salida", "Output"));
+        m.addSectionHeader(tr("output_c3c5"));
         const auto devices = core.outputDevices();
         const String active = core.activeDevice();
         for (size_t i = 0; i < devices.size(); ++i)
@@ -461,8 +455,8 @@ private:
         const bool on = tray && tray->pinned;
         pin.getProperties().set("textColour", int64_t(on ? 0xff5cc8e6 : 0xff7f8691));
         pin.getProperties().set("iconFill", on);
-        pin.setTooltip(on ? tr("Fijado: no se cierra al hacer clic fuera", "Pinned: stays open when you click elsewhere")
-                          : tr("Fijar el panel abierto", "Keep the panel open"));
+        pin.setTooltip(on ? tr("pinned_stays_open_when_you_d057")
+                          : tr("keep_the_panel_open_ade0"));
         pin.repaint();
     }
 
@@ -485,7 +479,7 @@ private:
         auto peaks = core.takeAppPeaks();
         for (auto& a : appItems) {
             if (!prefs.appLevel) { a->setLevel(-1.f); continue; }
-            const auto it = peaks.find(a->row.name);
+            const auto it = peaks.find(a->row.key);
             const float v = it == peaks.end() || a->row.muted ? 0.f : it->second;
             a->setLevel(std::max(pos(v), std::max(0.f, a->level()) * 0.86f));
         }
@@ -615,24 +609,28 @@ namespace {
 class AboutContent : public juce::Component {
 public:
     AboutContent() {
-        addAndMakeVisible(link);
-        link.setButtonText("@jorge_galician");
-        link.getProperties().set("icon", icons::x);
-        link.getProperties().set("iconFill", true);
-        link.onClick = [] { juce::URL(kFeedbackX).launchInDefaultBrowser(); };
+        addChildComponent(link);
+        link.setButtonText(tr("about_support"));
+        link.getProperties().set("icon", icons::message);
+        link.setVisible(ZH_SUPPORT_URL[0] != 0);
+        link.onClick = [] { juce::URL(ZH_SUPPORT_URL).launchInDefaultBrowser(); };
         addAndMakeVisible(insta);
-        insta.setButtonText("@jorge.galician");
-        insta.getProperties().set("icon", icons::instagram);
-        insta.onClick = [] { juce::URL(kFeedbackInstagram).launchInDefaultBrowser(); };
+        insta.setButtonText(tr("about_licence"));
+        insta.getProperties().set("icon", icons::info);
+        insta.onClick = [] {
+            // The licence agreement, the privacy note and the third-party notices travel inside the app.
+            const auto dir = juce::File::getSpecialLocation(juce::File::currentApplicationFile).getChildFile("Contents/Resources");
+            for (auto* n : {"EULA.txt", "PRIVACY.txt", "THIRD-PARTY.txt"}) dir.getChildFile(n).startAsProcess();
+        };
         setSize(420, 586);
     }
     void mouseDown(const juce::MouseEvent& e) override {
         if (e.y < 38 && getPeer()) platform::dragWindow(getPeer()->getNativeHandle(), e.getNumberOfClicks() == 2);
     }
     void resized() override {
-        const int w = buttonWidth(link) + 6, wi = buttonWidth(insta) + 6, x = getWidth() / 2 - (w + 8 + wi) / 2;
+        const int w = link.isVisible() ? buttonWidth(link) + 6 : 0, wi = buttonWidth(insta) + 6, x = getWidth() / 2 - (w + (w ? 8 : 0) + wi) / 2;
         link.setBounds(x, cardTop + 16 + 14 + 10 + 22 + 10, w, 32);
-        insta.setBounds(x + w + 8, link.getY(), wi, 32);
+        insta.setBounds(x + w + (w ? 8 : 0), link.getY(), wi, 32);
     }
     void paint(Graphics& g) override {
         g.fillAll(bg);
@@ -640,7 +638,7 @@ public:
         auto ic = r.removeFromTop(96).withSizeKeepingCentre(96, 96);
         g.setColour(juce::Colours::black.withAlpha(0.5f));
         g.fillRoundedRectangle(ic.toFloat().translated(0, 10).expanded(6), 26.f);
-        panelBox(g, ic, juce::Colour(0xff15181c), juce::Colour(0xff2e333b), 22.f);
+        panelBox(g, ic, themed(juce::Colour(0xff15181c)), themed(juce::Colour(0xff2e333b)), 22.f);
         icon(g, icons::pulse, ic.toFloat().withSizeKeepingCentre(48.f, 48.f), green, 2.2f);
         r.removeFromTop(20);
         g.setColour(text);
@@ -649,18 +647,17 @@ public:
         r.removeFromTop(6);
         g.setColour(muted);
         g.setFont(fonts::mono(12.f));
-        g.drawText(tr("Versión ", "Version ") + juce::JUCEApplication::getInstance()->getApplicationVersion(), r.removeFromTop(16), juce::Justification::centred);
+        g.drawText(tr("version_e93a") + juce::JUCEApplication::getInstance()->getApplicationVersion(), r.removeFromTop(16), juce::Justification::centred);
         r.removeFromTop(18);
-        const String blurb = tr("Procesa el audio del sistema con tus plugins antes de que llegue a tus monitores, con la menor latencia posible.",
-                                "Processes your system audio with your plug-ins before it reaches your monitors, with the lowest possible latency.");
+        const String blurb = tr("processes_your_system_audio_with_7f06");
         const int bh = wrappedHeight(blurb, r.getWidth(), fonts::sans(13.f)) + 4;
-        wrapped(g, blurb, r.removeFromTop(bh), fonts::sans(13.f), juce::Colour(0xffb4bac3), juce::Justification::centredTop);
+        wrapped(g, blurb, r.removeFromTop(bh), fonts::sans(13.f), themed(juce::Colour(0xffb4bac3)), juce::Justification::centredTop);
         r.removeFromTop(26);
         auto card = r.removeFromTop(16 + 14 + 10 + 22 + 10 + 32 + 10 + 16 + 16);
         cardTop = card.getY();
         panelBox(g, card);
         auto in = card.reduced(16);
-        drawLabel(g, tr("Creado por", "Made by"), in.removeFromTop(14), muted, juce::Justification::centred);
+        drawLabel(g, tr("made_by_5c74"), in.removeFromTop(14), muted, juce::Justification::centred);
         in.removeFromTop(10);
         g.setColour(text);
         g.setFont(fonts::sans(16.f, 600));
@@ -668,12 +665,12 @@ public:
         in.removeFromTop(10 + 32 + 10);
         g.setColour(muted);
         g.setFont(fonts::sans(12.f));
-        g.drawText(tr("¿Ideas o fallos? Escríbeme", "Ideas or bugs? Write to me"), in.removeFromTop(16), juce::Justification::centred);
+        g.drawText(tr("about_help_line"), in.removeFromTop(16), juce::Justification::centred);
         g.setColour(faint);
         g.setFont(fonts::sans(11.f));
         auto foot = r.removeFromBottom(36);
-        g.drawText(tr("Construido con JUCE", "Built with JUCE"), foot.removeFromTop(18), juce::Justification::centred);
-        g.drawText(tr("© 2026 Jorge Galician · Todos los derechos reservados", "© 2026 Jorge Galician · All rights reserved"), foot, juce::Justification::centred);
+        g.drawText(tr("built_with_juce_9c45"), foot.removeFromTop(18), juce::Justification::centred);
+        g.drawText(tr("about_copyright"), foot, juce::Justification::centred);
         if (link.getY() != cardTop + 16 + 14 + 10 + 22 + 10) resized();
     }
 
@@ -683,7 +680,7 @@ private:
 };
 }  // namespace
 
-AboutWindow::AboutWindow() : juce::DocumentWindow(tr("Acerca de Zero Hijack", "About Zero Hijack"), bg, juce::DocumentWindow::closeButton) {
+AboutWindow::AboutWindow() : juce::DocumentWindow(tr("about_zero_hijack_d62a"), bg, juce::DocumentWindow::closeButton) {
     setUsingNativeTitleBar(true);
     setContentOwned(new AboutContent(), true);
     setResizable(false, false);
@@ -692,7 +689,7 @@ AboutWindow::AboutWindow() : juce::DocumentWindow(tr("Acerca de Zero Hijack", "A
 
 void AboutWindow::show() {
     setVisible(true);
-    platform::styleWindow(getPeer() ? getPeer()->getNativeHandle() : nullptr);
+    platform::styleWindow(getPeer() ? getPeer()->getNativeHandle() : nullptr, pal::isLight(), pal::bg.getARGB());
     toFront(true);
     juce::Process::makeForegroundProcess();
 }

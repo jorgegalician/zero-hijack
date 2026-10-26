@@ -10,6 +10,8 @@
 #include <vector>
 
 #include "Chain.h"
+#include "common/Error.h"
+#include "Latency.h"
 #include "Loudness.h"
 #include "Monitor.h"
 #include "SideOutput.h"
@@ -17,20 +19,32 @@
 
 namespace zh::engine {
 
-enum class State { Stopped, NoDriver, NoDevice, Running };
+enum class State { Stopped, NoDriver, DriverBusy, NoDevice, Running };
 
+// Devices are identified by their CoreAudio UID, which survives renames and tells two units of one model apart; names are
+// only for display (and to migrate a state saved by an older version).
 struct Config {
-    std::string deviceName = "Babyface";
+    std::string deviceUID;         // the output; "" until one is chosen (the app resolves it before starting)
     int mainOut = 0;               // first channel (0-based) of the pair that carries the processed signal
-    bool analyzerEnabled = true;   // unprocessed copy, taken before any plugin
-    int analyzerOut = 4;           // first channel (0-based) of the analyzer pair
+    bool analyzerEnabled = false;  // unprocessed copy, taken before any plugin: opt-in, it goes to channels the user chose
+    int analyzerOut = 2;           // first channel (0-based) of the analyzer pair
     uint32_t readDelay = 0;        // extra frames the ring read is held back (0 = tightest)
-    uint32_t bufferFrames = 64;    // interface IO buffer to request while running; 0 = leave as is
-    std::string analyzerDevice;    // device for the unprocessed copy; "" = the same as the main output
+    uint32_t bufferFrames = 0;     // interface IO buffer to request while running; 0 = leave the device as it is
+    std::string analyzerDeviceUID; // device for the unprocessed copy; "" = the same as the main output
+};
+
+// An output device as the system lists it.
+struct OutputDevice {
+    std::string uid, name;
+    uint32_t channels = 0;
+    uint32_t transport = 0;        // kAudioDeviceTransportType*
+    bool builtIn = false;
+    explicit operator bool() const { return !uid.empty(); }
 };
 
 struct DeviceInfo {
-    std::string name;
+    std::string uid, name;
+    uint32_t transport = 0;        // kAudioDeviceTransportType*
     double sampleRate = 48000;
     uint32_t bufferFrames = 0;
     uint32_t outChannels = 0;
@@ -72,8 +86,8 @@ public:
     bool driverPresent() const { return driverDevice() != kAudioObjectUnknown; }
     double runningRate() const { return rate_; }
 
-    // Starts audio. On failure returns a message and state() says why.
-    std::string start();
+    // Starts audio. On failure returns what went wrong and state() says in which part.
+    Error start();
     void stop();
 
     State state() const { return state_.load(); }
@@ -124,11 +138,12 @@ public:
 
     // The driver's safety offset is the lead it needs over the interface so frames arrive in time. It grows with the
     // interface buffer (the interface reads a whole buffer at once, well ahead of when it plays it).
-    static uint32_t safetyFor(uint32_t interfaceBuffer);
+    static uint32_t safetyFor(uint32_t interfaceBuffer) { return latency::safetyFor(interfaceBuffer); }
     // Safety offset to start with on the next start(): a value learnt for that device (0 = estimate it).
     void setLearntSafety(uint32_t frames) { learntSafety_ = frames; }
     // The estimate for the running device: what start() used when nothing was learnt, and the base for the tuner.
     uint32_t estimatedSafety() const { return estimate_; }
+    uint32_t tunerBound() const { return tunerBound_; }   // the most the auto-tuner may ask for on this device
     uint32_t driverSafety() const { auto* b = link_.block(); return b ? b->appliedSafety.load() : 0; }
     uint32_t requestedDriverSafety() const { auto* b = link_.block(); return b ? b->requestedSafety.load() : 0; }
     void requestDriverSafety(uint32_t frames) { if (auto* b = link_.block()) b->requestedSafety.store(frames, std::memory_order_release); }
@@ -146,14 +161,24 @@ public:
 
     AudioObjectID driverDevice() const;
 
-    // Every output device the system has right now, by name, except Zero Hijack's own.
-    static std::vector<std::string> outputDevices();
-    static bool deviceAvailable(const std::string& name);
-    static uint32_t outputChannels(const std::string& name);   // 0 if there is no such device
+    // Every output device the system has right now, except Zero Hijack's own.
+    static std::vector<OutputDevice> outputDevices();
+    static bool deviceAvailable(const std::string& uid);
+    static OutputDevice deviceForUID(const std::string& uid);   // empty when absent
+    static std::string uidForName(const std::string& name);     // migration of old states: exact name, then a part of it
+    static uint32_t outputChannels(const std::string& uid);     // 0 if there is no such device
     // Common rates the device accepts, ascending; empty if there is no such device.
-    static std::vector<double> sampleRates(const std::string& name);
+    static std::vector<double> sampleRates(const std::string& uid);
     // Asks the device to run at `rate`. The rate listener then restarts the engine at it.
-    static bool setSampleRate(const std::string& name, double rate);
+    static bool setSampleRate(const std::string& uid, double rate);
+    static double currentRate(const std::string& uid);          // 0 if there is no such device
+    // What the system plays through right now, unless that is Zero Hijack itself.
+    static OutputDevice systemDefaultOutput();
+    // Best physical output to fall back on: the built-in one, else the first that has stereo.
+    static OutputDevice fallbackOutput();
+    // The driver's hold on the shared block is alive (false after a coreaudiod restart or when another client took it).
+    bool driverHolding() const { return link_.driverHolding(); }
+    uint32_t driverOwnerUid() const { return link_.ownerUid(); }
 
     // The unprocessed copy is going out on its own device right now.
     bool analyzerOnSideDevice() const { return sideOn_.load(); }
@@ -168,7 +193,7 @@ private:
     void process(AudioBufferList* out, const AudioTimeStamp* outTime);
     void addListeners();
     void removeListeners();
-    void setDriverRate(double rate);
+    bool setDriverRate(double rate);   // true once the driver reports `rate`
 
     link::DriverLink link_;
     std::atomic<State> state_{State::Stopped};
@@ -178,6 +203,7 @@ private:
     AudioObjectID device_ = kAudioObjectUnknown;
     AudioDeviceIOProcID proc_ = nullptr;
     std::vector<OutBuf> outMap_;
+    bool mono_ = false;                 // the output has a single channel: the mix goes out as mono
     AudioObjectID previousDefault_ = kAudioObjectUnknown;
     bool listenersOn_ = false;
 
@@ -202,6 +228,12 @@ private:
     double firstSample_ = 0;
     uint64_t firstHost_ = 0, lastPublish_ = 0, publishEvery_ = 0;
 
+    // The audio workgroup of the interface's IO thread, handed to the plug-ins so their own real-time worker threads can join
+    // it (on Apple Silicon a multithreaded plug-in outside the workgroup is scheduled badly at small buffers).
+    juce::AudioWorkgroup workgroup_;
+    std::atomic<uint32_t> workgroupVersion_{0};
+    void readWorkgroup();
+
     HostPlayHead playHead_;
     Meters meters_;
     ShortTermLoudness loudIn_, loudOut_;
@@ -213,7 +245,7 @@ private:
     std::atomic<bool> copyHere_{true};
     float masterGain_ = 1.f;
     AudioObjectID linkedDriver_ = kAudioObjectUnknown;   // driver device the shared block was handed to
-    uint32_t learntSafety_ = 0, estimate_ = 0;   // audio thread: current gain, ramped towards the driver's
+    uint32_t learntSafety_ = 0, estimate_ = 0, tunerBound_ = 0;   // audio thread: current gain, ramped towards the driver's
     bool setControl(AudioClassID cls, AudioObjectPropertySelector sel, const void* data, UInt32 size);   // the copy's device is the main one: it goes out of a pair of this IOProc
     std::vector<std::pair<int, float>> appGains_;   // message thread; re-sent to every new driver block
     std::atomic<double> edgeHz_[4] = {{kMonitorEdges[0]}, {kMonitorEdges[1]}, {kMonitorEdges[2]}, {kMonitorEdges[3]}};

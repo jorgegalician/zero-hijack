@@ -3,6 +3,7 @@
 #import <AppKit/AppKit.h>
 #import <CoreAudio/CoreAudio.h>
 #import <ServiceManagement/ServiceManagement.h>
+#import <Security/Security.h>
 #import <objc/runtime.h>
 
 #include <atomic>
@@ -96,7 +97,7 @@ std::string displayName(pid_t pid, const std::string& bundleID, std::string& app
 
 }  // namespace
 
-std::vector<AudioApp> runningAudioApps(const std::string& interfaceNeedle) {
+std::vector<AudioApp> runningAudioApps(const std::string& interfaceUID) {
     std::map<std::string, AudioApp> byName;   // several helper processes of one app become one entry
     const pid_t self = getpid();
     for (AudioObjectID proc : idList(kAudioObjectSystemObject, kAudioHardwarePropertyProcessObjectList)) {
@@ -112,10 +113,9 @@ std::vector<AudioApp> runningAudioApps(const std::string& interfaceNeedle) {
         std::string other;
         for (AudioObjectID dev : idList(proc, kAudioProcessPropertyDevices, kAudioObjectPropertyScopeOutput)) {
             const std::string uid = stringProp(dev, kAudioDevicePropertyDeviceUID);
-            const std::string name = stringProp(dev, kAudioObjectPropertyName);
             if (uid == "com.zerohijack.device") toDriver = true;
-            else if (!interfaceNeedle.empty() && name.find(interfaceNeedle) != std::string::npos) toInterface = true;
-            else if (!name.empty()) other = name;
+            else if (!interfaceUID.empty() && uid == interfaceUID) toInterface = true;
+            else if (const std::string name = stringProp(dev, kAudioObjectPropertyName); !name.empty()) other = name;
         }
         // CoreAudio lists every device a process has open, inputs included: a DAW that records from the interface
         // and plays into Zero Hijack lists both. When Zero Hijack is there, the interface is taken as its input.
@@ -233,15 +233,22 @@ void setReopenHandler(std::function<void()> handler) {
     });
 }
 
-void styleWindow(void* nativeView) {
+void styleWindow(void* nativeView, bool light, unsigned argb) {
     NSView* view = static_cast<NSView*>(nativeView);
     NSWindow* w = view.window;
     if (!w) return;
     w.titlebarAppearsTransparent = YES;
     w.titleVisibility = NSWindowTitleHidden;
     w.styleMask |= NSWindowStyleMaskFullSizeContentView;
-    w.backgroundColor = [NSColor colorWithSRGBRed:0x0e / 255.0 green:0x10 / 255.0 blue:0x13 / 255.0 alpha:1.0];
-    w.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+    w.backgroundColor = [NSColor colorWithSRGBRed:((argb >> 16) & 0xff) / 255.0 green:((argb >> 8) & 0xff) / 255.0 blue:(argb & 0xff) / 255.0 alpha:1.0];
+    w.appearance = [NSAppearance appearanceNamed:light ? NSAppearanceNameAqua : NSAppearanceNameDarkAqua];
+}
+
+bool systemPrefersDark() {
+    @autoreleasepool {
+        NSString* name = [NSApp.effectiveAppearance bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]];
+        return [name isEqualToString:NSAppearanceNameDarkAqua];
+    }
 }
 
 void dragWindow(void* nativeView, bool doubleClick) {
@@ -257,14 +264,174 @@ void openShortcutsApp() {
     if (url) [NSWorkspace.sharedWorkspace openApplicationAtURL:url configuration:[NSWorkspaceOpenConfiguration configuration] completionHandler:nil];
 }
 
-bool launchAtLogin() { return SMAppService.mainAppService.status == SMAppServiceStatusEnabled; }
+namespace {
+constexpr NSString* kAgentPlist = @"com.zerohijack.app.agent.plist";
+SMAppService* agentService() { return [SMAppService agentServiceWithPlistName:kAgentPlist]; }
+}  // namespace
 
-std::string setLaunchAtLogin(bool enabled) {
-    NSError* error = nil;
-    BOOL ok = enabled ? [SMAppService.mainAppService registerAndReturnError:&error]
-                      : [SMAppService.mainAppService unregisterAndReturnError:&error];
-    if (ok) return {};
-    return error ? error.localizedDescription.UTF8String : "no se pudo cambiar el arranque con el sistema";
+bool launchAtLogin() {
+    return agentService().status == SMAppServiceStatusEnabled || SMAppService.mainAppService.status == SMAppServiceStatusEnabled;
 }
 
+Error setLaunchAtLogin(bool enabled) {
+    NSError* error = nil;
+    if (!enabled) {
+        [agentService() unregisterAndReturnError:&error];
+        error = nil;
+        [SMAppService.mainAppService unregisterAndReturnError:&error];
+        return {};
+    }
+    // The agent starts the app at login and starts it again if it dies. Registering it replaces the plain login item.
+    if ([agentService() registerAndReturnError:&error]) {
+        NSError* ignored = nil;
+        [SMAppService.mainAppService unregisterAndReturnError:&ignored];
+        return {};
+    }
+    const std::string agentFailure = error ? error.localizedDescription.UTF8String : "";
+    error = nil;
+    if ([SMAppService.mainAppService registerAndReturnError:&error]) return {};   // no crash relaunch, but it does start at login
+    return Error{Err::LoginItem, error ? error.localizedDescription.UTF8String : agentFailure};
+}
+
+bool launchedAtLogin() {
+    for (NSString* a in NSProcessInfo.processInfo.arguments)
+        if ([a isEqualToString:@"--login"]) return true;
+    // The system tells a login item's launch apart in the "open application" event (keyAELaunchedAsLogInItem).
+    NSAppleEventDescriptor* ev = NSAppleEventManager.sharedAppleEventManager.currentAppleEvent;
+    return [ev paramDescriptorForKeyword:keyAELaunchedAsLogInItem] != nil;
+}
+
+std::string randomToken(size_t bytes) {
+    std::vector<uint8_t> raw(bytes);
+    if (SecRandomCopyBytes(kSecRandomDefault, raw.size(), raw.data()) != errSecSuccess) arc4random_buf(raw.data(), raw.size());
+    static const char hex[] = "0123456789abcdef";
+    std::string out;
+    for (uint8_t b : raw) { out += hex[b >> 4]; out += hex[b & 15]; }
+    return out;
+}
+
+namespace {
+std::function<void()> gWillSleep, gDidWake;
+}
+
+void setPowerHandlers(std::function<void()> willSleep, std::function<void()> didWake) {
+    gWillSleep = std::move(willSleep);
+    gDidWake = std::move(didWake);
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        auto* center = NSWorkspace.sharedWorkspace.notificationCenter;
+        [center addObserverForName:NSWorkspaceWillSleepNotification object:nil queue:NSOperationQueue.mainQueue
+                        usingBlock:^(NSNotification*) { if (gWillSleep) gWillSleep(); }];
+        [center addObserverForName:NSWorkspaceDidWakeNotification object:nil queue:NSOperationQueue.mainQueue
+                        usingBlock:^(NSNotification*) { if (gDidWake) gDidWake(); }];
+    });
+}
+
+std::vector<std::string> bundleArchitectures(const std::string& path) {
+    std::vector<std::string> out;
+    @autoreleasepool {
+        NSBundle* b = [NSBundle bundleWithPath:[NSString stringWithUTF8String:path.c_str()]];
+        for (NSNumber* n in b.executableArchitectures) {
+            switch (n.intValue) {
+            case NSBundleExecutableArchitectureARM64: out.push_back("arm64"); break;
+            case NSBundleExecutableArchitectureX86_64: out.push_back("x86_64"); break;
+            default: out.push_back("other"); break;
+            }
+        }
+    }
+    return out;
+}
+
+std::string bundledDriverPath() {
+    @autoreleasepool {
+        NSString* p = [NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"ZeroHijack.driver"];
+        return [NSFileManager.defaultManager fileExistsAtPath:p] ? p.UTF8String : "";
+    }
+}
+
+std::string installedDriverVersion() {
+    @autoreleasepool {
+        NSDictionary* info = [NSDictionary dictionaryWithContentsOfFile:@"/Library/Audio/Plug-Ins/HAL/ZeroHijack.driver/Contents/Info.plist"];
+        if (!info) return "none";
+        return [NSString stringWithFormat:@"%@ (%@)", info[@"CFBundleShortVersionString"], info[@"CFBundleVersion"]].UTF8String;
+    }
+}
+
+Error runAsAdministrator(const std::string& shellCommands) {
+    @autoreleasepool {
+        NSMutableString* escaped = [NSMutableString stringWithUTF8String:shellCommands.c_str()];
+        [escaped replaceOccurrencesOfString:@"\\" withString:@"\\\\" options:0 range:NSMakeRange(0, escaped.length)];
+        [escaped replaceOccurrencesOfString:@"\"" withString:@"\\\"" options:0 range:NSMakeRange(0, escaped.length)];
+        NSString* src = [NSString stringWithFormat:@"do shell script \"%@\" with administrator privileges", escaped];
+        NSDictionary* err = nil;
+        NSAppleScript* script = [[NSAppleScript alloc] initWithSource:src];
+        [script executeAndReturnError:&err];
+        if (!err) return {};
+        const int code = [err[NSAppleScriptErrorNumber] intValue];
+        if (code == -128) return Error{Err::InstallFailed, "cancelled"};
+        NSString* msg = err[NSAppleScriptErrorMessage];
+        return Error{Err::InstallFailed, msg ? msg.UTF8String : "unknown error"};
+    }
+}
+
+void moveAppToTrash() {
+    @autoreleasepool {
+        NSError* e = nil;
+        [NSFileManager.defaultManager trashItemAtURL:NSBundle.mainBundle.bundleURL resultingItemURL:nil error:&e];
+    }
+}
+
+std::string decimalSeparator() {
+    @autoreleasepool {
+        NSString* s = [NSLocale.currentLocale objectForKey:NSLocaleDecimalSeparator];
+        return s.length ? s.UTF8String : ".";
+    }
+}
+
+std::string updateManifestURL() {
+#ifdef ZH_UPDATE_URL
+    return ZH_UPDATE_URL;
+#else
+    return {};
+#endif
+}
+
+void fetchText(const std::string& url, std::function<void(bool, const std::string&)> done) {
+    @autoreleasepool {
+        NSURL* u = [NSURL URLWithString:[NSString stringWithUTF8String:url.c_str()]];
+        if (!u || ![u.scheme isEqualToString:@"https"]) { done(false, {}); return; }
+        NSURLSessionConfiguration* cfg = NSURLSessionConfiguration.ephemeralSessionConfiguration;
+        cfg.timeoutIntervalForRequest = 10;
+        cfg.HTTPCookieStorage = nil;
+        NSURLSession* session = [NSURLSession sessionWithConfiguration:cfg];
+        [[session dataTaskWithURL:u completionHandler:^(NSData* data, NSURLResponse* resp, NSError* err) {
+            const bool ok = !err && data && [resp isKindOfClass:NSHTTPURLResponse.class] && ((NSHTTPURLResponse*) resp).statusCode == 200 && data.length < 64 * 1024;
+            done(ok, ok ? std::string(static_cast<const char*>(data.bytes), data.length) : std::string());
+        }] resume];
+        [session finishTasksAndInvalidate];
+    }
+}
+
+void copyToPasteboard(const std::string& text) {
+    @autoreleasepool {
+        [NSPasteboard.generalPasteboard clearContents];
+        [NSPasteboard.generalPasteboard setString:[NSString stringWithUTF8String:text.c_str()] forType:NSPasteboardTypeString];
+    }
+}
+
+void revealCrashReports() {
+    @autoreleasepool {
+        NSURL* dir = [NSURL fileURLWithPath:[NSHomeDirectory() stringByAppendingPathComponent:@"Library/Logs/DiagnosticReports"]];
+        [NSWorkspace.sharedWorkspace openURL:dir];
+    }
+}
+
+}  // namespace zh::platform
+
+#include "Workgroup.h"
+
+namespace juce { AudioWorkgroup makeRealAudioWorkgroup(os_workgroup_t handle); }   // JUCE's own factory (not in its public headers)
+
+namespace zh::platform {
+juce::AudioWorkgroup workgroupFromHandle(void* osWorkgroup) { return juce::makeRealAudioWorkgroup(static_cast<os_workgroup_t>(osWorkgroup)); }
 }  // namespace zh::platform

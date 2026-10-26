@@ -6,13 +6,10 @@
 #include <string>
 #include <thread>
 
-namespace zh::control {
+#include "HttpParser.h"
+#include "common/Error.h"
 
-struct HttpRequest {
-    std::string method;
-    std::string path;                                 // URL-decoded, without the query
-    std::map<std::string, std::string> query;
-};
+namespace zh::control {
 
 struct HttpResponse {
     int status = 200;
@@ -27,7 +24,7 @@ public:
     using Handler = std::function<HttpResponse(const HttpRequest&)>;
 
     ~HttpServer();
-    std::string start(int port, Handler handler);   // empty on success
+    Error start(int port, Handler handler);   // no error on success
     void stop();
     bool running() const { return running_.load(); }
 
@@ -36,6 +33,7 @@ private:
     void serve(int fd);
 
     int listenFd_ = -1;
+    int port_ = 0;
     std::atomic<bool> running_{false};
     std::thread thread_;
     Handler handler_;

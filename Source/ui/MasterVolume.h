@@ -3,6 +3,7 @@
 #include "app/Core.h"
 #include "app/Text.h"
 #include "ui/Look.h"
+#include "ui/Widgets.h"
 
 namespace zh::ui {
 
@@ -13,6 +14,8 @@ public:
     explicit MasterVolume(app::Core& c) : core(c) {
         addAndMakeVisible(mute);
         makeIconButtonLocal();
+        setTitle(tr("volume_32ea"));
+        setFocusContainerType(FocusContainerType::focusContainer);
         mute.onClick = [this] { core.setMasterMuted(!muted); poll(); };
         startTimerHz(15);
         poll();
@@ -35,7 +38,7 @@ public:
     }
 
     void paint(juce::Graphics& g) override {
-        if (showCaption) drawLabel(g, tr("Volumen", "Volume"), getLocalBounds().removeFromTop(14));
+        if (showCaption) drawLabel(g, tr("volume_32ea"), getLocalBounds().removeFromTop(14));
         const float alpha = muted ? 0.45f : 1.f;
         g.setColour(pal::track);
         g.fillRoundedRectangle(track, 2.f);
@@ -59,6 +62,12 @@ public:
         g.drawText(muted || db < -999.f ? u8("−∞ dB") : num(db, 1) + " dB", valueArea, juce::Justification::centredRight, false);
     }
 
+    std::unique_ptr<juce::AccessibilityHandler> createAccessibilityHandler() override {
+        return std::make_unique<juce::AccessibilityHandler>(*this, juce::AccessibilityRole::slider, juce::AccessibilityActions{},
+            juce::AccessibilityHandler::Interfaces{std::make_unique<a11y::NumericValue>(juce::Range<double>(0.0, 1.0), [this] { return double(value); },
+                                                                                       [this](double v) { value = float(v); core.setMasterVolume(value); if (muted) core.setMasterMuted(false); repaint(); },
+                                                                                       [this](double v) { return juce::String(juce::roundToInt(v * 100.0)) + " %"; })});
+    }
     void mouseDown(const juce::MouseEvent& e) override { if (hitTrack(e)) { dragging = true; set(e.x); } }
     void mouseDrag(const juce::MouseEvent& e) override { if (dragging) set(e.x); }
     void mouseUp(const juce::MouseEvent&) override { dragging = false; }
@@ -89,7 +98,7 @@ private:
             muted = m;
             mute.getProperties().set("icon", muted ? icons::speakerOff : icons::speaker);
             mute.getProperties().set("textColour", int64_t(muted ? 0xffff8a8a : 0xff9aa1ab));
-            mute.setTooltip(muted ? tr("Quitar silencio", "Unmute") : tr("Silenciar la salida", "Mute the output"));
+            mute.setTooltip(muted ? tr("unmute_717f") : tr("mute_the_output_f600"));
             mute.repaint();
             repaint();
         }

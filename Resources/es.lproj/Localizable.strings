@@ -1,1 +1,18 @@
-/* Spanish is the development language: the keys are the Spanish texts. */
+/* English is the development language: the keys are the English texts, these are their Spanish translations. */
+"Load the chain" = "Cargar la cadena";
+"Loads a saved Zero Hijack chain. Unsaved changes to the current one are discarded." = "Carga una cadena guardada de Zero Hijack. Si la actual tenía cambios sin guardar, se descartan.";
+"Chain" = "Cadena";
+"Next" = "Siguiente";
+"Previous" = "Anterior";
+"Load the chain ${chain}" = "Cargar la cadena ${chain}";
+"There's no saved chain with that name." = "No hay ninguna cadena guardada con ese nombre.";
+"Processing" = "Procesamiento";
+"It's the BYPASS button: when off, audio passes without plug-ins and their latency. Returns whether it ends up on." = "Es el botón BYPASS: desactivado, el audio pasa sin plugins y sin su latencia. Devuelve si queda activado.";
+"Mode" = "Modo";
+"Turn on" = "Activar";
+"Turn off" = "Desactivar";
+"Toggle" = "Alternar";
+"${mode} processing" = "${mode} el procesamiento";
+"Toggle ${applicationName} processing" = "Alternar el procesamiento de ${applicationName}";
+"Load a chain in ${applicationName}" = "Cargar una cadena en ${applicationName}";
+"Load chain" = "Cargar cadena";

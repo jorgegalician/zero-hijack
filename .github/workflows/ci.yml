@@ -1,0 +1,17 @@
+name: CI
+on:
+  push:
+  pull_request:
+jobs:
+  build-and-test:
+    runs-on: macos-15          # arm64 runner
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: brew install cmake
+      - name: Fetch JUCE
+        run: cmake -S . -B build -G Xcode -DZH_FETCH_JUCE=ON
+      - name: Build (Release)
+        run: cmake --build build --config Release
+      - name: Test
+        run: ctest --test-dir build -C Release --output-on-failure

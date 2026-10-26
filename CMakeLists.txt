@@ -1,5 +1,16 @@
 cmake_minimum_required(VERSION 3.24)
+# Apple Silicon only, macOS 15 and later. Set before project() so every target (driver included) is arm64.
+set(CMAKE_OSX_ARCHITECTURES "arm64" CACHE STRING "Zero Hijack supports Apple Silicon only" FORCE)
 project(ZeroHijack LANGUAGES C CXX OBJC OBJCXX)
+
+set(ZH_VERSION 0.1.0)
+# Where the app looks for the latest-version file (a small JSON: version, url, sha256, notes). Empty: no update check.
+set(ZH_UPDATE_URL "" CACHE STRING "HTTPS URL of the releases manifest")
+# Where users are sent for help. Empty hides the entry.
+set(ZH_SUPPORT_URL "" CACHE STRING "Support page or mailto: link")
+# SHA-1 of the certificate that signs the app. The driver only accepts an attach from an app signed with it.
+set(ZH_APP_CERT_SHA1 "" CACHE STRING "SHA-1 of the app's signing certificate (written into the driver)")
+option(ZH_BUILD_TESTS "Build the unit tests" ON)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -26,27 +37,43 @@ if(ZH_BUILD_LEGACY_TAP)
   target_link_libraries(capture-proto PRIVATE zh_capture)
   target_compile_options(capture-proto PRIVATE -Wall -Wextra)
 
-  add_executable(latency-probe Tools/latency-probe/main.cpp)
-  target_link_libraries(latency-probe PRIVATE "-framework AudioToolbox" "-framework CoreAudio" "-framework CoreFoundation")
-  target_compile_options(latency-probe PRIVATE -Wall -Wextra)
-
 endif()
+
+# Used by Tools/measure.sh (added latency against playing straight into the interface).
+add_executable(latency-probe Tools/latency-probe/main.cpp)
+target_link_libraries(latency-probe PRIVATE "-framework AudioToolbox" "-framework CoreAudio" "-framework CoreFoundation")
+target_compile_options(latency-probe PRIVATE -Wall -Wextra)
 
 # The virtual device: an AudioServerPlugIn bundle that coreaudiod loads from /Library/Audio/Plug-Ins/HAL.
 add_library(ZeroHijackDriver MODULE Source/driver/ZeroHijackDriver.cpp)
 target_include_directories(ZeroHijackDriver PRIVATE Source)
-target_link_libraries(ZeroHijackDriver PRIVATE "-framework CoreAudio" "-framework CoreFoundation")
+target_link_libraries(ZeroHijackDriver PRIVATE "-framework CoreAudio" "-framework CoreFoundation" "-framework Security")
 target_compile_options(ZeroHijackDriver PRIVATE -Wall -Wextra -fvisibility=hidden)
 set_target_properties(ZeroHijackDriver PROPERTIES
     BUNDLE TRUE
     BUNDLE_EXTENSION driver
     OUTPUT_NAME ZeroHijack
     MACOSX_BUNDLE_INFO_PLIST ${CMAKE_SOURCE_DIR}/Source/driver/Info.plist.in
+    MACOSX_BUNDLE_SHORT_VERSION_STRING ${ZH_VERSION}
+    MACOSX_BUNDLE_BUNDLE_VERSION ${ZH_VERSION}
     XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER com.zerohijack.driver)
+# The code requirement the driver holds the app to. Written here when the certificate is known; Tools/sign.sh writes it
+# for local builds, from the identity it signs with.
+if(ZH_APP_CERT_SHA1)
+  add_custom_command(TARGET ZeroHijackDriver POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_BUNDLE_CONTENT_DIR:ZeroHijackDriver>/Resources"
+      COMMAND ${CMAKE_COMMAND} -E echo "identifier \"com.zerohijack.app\" and certificate leaf = H\"${ZH_APP_CERT_SHA1}\"" > "$<TARGET_BUNDLE_CONTENT_DIR:ZeroHijackDriver>/Resources/AppRequirement.txt"
+      VERBATIM)
+endif()
 
 add_library(zh_link STATIC Source/link/DriverLink.cpp)
 target_include_directories(zh_link PUBLIC Source)
 target_compile_options(zh_link PRIVATE -Wall -Wextra)
+
+# Logic with no CoreAudio and no JUCE, so the tests can use it on its own.
+add_library(zh_logic STATIC Source/control/HttpParser.cpp)
+target_include_directories(zh_logic PUBLIC Source)
+target_compile_options(zh_logic PRIVATE -Wall -Wextra)
 
 # Same reasoning as capture-proto: a bundle so it is its own client, with a usage string for the input side.
 add_executable(vdev-proto MACOSX_BUNDLE Tools/vdev-proto/main.cpp)
@@ -56,6 +83,14 @@ set_target_properties(vdev-proto PROPERTIES
     MACOSX_BUNDLE_GUI_IDENTIFIER com.zerohijack.vdev-proto
     MACOSX_BUNDLE_BUNDLE_NAME vdev-proto)
 target_compile_options(vdev-proto PRIVATE -Wall -Wextra)
+
+# Checks of the installed driver, run by hand (see docs/VERIFICATION.md).
+add_executable(attach-probe Tools/attach-probe/main.cpp)
+target_link_libraries(attach-probe PRIVATE zh_link)
+target_compile_options(attach-probe PRIVATE -Wall -Wextra)
+add_executable(hal-probe Tools/hal-probe/main.cpp)
+target_link_libraries(hal-probe PRIVATE "-framework CoreAudio" "-framework CoreFoundation")
+target_compile_options(hal-probe PRIVATE -Wall -Wextra)
 
 # ---------------------------------------------------------------- the app
 # JUCE 8 is not part of the repository: use a local copy in ThirdParty/JUCE if there is one, otherwise fetch it.
@@ -73,10 +108,10 @@ endif()
 juce_add_gui_app(ZeroHijackApp
     PRODUCT_NAME "Zero Hijack"
     BUNDLE_ID com.zerohijack.app
-    VERSION 0.1.0
+    VERSION ${ZH_VERSION}
     COMPANY_NAME "Zero Hijack"
     ICON_BIG Resources/Icon/AppIcon.png
-    PLIST_TO_MERGE "<plist><dict><key>NSDocumentsFolderUsageDescription</key><string>Algunos plugins guardan sus presets o licencias en Documentos.</string></dict></plist>")
+    PLIST_TO_MERGE "<plist><dict><key>NSDocumentsFolderUsageDescription</key><string>Some plug-ins keep their presets or licences in Documents.</string><key>CFBundleLocalizations</key><array><string>en</string><string>es</string></array><key>CFBundleDevelopmentRegion</key><string>en</string></dict></plist>")
 
 # Geist and Geist Mono (SIL Open Font License, Resources/Fonts/OFL.txt), embedded.
 juce_add_binary_data(ZHFonts SOURCES
@@ -85,33 +120,61 @@ juce_add_binary_data(ZHFonts SOURCES
 
 # Shortcuts actions are App Intents, which only Swift can declare; Xcode extracts their metadata into the bundle.
 enable_language(Swift)
-set(ZH_STRINGS Resources/en.lproj/Localizable.strings Resources/es.lproj/Localizable.strings)
-set_source_files_properties(Resources/en.lproj/Localizable.strings PROPERTIES MACOSX_PACKAGE_LOCATION Resources/en.lproj)
-set_source_files_properties(Resources/es.lproj/Localizable.strings PROPERTIES MACOSX_PACKAGE_LOCATION Resources/es.lproj)
+# English is the development language (the App Intents texts in Intents.swift are English); Spanish translates them.
+set(ZH_STRINGS Resources/es.lproj/Localizable.strings Resources/en.lproj/InfoPlist.strings Resources/es.lproj/InfoPlist.strings)
+set_source_files_properties(Resources/es.lproj/Localizable.strings Resources/es.lproj/InfoPlist.strings PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
+set_source_files_properties(Resources/en.lproj/InfoPlist.strings PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
 
 target_sources(ZeroHijackApp PRIVATE
     Source/intents/Intents.swift Source/intents/IntentsBridge.cpp ${ZH_STRINGS}
-    Source/app/Main.cpp Source/app/Core.cpp
+    Source/app/Main.cpp Source/app/Core.cpp Source/app/Strings.cpp Source/app/StateMigration.cpp
     Source/engine/Chain.cpp Source/engine/Engine.cpp
     Source/hosting/PluginHost.cpp
     Source/control/HttpServer.cpp
     Source/platform/Platform.mm Source/platform/StatusItem.mm
-    Source/ui/MainView.cpp Source/ui/Settings.cpp Source/ui/Browser.cpp Source/ui/Tray.cpp Source/ui/Look.cpp)
+    Source/ui/MainView.cpp Source/ui/Setup.cpp Source/ui/Settings.cpp Source/ui/Browser.cpp Source/ui/Tray.cpp Source/ui/Look.cpp)
 target_include_directories(ZeroHijackApp PRIVATE Source)
 target_compile_definitions(ZeroHijackApp PRIVATE
     JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
     JUCE_PLUGINHOST_AU=1 JUCE_PLUGINHOST_VST3=1
     JUCE_DISPLAY_SPLASH_SCREEN=0 JUCE_REPORT_APP_USAGE=0
-    JUCE_APPLICATION_NAME_STRING="Zero Hijack" JUCE_APPLICATION_VERSION_STRING="0.1.0")
+    JUCE_APPLICATION_NAME_STRING="Zero Hijack" JUCE_APPLICATION_VERSION_STRING="${ZH_VERSION}"
+    ZH_UPDATE_URL="${ZH_UPDATE_URL}" ZH_SUPPORT_URL="${ZH_SUPPORT_URL}")
 target_link_libraries(ZeroHijackApp PRIVATE
-    zh_link ZHFonts
+    zh_link zh_logic ZHFonts
     juce::juce_gui_extra juce::juce_audio_processors juce::juce_audio_basics
     juce::juce_recommended_config_flags
     "-framework CoreAudio" "-framework CoreAudioKit" "-framework ServiceManagement" "-framework AppKit" "-framework AppIntents")
 set_source_files_properties(Source/platform/StatusItem.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+
+# The app carries the driver (Settings › Advanced installs it from here) and the login agent that relaunches it.
+add_dependencies(ZeroHijackApp ZeroHijackDriver)
+set(ZH_LEGAL Resources/Legal/EULA.txt Resources/Legal/PRIVACY.txt Resources/Legal/THIRD-PARTY.txt Resources/Legal/OFL.txt)
+target_sources(ZeroHijackApp PRIVATE ${ZH_LEGAL})
+set_source_files_properties(${ZH_LEGAL} PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
+add_custom_command(TARGET ZeroHijackApp POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E remove_directory "$<TARGET_BUNDLE_CONTENT_DIR:ZeroHijackApp>/Resources/ZeroHijack.driver"
+    COMMAND ${CMAKE_COMMAND} -E copy_directory "$<TARGET_BUNDLE_DIR:ZeroHijackDriver>" "$<TARGET_BUNDLE_CONTENT_DIR:ZeroHijackApp>/Resources/ZeroHijack.driver"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_BUNDLE_CONTENT_DIR:ZeroHijackApp>/Library/LaunchAgents"
+    COMMAND ${CMAKE_COMMAND} -E copy "${CMAKE_SOURCE_DIR}/Resources/Agent/com.zerohijack.app.agent.plist" "$<TARGET_BUNDLE_CONTENT_DIR:ZeroHijackApp>/Library/LaunchAgents/"
+    VERBATIM)
 set_target_properties(ZeroHijackApp PROPERTIES
     XCODE_ATTRIBUTE_CODE_SIGN_IDENTITY "-"
     XCODE_ATTRIBUTE_SWIFT_VERSION 5.0
     XCODE_ATTRIBUTE_SWIFT_OBJC_BRIDGING_HEADER "${CMAKE_SOURCE_DIR}/Source/intents/IntentsBridge.h"
-    XCODE_ATTRIBUTE_DEVELOPMENT_LANGUAGE es
+    XCODE_ATTRIBUTE_DEVELOPMENT_LANGUAGE en
     XCODE_ATTRIBUTE_LOCALIZATION_PREFERS_STRING_CATALOGS NO)
+
+# ---------------------------------------------------------------- tests
+# Unit tests of the logic with no audio hardware in it (latency arithmetic, the safety tuner, the HTTP parser, state migration,
+# formatting). Run with:  ctest --test-dir build -C Release
+if(ZH_BUILD_TESTS)
+  enable_testing()
+  juce_add_console_app(ZeroHijackTests PRODUCT_NAME "ZeroHijackTests" VERSION ${ZH_VERSION})
+  target_sources(ZeroHijackTests PRIVATE Tests/Tests.cpp Source/app/StateMigration.cpp)
+  target_include_directories(ZeroHijackTests PRIVATE Source)
+  target_compile_definitions(ZeroHijackTests PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+  target_link_libraries(ZeroHijackTests PRIVATE zh_logic juce::juce_core juce::juce_recommended_config_flags)
+  add_test(NAME unit COMMAND ZeroHijackTests)
+  add_test(NAME l10n COMMAND python3 ${CMAKE_SOURCE_DIR}/Tools/l10n/check.py WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+endif()

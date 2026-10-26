@@ -1,5 +1,7 @@
 #include "Look.h"
 
+#include <vector>
+
 #include "BinaryData.h"
 
 namespace zh::ui {
@@ -127,9 +129,59 @@ int buttonWidth(juce::TextButton& b) {
     return w;
 }
 
+void nameButtons(juce::Component& root) {
+    for (auto* c : root.getChildren()) {
+        if (auto* b = dynamic_cast<juce::Button*>(c))
+            if (b->getTitle().isEmpty() && b->getButtonText().isEmpty() && b->getTooltip().isNotEmpty()) b->setTitle(b->getTooltip());
+        nameButtons(*c);
+    }
+}
+
+// ------------------------------------------------------------------ theme
+
+namespace pal {
+namespace {
+bool gLight = false;
+
+// Every token with the dark value it was written with.
+const std::vector<std::pair<juce::Colour*, juce::Colour>>& tokens() {
+    static const std::vector<std::pair<juce::Colour*, juce::Colour>> t = [] {
+        std::vector<std::pair<juce::Colour*, juce::Colour>> v;
+        for (juce::Colour* c : {&bg, &bar, &panel, &control, &slot, &well, &track, &meterBg, &navOn, &edge, &panelLine, &line, &ctlLine, &slotLine,
+                                &text, &strong, &soft, &dim, &muted, &faint, &fainter, &handle, &accent, &onAccent, &accentSoft, &green, &swOn,
+                                &altered, &onAltered, &warn, &warnDim, &warnBg, &danger, &dangerText, &dangerBg, &violet, &tagBg, &tagText})
+            v.push_back({c, *c});
+        return v;
+    }();
+    return t;
+}
+
+juce::Colour turnLightness(juce::Colour c) {
+    float h, s, l;
+    c.getHSL(h, s, l);
+    // Lightness turned around; the very dark and very light ends are kept off pure black and pure white.
+    return juce::Colour::fromHSL(h, s, juce::jlimit(0.04f, 0.97f, 1.f - l), c.getFloatAlpha());
+}
+}  // namespace
+
+bool isLight() { return gLight; }
+
+juce::Colour themed(juce::Colour dark) { return gLight ? turnLightness(dark) : dark; }
+
+void setLight(bool light) {
+    tokens();   // remember the dark values before the first change
+    gLight = light;
+    for (auto& [token, dark] : tokens()) *token = light ? turnLightness(dark) : dark;
+    // The accent keeps its identity: a mid-lightness cyan reads on both backgrounds; only its text-on-accent flips.
+    if (light) { accent = juce::Colour(0xff0f86a8); accentSoft = juce::Colour(0xff0b6c88); onAccent = juce::Colour(0xffffffff); }
+}
+}  // namespace pal
+
 // ------------------------------------------------------------------ look and feel
 
-Look::Look() {
+Look::Look() { refreshColours(); }
+
+void Look::refreshColours() {
     setColour(juce::ResizableWindow::backgroundColourId, bg);
     setColour(juce::DocumentWindow::backgroundColourId, bg);
     setColour(juce::Label::textColourId, text);
@@ -140,17 +192,17 @@ Look::Look() {
     setColour(juce::TextEditor::focusedOutlineColourId, accent);
     setColour(juce::CaretComponent::caretColourId, accent);
     setColour(juce::ComboBox::textColourId, text);
-    setColour(juce::PopupMenu::backgroundColourId, juce::Colour(0xff14161a));
+    setColour(juce::PopupMenu::backgroundColourId, themed(juce::Colour(0xff14161a)));
     setColour(juce::PopupMenu::textColourId, text);
     setColour(juce::PopupMenu::headerTextColourId, muted);
     setColour(juce::PopupMenu::highlightedBackgroundColourId, navOn);
-    setColour(juce::PopupMenu::highlightedTextColourId, juce::Colours::white);
+    setColour(juce::PopupMenu::highlightedTextColourId, strong);
     setColour(juce::ScrollBar::thumbColourId, ctlLine);
     setColour(juce::ListBox::backgroundColourId, juce::Colours::transparentBlack);
-    setColour(juce::TooltipWindow::backgroundColourId, juce::Colour(0xff14161a));
+    setColour(juce::TooltipWindow::backgroundColourId, themed(juce::Colour(0xff14161a)));
     setColour(juce::TooltipWindow::textColourId, text);
     setColour(juce::TooltipWindow::outlineColourId, ctlLine);
-    setColour(juce::AlertWindow::backgroundColourId, juce::Colour(0xff131519));
+    setColour(juce::AlertWindow::backgroundColourId, themed(juce::Colour(0xff131519)));
     setColour(juce::AlertWindow::textColourId, text);
     setColour(juce::AlertWindow::outlineColourId, ctlLine);
 }
@@ -170,7 +222,7 @@ void Look::drawButtonBackground(juce::Graphics& g, juce::Button& b, const juce::
     else if (k == "light") fill = border = text;
     else if (k == "altered") fill = border = altered;
     else if (k == "ghost") fill = border = juce::Colours::transparentBlack;
-    if (b.getToggleState() && k == "") { fill = navOn; border = juce::Colour(0xff3a4049); }
+    if (b.getToggleState() && k == "") { fill = navOn; border = themed(juce::Colour(0xff3a4049)); }
     if (b.isEnabled()) {
         if (down) fill = (k == "ghost" ? control : fill).brighter(0.12f);
         else if (highlighted) fill = k == "ghost" ? control : fill.brighter(0.08f);
@@ -189,8 +241,8 @@ void Look::drawButtonBackground(juce::Graphics& g, juce::Button& b, const juce::
 
 void Look::drawButtonText(juce::Graphics& g, juce::TextButton& b, bool, bool) {
     const auto k = kindOf(b);
-    juce::Colour c = k == "light" ? bg : k == "primary" ? onAccent : k == "altered" ? onAltered : k == "ghost" ? juce::Colour(0xffb4bac3) : text;
-    if (b.getProperties().contains("textColour")) c = juce::Colour(uint32_t(int64_t(b.getProperties()["textColour"])));
+    juce::Colour c = k == "light" ? bg : k == "primary" ? onAccent : k == "altered" ? onAltered : k == "ghost" ? themed(juce::Colour(0xffb4bac3)) : text;
+    if (b.getProperties().contains("textColour")) c = themed(juce::Colour(uint32_t(int64_t(b.getProperties()["textColour"]))));
     if (!b.isEnabled()) c = c.withMultipliedAlpha(0.45f);
     const auto f = buttonFont(b);
     const bool chevron = b.getProperties().getWithDefault("chevron", false);
@@ -228,7 +280,7 @@ void Look::drawToggleButton(juce::Graphics& g, juce::ToggleButton& b, bool highl
     const bool on = b.getToggleState();
     g.setColour(on ? swOn : ctlLine.brighter(highlighted ? 0.1f : 0.f));
     g.fillRoundedRectangle(trackR, 10.f);
-    g.setColour(on ? juce::Colours::white : muted);
+    g.setColour(on ? strong : muted);
     g.fillEllipse(trackR.getX() + (on ? 17.f : 3.f), trackR.getY() + 3.f, 14.f, 14.f);
     if (!b.isEnabled()) {
         g.setColour(bg.withAlpha(0.5f));

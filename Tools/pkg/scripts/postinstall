@@ -1,0 +1,15 @@
+#!/bin/sh
+# Runs as root after the package is installed. Makes the driver root-owned and loads it by restarting coreaudiod, which
+# cuts the audio of the whole Mac for a second or two.
+DRIVER=/Library/Audio/Plug-Ins/HAL/ZeroHijack.driver
+/usr/sbin/chown -R root:wheel "$DRIVER"
+/bin/chmod -R go-w "$DRIVER"
+
+/usr/bin/killall coreaudiod 2>/dev/null || true
+/bin/sleep 3
+# launchd sometimes misses the driver's Mach service on the first restart; once more fixes it.
+if ! /bin/launchctl print system 2>/dev/null | /usr/bin/grep -q "com.zerohijack.driver"; then
+    /usr/bin/killall coreaudiod 2>/dev/null || true
+    /bin/sleep 3
+fi
+exit 0

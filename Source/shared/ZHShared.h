@@ -12,7 +12,7 @@ namespace zh::shared {
 
 inline constexpr const char* kServiceName = "com.zerohijack.driver";
 inline constexpr uint32_t kMagic = 0x5A485342;          // 'ZHSB'
-inline constexpr uint32_t kVersion = 5;
+inline constexpr uint32_t kVersion = 6;
 inline constexpr uint32_t kRingFrames = 1u << 15;       // power of two
 inline constexpr uint32_t kChannels = 2;
 inline constexpr uint32_t kMaxClients = 64;             // per-process gain and level tables
@@ -44,6 +44,7 @@ struct alignas(128) Block {
     std::atomic<uint64_t> heartbeatHost;                // host ticks of the app's last clock update
     std::atomic<uint32_t> epoch;                        // bumped when the app restarts its time base
     std::atomic<uint32_t> requestedSafety;              // safety offset (frames) the app wants the device to declare
+    std::atomic<uint64_t> appPulseHost;                 // host ticks of the app's last "I am alive" (a thread that outlives engine restarts)
 
     // --- written by the driver
     alignas(128) std::atomic<int64_t> writeEnd;         // first frame index not yet written
@@ -53,6 +54,7 @@ struct alignas(128) Block {
     std::atomic<uint64_t> cyclesWritten;
     std::atomic<uint32_t> lastCycleFrames;              // size of the last WriteMix chunk
     std::atomic<uint32_t> appliedSafety;                // safety offset the device currently declares
+    std::atomic<uint64_t> driverPulseHost;              // host ticks of the driver's last look at this block (it stopped: the driver lost us)
 
     // --- written by the driver: the device's volume control (what the volume keys move)
     alignas(128) std::atomic<uint32_t> volumeScalarBits;  // bit pattern of a float, 0..1 (the slider position)
@@ -66,17 +68,40 @@ struct alignas(128) Block {
     alignas(128) float ring[kRingFrames * kChannels];
 };
 
-// Attach message: the app sends one complex message with the memory entry; size 0 and a null port detach.
+// Attach message: the app sends one complex message with the memory entry and a reply port; size 0 and a null port
+// detach. The driver answers on the reply port. The sender is identified by the audit token the kernel appends.
+enum class AttachStatus : uint32_t {
+    Ok = 0,
+    Refused = 1,       // the sender is not the Zero Hijack app (code requirement failed)
+    Busy = 2,          // another client owns the driver and is alive
+    BadVersion = 3,    // the app's block is a different protocol version
+    BadMessage = 4,
+};
+
 struct AttachMessage {
     mach_msg_header_t header;
     mach_msg_body_t body;
     mach_msg_port_descriptor_t memory;
     uint32_t magic;
     uint32_t size;
+    uint32_t appVersion;
 };
 
 struct AttachReceive {
     AttachMessage msg;
+    mach_msg_audit_trailer_t trailer;
+};
+
+struct AttachReply {
+    mach_msg_header_t header;
+    uint32_t magic;
+    uint32_t status;          // AttachStatus
+    uint32_t driverVersion;
+    uint32_t ownerUid;        // Busy: the user that owns the driver
+};
+
+struct AttachReplyReceive {
+    AttachReply msg;
     mach_msg_trailer_t trailer;
 };
 

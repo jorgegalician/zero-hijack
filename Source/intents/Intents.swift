@@ -18,12 +18,12 @@ struct ChainEntity: AppEntity {
     let id: String
     var displayRepresentation: DisplayRepresentation {
         switch id {
-        case Self.nextID: return DisplayRepresentation(title: "Siguiente")
-        case Self.previousID: return DisplayRepresentation(title: "Anterior")
+        case Self.nextID: return DisplayRepresentation(title: "Next")
+        case Self.previousID: return DisplayRepresentation(title: "Previous")
         default: return DisplayRepresentation(title: "\(id)")
         }
     }
-    static var typeDisplayRepresentation: TypeDisplayRepresentation { TypeDisplayRepresentation(name: "Cadena") }
+    static var typeDisplayRepresentation: TypeDisplayRepresentation { TypeDisplayRepresentation(name: "Chain") }
     static var defaultQuery = ChainQuery()
 }
 
@@ -39,21 +39,21 @@ struct ChainQuery: EntityQuery {
 }
 
 struct LoadChainIntent: AppIntent {
-    static var title: LocalizedStringResource = "Cargar la cadena"
-    static var description = IntentDescription("Carga una cadena guardada de Zero Hijack. Si la actual tenía cambios sin guardar, se descartan.")
+    static var title: LocalizedStringResource = "Load the chain"
+    static var description = IntentDescription("Loads a saved Zero Hijack chain. Unsaved changes to the current one are discarded.")
     static var openAppWhenRun = false
 
-    @Parameter(title: "Cadena")
+    @Parameter(title: "Chain")
     var chain: ChainEntity
 
-    static var parameterSummary: some ParameterSummary { Summary("Cargar la cadena \(\.$chain)") }
+    static var parameterSummary: some ParameterSummary { Summary("Load the chain \(\.$chain)") }
 
     @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<String> {
         var buf = [CChar](repeating: 0, count: 512)
         let delta: Int32 = chain.id == ChainEntity.nextID ? 1 : chain.id == ChainEntity.previousID ? -1 : 0
         guard zh_intent_load_chain(chain.id, delta, &buf, Int32(buf.count)) != 0 else {
-            throw $chain.needsValueError("No hay ninguna cadena guardada con ese nombre.")
+            throw $chain.needsValueError("There's no saved chain with that name.")
         }
         return .result(value: String(cString: buf))
     }
@@ -61,21 +61,21 @@ struct LoadChainIntent: AppIntent {
 
 enum ProcessingMode: String, AppEnum {
     case on, off, toggle
-    static var typeDisplayRepresentation: TypeDisplayRepresentation { TypeDisplayRepresentation(name: "Modo") }
+    static var typeDisplayRepresentation: TypeDisplayRepresentation { TypeDisplayRepresentation(name: "Mode") }
     static var caseDisplayRepresentations: [ProcessingMode: DisplayRepresentation] = [
-        .on: "Activar", .off: "Desactivar", .toggle: "Alternar",
+        .on: "Turn on", .off: "Turn off", .toggle: "Toggle",
     ]
 }
 
 struct SetProcessingIntent: AppIntent {
-    static var title: LocalizedStringResource = "Procesamiento"
-    static var description = IntentDescription("Es el botón BYPASS: desactivado, el audio pasa sin plugins y sin su latencia. Devuelve si queda activado.")
+    static var title: LocalizedStringResource = "Processing"
+    static var description = IntentDescription("It's the BYPASS button: when off, audio passes without plug-ins and their latency. Returns whether it ends up on.")
     static var openAppWhenRun = false
 
-    @Parameter(title: "Modo", default: .toggle)
+    @Parameter(title: "Mode", default: .toggle)
     var mode: ProcessingMode
 
-    static var parameterSummary: some ParameterSummary { Summary("\(\.$mode) el procesamiento") }
+    static var parameterSummary: some ParameterSummary { Summary("\(\.$mode) processing") }
 
     @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<Bool> {
@@ -86,9 +86,9 @@ struct SetProcessingIntent: AppIntent {
 
 struct ZeroHijackShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
-        AppShortcut(intent: SetProcessingIntent(), phrases: ["Alternar el procesamiento de \(.applicationName)"],
-                    shortTitle: "Procesamiento", systemImageName: "waveform")
-        AppShortcut(intent: LoadChainIntent(), phrases: ["Cargar una cadena en \(.applicationName)"],
-                    shortTitle: "Cargar cadena", systemImageName: "slider.horizontal.3")
+        AppShortcut(intent: SetProcessingIntent(), phrases: ["Toggle \(.applicationName) processing"],
+                    shortTitle: "Processing", systemImageName: "waveform")
+        AppShortcut(intent: LoadChainIntent(), phrases: ["Load a chain in \(.applicationName)"],
+                    shortTitle: "Load chain", systemImageName: "slider.horizontal.3")
     }
 }

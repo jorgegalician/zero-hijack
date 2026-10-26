@@ -1,80 +1,60 @@
 # Zero Hijack
 
-App de barra de menú para macOS que procesa **todo el audio del sistema** con plugins AU y VST3 antes de
-sacarlo por una interfaz (RME Babyface Pro FS), añadiendo ~1,5 ms a 64 muestras.
+Zero Hijack plays **everything your Mac plays** through a chain of AU and VST3 plug-ins (room correction, EQ, a limiter…)
+before it reaches the output you listen on. It lives in the menu bar and adds about 1.5 ms of latency with a 64-sample
+buffer.
 
-## Cómo funciona
+Español: [README.es.md](README.es.md)
 
-```
-apps ──► [Zero Hijack] driver virtual ──► anillo en memoria compartida ──► app ──► plugins ──► interfaz 1/2
-                                                     └─ copia sin procesar ──────────────────────► interfaz 5/6
-```
+## Requirements
 
-- `Source/driver/` — plugin AudioServerPlugIn (dentro de `coreaudiod`). Su reloj sigue al de la interfaz, así que no
-  hay remuestreo ni buffers intermedios. Se instala con `Tools/install-driver.sh`.
-- `Source/link/` — conexión app↔driver por servicio Mach y memoria compartida.
-- `Source/engine/` — un único IOProc en la interfaz: lee el anillo, ejecuta la cadena (fundido de 5 ms al hacer bypass)
-  y escribe los destinos configurados.
-- `Source/hosting/` — escaneo (en procesos hijo) y carga de AU/VST3 con JUCE.
-- `Source/control/` — servidor HTTP en 127.0.0.1 para el Stream Deck (acción *Website*, en segundo plano).
-- `Source/ui/` — ventana, grafo y menú de barra.
+- A Mac with **Apple Silicon** (M1 or later) and **macOS 15** or later.
+- An audio output: the built-in speakers, a USB or Thunderbolt interface, headphones, AirPods…
 
-## Cadenas guardadas
+## Install
 
-Una cadena guardada es una captura completa: los plugins, su orden, el estado interno de cada uno (el mismo que muestra
-su editor), sus alias y si estaban activos. Se guarda en
-`~/Library/ZeroHijack/chains/<nombre>-<hash>.json`. Al cargarla, los plugins se instancian en segundo plano con su
-estado y el cambio es atómico (el audio sigue por la cadena anterior hasta entonces). Las cadenas ya cargadas y sin
-tocar quedan en memoria, así que volver a ellas es instantáneo. Desde el Stream Deck: `/chain/<nombre>`,
-`/chain/next`, `/chain/prev`; `/chain/save/<nombre>` guarda la cadena actual.
+1. Download `ZeroHijack-<version>.pkg` and check its SHA-256 against the `.sha256` file next to it.
+2. The installer is not notarized by Apple, so macOS asks you to approve it once. Follow
+   [docs/FIRST-INSTALL.md](docs/FIRST-INSTALL.md) (System Settings › Privacy & Security › *Open Anyway*).
+3. The installation ends by restarting the macOS audio service: sound stops for a few seconds.
+4. Open **Zero Hijack**. On first run it asks which output to use and only takes over the system sound when you confirm.
 
-## Latencia y buffer
-
-El driver entrega el audio en bloques (los que piden las apps) con poca antelación, y la interfaz lee un buffer entero
-de golpe. El margen con el que llegan los datos es `bloque_del_driver + safety − 2·buffer − 30` (en muestras), así que
-el *safety offset* del driver tiene que crecer con el buffer de la interfaz. La app lo calcula sola al arrancar
-(`Engine::safetyFor`) y lo corrige cada segundo según el margen medido: lo sube de inmediato si algo llega tarde y lo
-baja de una vez tras unos segundos de holgura. Cada cambio hace que el HAL pare el audio unos 25 ms, por eso son raros.
-
-Latencia añadida ≈ `safety − 24` muestras: con la interfaz a 64 y apps pidiendo bloques de 64 son ~1,9 ms; con bloques
-grandes (navegador solo) baja a ~0,5 ms. Buffers de interfaz de 128 o más con apps de bloque pequeño cuestan varios ms.
-`GET /buffer/<n>` cambia el buffer de la interfaz; `/status` muestra `driverSafety`, `driverCycleFrames` y
-`minMarginFrames`.
-
-## Ciclo de vida
-
-- La app vive en la barra de menú (sin icono en el Dock). El botón rojo y Cmd+Q solo **ocultan la ventana**; el audio
-  sigue procesándose.
-- Se sale únicamente desde el menú del icono («Salir de Zero Hijack»), que además devuelve la salida de sonido del
-  sistema a la interfaz. Un apagado, reinicio o cierre de sesión del sistema también cierra la app.
-- Volver a abrir la app (Finder, Spotlight, `open`) con la ventana oculta la trae de vuelta.
-- Con «Arrancar con el sistema» activo, justo tras el inicio de sesión arranca sin ventana.
-- Si la app muere, la salida por defecto se restaura sola salvo con `kill -9`; al volver a abrir, los plugins quedan
-  desactivados y se bloquea el último que se activó.
-
-## Requisitos
-
-macOS 15 o posterior, Xcode (con las herramientas de línea de comandos) y CMake (`brew install cmake`). JUCE 8.0.15 se
-descarga solo la primera vez que se configura (o se usa la copia de `ThirdParty/JUCE` si existe). JUCE no forma parte de
-este repositorio y se usa bajo su propia licencia (gratuita para uso personal, o AGPLv3).
-
-## Compilar e instalar
+## How it works
 
 ```
-cmake -S . -B build -G Xcode
-cmake --build build --config Release
-Tools/install-driver.sh      # una vez; pide contraseña y reinicia coreaudiod (el audio se corta un par de segundos)
-Tools/install-app.sh         # copia la app a /Applications y la abre
-Tools/measure.sh             # latencia añadida frente a tocar directo en la interfaz
+apps ──► "Zero Hijack" virtual output ──► shared memory ──► plug-in chain ──► your output
+                                                  └─ optional unprocessed copy ──► another pair of channels
 ```
 
-El driver se firma localmente (ad hoc), no está notarizado. Si algo va mal, `Tools/uninstall-driver.sh` lo quita.
+Zero Hijack installs a small virtual audio device. While the app runs, it is the Mac's sound output; the app reads what
+the apps play, runs it through your plug-ins and writes it to the output you chose, at that output's own clock, so
+nothing is resampled.
 
-Las apps deben sacar el audio por «Zero Hijack» (la app lo pone como salida por defecto y de sistema). Las que
-elijan otra salida se muestran como «fuera de la cadena».
+- **You never get stuck without sound.** If the app quits, crashes or is killed, the virtual device hides itself within
+  about two seconds and macOS moves the output back to a real device. A normal quit restores the output at once.
+- **It follows your choices.** If you pick another output in Control Center, Zero Hijack plays through it and stays the
+  system output (Settings › General).
+- **Per-app volume**, saved chains, isolated listening (mono, L, R, side, frequency bands), level and loudness meters.
+- Shortcuts actions (load a chain, bypass), and an optional local URL control (off by default).
 
-Stream Deck: acción *Website* con la URL de la pestaña «Stream Deck» y «Access in background». Rutas:
-`/plugin/<id>/toggle|on|off`, `/plugin/<id>/alias/<nombre>`, `/chain/<nombre>|next|prev`, `/chain/save/<nombre>`,
-`/monitor/<modo>`, `/all/on|off`, `/status` (todas con `?token=`).
+## Day to day
 
-`Tools/legacy-tap` y la opción `ZH_BUILD_LEGACY_TAP` conservan el prototipo con tap (≈78 ms), solo como referencia.
+- Closing the window hides it; the app keeps working from the menu bar. **Quit** (⌘Q or the menu) really quits and
+  puts the sound output back.
+- *Open at login* (Settings › General) also relaunches Zero Hijack if it ever quits unexpectedly.
+- Settings › Advanced: reinstall the driver, copy diagnostics for a support message, uninstall everything.
+
+## Removing it
+
+Use **Settings › Advanced › Uninstall Zero Hijack**. Dragging the app to the Trash leaves the driver installed (and
+hidden). To remove it by hand: `sudo rm -rf /Library/Audio/Plug-Ins/HAL/ZeroHijack.driver && sudo killall coreaudiod`.
+
+## Privacy
+
+Zero Hijack does not collect or send anything. See [Resources/Legal/PRIVACY.txt](Resources/Legal/PRIVACY.txt). The licence
+agreement is in [Resources/Legal/EULA.txt](Resources/Legal/EULA.txt).
+
+## For developers
+
+[docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) (building, architecture, tests), [docs/LATENCY.md](docs/LATENCY.md),
+[docs/VERIFICATION.md](docs/VERIFICATION.md), [docs/RELEASE-CHECKLIST.md](docs/RELEASE-CHECKLIST.md).

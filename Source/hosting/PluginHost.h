@@ -6,6 +6,8 @@
 #include <functional>
 #include <memory>
 
+#include "common/Error.h"
+
 namespace zh::hosting {
 
 // Plugin discovery and instantiation (AU and VST3). Each candidate is probed in a child process of this
@@ -26,11 +28,17 @@ public:
     int quickListAudioUnits();
 
     // Slow and opt-in: loads every candidate of one format in child processes to read its full description.
-    void scanAsync(bool force, const juce::String& onlyFormat, std::function<void(const juce::String&)> progress, std::function<void()> done);
+    // `progress(done, total)` is reported on the message thread.
+    void scanAsync(bool force, const juce::String& onlyFormat, std::function<void(int done, int total)> progress, std::function<void()> done);
     bool scanning() const { return scanning_.load(); }
 
-    using Callback = std::function<void(std::unique_ptr<juce::AudioPluginInstance>, const juce::String&)>;
+    // The error is PluginIntelOnly for a plug-in with no Apple Silicon code; otherwise PluginLoad with the plug-in's own message.
+    using Callback = std::function<void(std::unique_ptr<juce::AudioPluginInstance>, const Error&)>;
     void instantiate(const juce::PluginDescription& d, double sampleRate, int blockSize, Callback cb);
+    // Synchronous: a second instance of a plug-in already known to load (message thread only).
+    std::unique_ptr<juce::AudioPluginInstance> instantiateNow(const juce::PluginDescription& d, double sampleRate, int blockSize);
+    // True when the file at the plug-in's path has no arm64 code; AUs found in the system registry have no path and pass.
+    static bool intelOnly(const juce::PluginDescription& d);
 
     void save();
 

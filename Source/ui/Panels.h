@@ -25,7 +25,7 @@ public:
 // Settings in their own window, one page per section.
 class SettingsWindow : public juce::DocumentWindow {
 public:
-    enum Page { General, Audio, Listen, Meters, Shortcuts, Interface };
+    enum Page { General, Audio, Listen, Meters, Shortcuts, Interface, Advanced };
     explicit SettingsWindow(app::Core& c);
     void closeButtonPressed() override { setVisible(false); }
     void show(int page = -1);

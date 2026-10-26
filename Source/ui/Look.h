@@ -6,17 +6,24 @@ namespace zh::ui {
 
 // Colour tokens of the design system ("Sistema visual" board).
 namespace pal {
-inline const juce::Colour bg{0xff0e1013}, bar{0xff111317}, panel{0xff121418}, control{0xff1a1d22}, slot{0xff171a1f};
-inline const juce::Colour well{0xff0a0b0d}, track{0xff262a31}, meterBg{0xff1a1e24}, navOn{0xff1f242b};
-inline const juce::Colour edge{0xff1c2026}, panelLine{0xff1e2228}, line{0xff23272e}, ctlLine{0xff2a2f37}, slotLine{0xff22262d};
-inline const juce::Colour text{0xffe7e9ec}, strong{0xffeef0f2}, soft{0xffc3c8cf}, dim{0xffaeb4bd}, muted{0xff8b929c};
-inline const juce::Colour faint{0xff7f8691}, fainter{0xff5b626c}, handle{0xff4a505a};
-inline const juce::Colour accent{0xff5cc8e6}, onAccent{0xff04212a}, accentSoft{0xff8fd8ee};
-inline const juce::Colour green{0xff3fd68a}, swOn{0xff2c8a5c};
-inline const juce::Colour altered{0xfff5c542}, onAltered{0xff231a00};
-inline const juce::Colour warn{0xfff5b544}, warnDim{0xffb08a45}, warnBg{0xff2b2210};
-inline const juce::Colour danger{0xffff6b6b}, dangerText{0xffff8a8a}, dangerBg{0xff2a1515};
-inline const juce::Colour violet{0xffb6a6f0}, tagBg{0xff1e2a3a}, tagText{0xff8fbfea};
+inline juce::Colour bg{0xff0e1013}, bar{0xff111317}, panel{0xff121418}, control{0xff1a1d22}, slot{0xff171a1f};
+inline juce::Colour well{0xff0a0b0d}, track{0xff262a31}, meterBg{0xff1a1e24}, navOn{0xff1f242b};
+inline juce::Colour edge{0xff1c2026}, panelLine{0xff1e2228}, line{0xff23272e}, ctlLine{0xff2a2f37}, slotLine{0xff22262d};
+inline juce::Colour text{0xffe7e9ec}, strong{0xffeef0f2}, soft{0xffc3c8cf}, dim{0xffaeb4bd}, muted{0xff8b929c};
+inline juce::Colour faint{0xff7f8691}, fainter{0xff5b626c}, handle{0xff4a505a};
+inline juce::Colour accent{0xff5cc8e6}, onAccent{0xff04212a}, accentSoft{0xff8fd8ee};
+inline juce::Colour green{0xff3fd68a}, swOn{0xff2c8a5c};
+inline juce::Colour altered{0xfff5c542}, onAltered{0xff231a00};
+inline juce::Colour warn{0xfff5b544}, warnDim{0xffb08a45}, warnBg{0xff2b2210};
+inline juce::Colour danger{0xffff6b6b}, dangerText{0xffff8a8a}, dangerBg{0xff2a1515};
+inline juce::Colour violet{0xffb6a6f0}, tagBg{0xff1e2a3a}, tagText{0xff8fbfea};
+
+// Light theme. The palette is written for the dark one; the light one is derived from it by turning the lightness of every
+// colour around (hue and saturation stay), so both come from one set of numbers and a new token is never "forgotten" in one of
+// them. setLight() reassigns every token above; colours that are written as literals go through themed().
+void setLight(bool light);
+bool isLight();
+juce::Colour themed(juce::Colour dark);
 }  // namespace pal
 
 // Geist and Geist Mono, embedded. Sizes are CSS pixels (em), as in the design.
@@ -53,14 +60,9 @@ inline constexpr const char* layers = "M12 3 3 8l9 5 9-5-9-5zM3 13l9 5 9-5";
 inline constexpr const char* keyboard = "M3 6h18v12H3zM7 10h.01M11 10h.01M15 10h.01M7 14h10";
 inline constexpr const char* mic = "M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM5 11a7 7 0 0 0 14 0M12 18v3";
 inline constexpr const char* grid = "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z";
-inline constexpr const char* x = "M17.8 3h3.1l-6.8 7.7L22 21h-6.2l-4.9-6.3L5.3 21H2.2l7.3-8.3L1.9 3h6.4l4.4 5.8L17.8 3zm-1.1 16.2h1.7L7.4 4.7H5.6l11.1 14.5z";
-inline constexpr const char* instagram = "M7 3h10a4 4 0 0 1 4 4v10a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4V7a4 4 0 0 1 4-4zM12 8a4 4 0 1 0 0 8a4 4 0 1 0 0-8M17.5 6.5h.01";
 inline constexpr const char* message = "M21 12a8 8 0 0 1-11.8 7L3 21l2-6.2A8 8 0 1 1 21 12z";
 }  // namespace icons
 
-// Where users can write to the author.
-inline constexpr const char* kFeedbackX = "https://x.com/jorge_galician";
-inline constexpr const char* kFeedbackInstagram = "https://www.instagram.com/jorge.galician/";
 
 // Rounded panel of the main window.
 void panelBox(juce::Graphics& g, juce::Rectangle<int> r, juce::Colour fill = pal::panel, juce::Colour border = pal::panelLine, float radius = 12.f);
@@ -73,11 +75,15 @@ void dashedBox(juce::Graphics& g, juce::Rectangle<float> r, juce::Colour c, floa
 void setKind(juce::Button& b, const char* kind);
 inline void makePrimary(juce::Button& b) { setKind(b, "primary"); }
 inline void makeGhost(juce::Button& b) { setKind(b, "ghost"); }
-int buttonWidth(juce::TextButton& b);   // natural width for its text, icon and padding
+int buttonWidth(juce::TextButton& b);
+
+// Gives every button without a name (icon-only ones) its tooltip as its accessible name, so VoiceOver can read it.
+void nameButtons(juce::Component& root);   // natural width for its text, icon and padding
 
 class Look : public juce::LookAndFeel_V4 {
 public:
     Look();
+    void refreshColours();   // after the palette changed (light / dark)
 
     juce::Typeface::Ptr getTypefaceForFont(const juce::Font&) override;
     void drawButtonBackground(juce::Graphics&, juce::Button&, const juce::Colour&, bool highlighted, bool down) override;

@@ -6,27 +6,13 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <cctype>
 #include <cerrno>
 #include <cstring>
 
 namespace zh::control {
 
 namespace {
-
-std::string urlDecode(const std::string& s) {
-    std::string out;
-    for (size_t i = 0; i < s.size(); ++i) {
-        if (s[i] == '%' && i + 2 < s.size() + 0 && std::isxdigit((unsigned char)s[i + 1]) && std::isxdigit((unsigned char)s[i + 2])) {
-            out += char(std::stoi(s.substr(i + 1, 2), nullptr, 16));
-            i += 2;
-        } else if (s[i] == '+') {
-            out += ' ';
-        } else {
-            out += s[i];
-        }
-    }
-    return out;
-}
 
 const char* reason(int status) {
     switch (status) {
@@ -42,11 +28,12 @@ const char* reason(int status) {
 
 HttpServer::~HttpServer() { stop(); }
 
-std::string HttpServer::start(int port, Handler handler) {
+Error HttpServer::start(int port, Handler handler) {
     stop();
     handler_ = std::move(handler);
+    port_ = port;
     listenFd_ = ::socket(AF_INET, SOCK_STREAM, 0);
-    if (listenFd_ < 0) return "no se pudo crear el socket";
+    if (listenFd_ < 0) return Error{Err::SocketCreate};
     int yes = 1;
     setsockopt(listenFd_, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof yes);
     sockaddr_in addr{};
@@ -54,7 +41,7 @@ std::string HttpServer::start(int port, Handler handler) {
     addr.sin_port = htons(uint16_t(port));
     addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);   // never reachable from the network
     if (::bind(listenFd_, reinterpret_cast<sockaddr*>(&addr), sizeof addr) != 0 || ::listen(listenFd_, 16) != 0) {
-        std::string err = std::string("no se pudo abrir 127.0.0.1:") + std::to_string(port) + " (" + std::strerror(errno) + ")";
+        Error err{Err::PortOpen, "127.0.0.1:" + std::to_string(port) + ", " + std::strerror(errno)};
         ::close(listenFd_);
         listenFd_ = -1;
         return err;
@@ -93,31 +80,15 @@ void HttpServer::serve(int fd) {
         req.append(buf, size_t(n));
     }
     HttpResponse res;
-    HttpRequest r;
-    size_t eol = req.find("\r\n");
-    std::string line = eol == std::string::npos ? req : req.substr(0, eol);
-    size_t s1 = line.find(' '), s2 = line.find(' ', s1 + 1);
-    if (s1 == std::string::npos || s2 == std::string::npos) {
+    const ParsedRequest parsed = parseRequest(req);
+    if (!parsed.ok) {
         res.status = 400;
         res.body = "{\"error\":\"bad request\"}";
+    } else if (!hostAllowed(parsed.request.host, port_)) {
+        res.status = 403;
+        res.body = "{\"error\":\"host\"}";
     } else {
-        r.method = line.substr(0, s1);
-        std::string target = line.substr(s1 + 1, s2 - s1 - 1);
-        size_t q = target.find('?');
-        r.path = urlDecode(target.substr(0, q));
-        if (q != std::string::npos) {
-            std::string qs = target.substr(q + 1);
-            size_t pos = 0;
-            while (pos <= qs.size()) {
-                size_t amp = qs.find('&', pos);
-                std::string kv = qs.substr(pos, amp == std::string::npos ? std::string::npos : amp - pos);
-                size_t eq = kv.find('=');
-                if (!kv.empty()) r.query[urlDecode(kv.substr(0, eq))] = eq == std::string::npos ? "" : urlDecode(kv.substr(eq + 1));
-                if (amp == std::string::npos) break;
-                pos = amp + 1;
-            }
-        }
-        res = handler_(r);
+        res = handler_(parsed.request);
     }
     std::string out = "HTTP/1.1 " + std::to_string(res.status) + " " + reason(res.status) + "\r\nContent-Type: " + res.contentType +
                       "; charset=utf-8\r\nContent-Length: " + std::to_string(res.body.size()) +

@@ -7,6 +7,8 @@
 #include <string>
 #include <vector>
 
+#include "common/Error.h"
+
 namespace zh::engine {
 
 // What a plugin sees when it asks the host about transport: a stopped transport at a fixed tempo.
@@ -30,11 +32,19 @@ public:
     std::atomic<double> rate{48000.0};
 };
 
+// How the stereo mix is presented to a plug-in. Most effects take a stereo pair. Mono-only ones are run twice, one
+// instance for each side (dual mono), so the stereo image survives; mono-in / stereo-out and stereo-in / mono-out ones
+// get the mix folded down or the mono output spread over both sides.
+enum class Layout { Stereo, DualMono, MonoToStereo, StereoToMono };
+
 // One plugin in the chain. Everything the audio thread touches is either atomic or only ever touched by it.
 struct Slot {
     int id = 0;
     juce::PluginDescription description;
     std::unique_ptr<juce::AudioPluginInstance> plugin;
+    std::unique_ptr<juce::AudioPluginInstance> plugin2;   // the right-hand instance of a dual-mono plug-in
+    std::unique_ptr<juce::AudioProcessorListener> mirror;  // keeps plugin2's parameters equal to plugin's
+    Layout layout = Layout::Stereo;
     std::string name;
     std::string alias;   // user-chosen label; empty = show the plugin's own name (message thread only)
 
@@ -44,13 +54,16 @@ struct Slot {
 
     // Audio thread only.
     float wet = 1.f;                      // 0 = bypassed (plugin skipped), 1 = fully processed
-    juce::AudioBuffer<float> work;
-    juce::MidiBuffer midi;
+    juce::AudioBuffer<float> work, work2;
+    juce::MidiBuffer midi, midi2;
     int maxBlock = 0;
+    uint32_t workgroupSeen = 0;   // the audio workgroup this plug-in was last told about
     double preparedRate = 0;   // rate of the last prepare(); an idle cached slot is re-prepared if the rate moved
 
-    // Message thread, with the engine stopped. Returns an empty string on success.
-    std::string prepare(double sampleRate, int maxBlockSize);
+    // Message thread, with the engine stopped. Chooses the layout (stereo, else mono variants); no error on success.
+    // A dual-mono plug-in is ready only once `plugin2` exists (Core creates it) and has been prepared with preparePair().
+    Error prepare(double sampleRate, int maxBlockSize);
+    Error preparePair(double sampleRate, int maxBlockSize);   // plugin2 of a dual-mono slot
     void release();
 };
 

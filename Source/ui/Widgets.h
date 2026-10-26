@@ -6,6 +6,35 @@
 
 namespace zh::ui {
 
+// ---- accessibility (VoiceOver): the custom controls draw themselves, so they describe themselves here.
+namespace a11y {
+// A numeric value shown as a slider.
+struct NumericValue : public juce::AccessibilityValueInterface {
+    std::function<double()> get;
+    std::function<void(double)> set;
+    std::function<juce::String(double)> text;
+    juce::Range<double> range;
+    NumericValue(juce::Range<double> r, std::function<double()> g, std::function<void(double)> s, std::function<juce::String(double)> t)
+        : get(std::move(g)), set(std::move(s)), text(std::move(t)), range(r) {}
+    bool isReadOnly() const override { return false; }
+    double getCurrentValue() const override { return get(); }
+    void setValue(double v) override { set(juce::jlimit(range.getStart(), range.getEnd(), v)); }
+    juce::String getCurrentValueAsString() const override { return text(get()); }
+    void setValueAsString(const juce::String& s) override { set(juce::jlimit(range.getStart(), range.getEnd(), s.getDoubleValue())); }
+    AccessibleValueRange getRange() const override { return {{range.getStart(), range.getEnd()}, 0.5}; }
+};
+// A choice among labelled items.
+struct ChoiceValue : public juce::AccessibilityTextValueInterface {
+    std::function<juce::StringArray()> items;
+    std::function<int()> selected;
+    std::function<void(int)> choose;
+    ChoiceValue(std::function<juce::StringArray()> i, std::function<int()> s, std::function<void(int)> c) : items(std::move(i)), selected(std::move(s)), choose(std::move(c)) {}
+    bool isReadOnly() const override { return false; }
+    juce::String getCurrentValueAsString() const override { auto a = items(); const int i = selected(); return i >= 0 && i < a.size() ? a[i] : juce::String(); }
+    void setValueAsString(const juce::String& v) override { const int i = items().indexOf(v); if (i >= 0) choose(i); }
+};
+}  // namespace a11y
+
 // Segmented control (".seg"): a dark well with buttons; the selected one is lighter, or amber in "solo" style.
 class Seg : public juce::Component, public juce::SettableTooltipClient {
 public:
@@ -48,7 +77,7 @@ public:
                 g.setColour(pal::control);
                 g.fillRoundedRectangle(b, 5.f);
             }
-            g.setColour(solo ? pal::onAltered : on ? juce::Colours::white : pal::dim);
+            g.setColour(solo ? pal::onAltered : on ? pal::strong : pal::dim);
             g.setFont(style == Style::Mono ? fonts::mono(fontPx, 500) : fonts::sans(fontPx, solo ? 600 : 500));
             g.drawText(items[i], rects[size_t(i)], juce::Justification::centred, false);
         }
@@ -63,6 +92,11 @@ public:
     juce::String getTooltip() override {
         const int i = indexAt(getMouseXYRelative());
         return i >= 0 && i < tips.size() ? tips[i] : juce::String();
+    }
+    std::unique_ptr<juce::AccessibilityHandler> createAccessibilityHandler() override {
+        return std::make_unique<juce::AccessibilityHandler>(*this, juce::AccessibilityRole::comboBox, juce::AccessibilityActions{},
+            juce::AccessibilityHandler::Interfaces{std::make_unique<a11y::ChoiceValue>([this] { return items; }, [this] { return selected; },
+                                                                                       [this](int i) { selected = i; repaint(); if (onClick) onClick(i); })});
     }
 
 private:
@@ -93,6 +127,7 @@ private:
     bool fill = false;
     float fontPx = 13.f;
 };
+
 
 // App volume: 4 px track, cyan fill, unity mark at 80 %, white thumb. Double click returns to 0 dB.
 class GainSlider : public juce::Component {
@@ -147,6 +182,12 @@ public:
     void mouseUp(const juce::MouseEvent&) override { dragging = false; }
     void mouseDoubleClick(const juce::MouseEvent&) override { set(0.f); }
     void mouseWheelMove(const juce::MouseEvent&, const juce::MouseWheelDetails& w) override { set(db + (w.deltaY > 0 ? 0.5f : -0.5f)); }
+    std::unique_ptr<juce::AccessibilityHandler> createAccessibilityHandler() override {
+        return std::make_unique<juce::AccessibilityHandler>(*this, juce::AccessibilityRole::slider, juce::AccessibilityActions{},
+            juce::AccessibilityHandler::Interfaces{std::make_unique<a11y::NumericValue>(juce::Range<double>(minDb, maxDb), [this] { return double(db); },
+                                                                                       [this](double v) { set(float(v)); },
+                                                                                       [](double v) { return juce::String(v, 1) + " dB"; })});
+    }
     bool keyPressed(const juce::KeyPress& k) override {
         if (k.getKeyCode() == juce::KeyPress::leftKey || k.getKeyCode() == juce::KeyPress::downKey) { set(db - 0.5f); return true; }
         if (k.getKeyCode() == juce::KeyPress::rightKey || k.getKeyCode() == juce::KeyPress::upKey) { set(db + 0.5f); return true; }
@@ -178,9 +219,9 @@ public:
     void setState(State s) { if (s != state) { state = s; repaint(); } }
     void paintButton(juce::Graphics& g, bool over, bool) override {
         auto r = getLocalBounds().toFloat().withSizeKeepingCentre(30.f, 30.f);
-        juce::Colour fill(0xff15181c), border(0xff2e333b), fg = pal::fainter;
-        if (state == State::On) { fill = juce::Colour(0xff10241a); border = juce::Colour(0xff2a5a43); fg = pal::green; }
-        if (state == State::Error) { fill = juce::Colour(0xff241212); border = juce::Colour(0xff5a2a2a); fg = juce::Colour(0xffff7a7a); }
+        juce::Colour fill = pal::themed(juce::Colour(0xff15181c)), border = pal::themed(juce::Colour(0xff2e333b)), fg = pal::fainter;
+        if (state == State::On) { fill = pal::themed(juce::Colour(0xff10241a)); border = pal::themed(juce::Colour(0xff2a5a43)); fg = pal::green; }
+        if (state == State::Error) { fill = pal::themed(juce::Colour(0xff241212)); border = pal::themed(juce::Colour(0xff5a2a2a)); fg = pal::themed(juce::Colour(0xffff7a7a)); }
         if (state == State::On) {
             g.setColour(pal::green.withAlpha(0.08f));
             g.fillEllipse(r.expanded(3.f));

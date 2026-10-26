@@ -1,8 +1,11 @@
 #include "PluginHost.h"
 
+#include "platform/Platform.h"
+
 #include <AudioToolbox/AudioToolbox.h>
 #include <sys/resource.h>
 
+#include <algorithm>
 #include <thread>
 
 namespace zh::hosting {
@@ -18,7 +21,7 @@ void addFormats(juce::AudioPluginFormatManager& m) {
 
 class PluginHost::ScanThread : public juce::Thread {
 public:
-    ScanThread(PluginHost& h, bool force, juce::String onlyFormat, std::function<void(const juce::String&)> progress, std::function<void()> done)
+    ScanThread(PluginHost& h, bool force, juce::String onlyFormat, std::function<void(int, int)> progress, std::function<void()> done)
         : juce::Thread("plugin scan"), host(h), force(force), onlyFormat(std::move(onlyFormat)), progress(std::move(progress)), done(std::move(done)) {}
 
     ~ScanThread() override { stopThread(120000); }
@@ -54,8 +57,8 @@ public:
 
         auto report = [&] {
             if (!progress) return;
-            juce::String msg = "Escaneando plugins: " + juce::String(finished.load()) + " / " + juce::String(total);
-            juce::MessageManager::callAsync([p = progress, msg] { p(msg); });
+            const int doneNow = int(finished.load()), totalNow = int(total);
+            juce::MessageManager::callAsync([p = progress, doneNow, totalNow] { p(doneNow, totalNow); });
         };
 
         auto worker = [&](int n) {
@@ -143,7 +146,7 @@ public:
     PluginHost& host;
     bool force;
     juce::String onlyFormat;
-    std::function<void(const juce::String&)> progress;
+    std::function<void(int, int)> progress;
     std::function<void()> done;
 };
 
@@ -166,7 +169,7 @@ juce::Array<juce::PluginDescription> PluginHost::effects() const {
     return out;
 }
 
-void PluginHost::scanAsync(bool force, const juce::String& onlyFormat, std::function<void(const juce::String&)> progress, std::function<void()> done) {
+void PluginHost::scanAsync(bool force, const juce::String& onlyFormat, std::function<void(int, int)> progress, std::function<void()> done) {
     if (scanning_.exchange(true)) return;
     thread_.reset();
     thread_ = std::make_unique<ScanThread>(*this, force, onlyFormat, std::move(progress), std::move(done));
@@ -217,9 +220,30 @@ int PluginHost::quickListAudioUnits() {
     return added;
 }
 
+bool PluginHost::intelOnly(const juce::PluginDescription& d) {
+    // Only plug-ins that live in a bundle on disk can be asked: VST3 and AU bundles. The architectures come from the
+    // bundle's executable, so a plug-in that is universal or arm64 passes and one that is x86_64 only is told apart.
+    const juce::File f(d.fileOrIdentifier);
+    if (!d.fileOrIdentifier.startsWithChar('/') || !f.exists()) return false;
+    const auto archs = platform::bundleArchitectures(f.getFullPathName().toStdString());
+    if (archs.empty()) return false;
+    return std::find(archs.begin(), archs.end(), std::string("arm64")) == archs.end();
+}
+
 void PluginHost::instantiate(const juce::PluginDescription& d, double sampleRate, int blockSize, Callback cb) {
+    if (intelOnly(d)) {
+        juce::MessageManager::callAsync([cb = std::move(cb), name = d.name.toStdString()] { cb(nullptr, Error{Err::PluginIntelOnly, name}); });
+        return;
+    }
     formats_.createPluginInstanceAsync(d, sampleRate, blockSize,
-        [cb = std::move(cb)](std::unique_ptr<juce::AudioPluginInstance> p, const juce::String& err) { cb(std::move(p), err); });
+        [cb = std::move(cb)](std::unique_ptr<juce::AudioPluginInstance> p, const juce::String& err) {
+            cb(std::move(p), p ? Error{} : Error{Err::PluginLoad, err.toStdString()});
+        });
+}
+
+std::unique_ptr<juce::AudioPluginInstance> PluginHost::instantiateNow(const juce::PluginDescription& d, double sampleRate, int blockSize) {
+    juce::String err;
+    return formats_.createPluginInstance(d, sampleRate, blockSize, err);
 }
 
 void PluginHost::save() {
@@ -243,7 +267,10 @@ int PluginHost::runScanChild(const juce::StringArray& args) {
     for (int i = 0; i < ids.size(); ++i) {
         progress.replaceWithText(juce::String(i));   // written before the risky call, so the parent knows who crashed
         juce::OwnedArray<juce::PluginDescription> found;
-        fmt->findAllTypesForFile(found, ids[i]);
+        // An Intel-only plug-in cannot be loaded into this arm64 process: say so instead of letting the load fail (or crash).
+        const auto archs = platform::bundleArchitectures(ids[i].toStdString());
+        const bool intel = !archs.empty() && std::find(archs.begin(), archs.end(), std::string("arm64")) == archs.end();
+        if (!intel) fmt->findAllTypesForFile(found, ids[i]);
         juce::XmlElement root("PLUGINS");
         for (auto* d : found) root.addChildElement(d->createXml().release());
         root.writeTo(outDir.getChildFile(juce::String(i) + ".xml"));

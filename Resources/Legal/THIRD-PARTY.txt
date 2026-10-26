@@ -1,0 +1,8 @@
+ZERO HIJACK - THIRD-PARTY SOFTWARE
+
+JUCE 8.0.15 - https://juce.com - used under the licence terms the author holds for it (JUCE is available under AGPLv3 or a
+  commercial licence). Includes components under their own licences; see the JUCE distribution.
+Geist and Geist Mono fonts - SIL Open Font License 1.1 (see below / Resources/Fonts/OFL.txt).
+Apple frameworks (CoreAudio, AppKit, ServiceManagement, Security) - provided by macOS.
+
+The full text of the SIL Open Font License is in the app's source tree at Resources/Fonts/OFL.txt.

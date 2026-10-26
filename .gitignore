@@ -3,3 +3,5 @@ ThirdParty/
 *.xcodeproj
 .DS_Store
 latency-results.csv
+dist/
+build-release/

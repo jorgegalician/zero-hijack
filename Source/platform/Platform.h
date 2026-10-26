@@ -4,6 +4,8 @@
 #include <string>
 #include <vector>
 
+#include "common/Error.h"
+
 namespace zh::platform {
 
 // An app that is currently producing audio, and where that audio is going.
@@ -17,7 +19,9 @@ struct AudioApp {
     std::string otherDevice;     // any other output device name (built-in speakers, HDMI, ...)
 };
 
-std::vector<AudioApp> runningAudioApps(const std::string& interfaceNeedle);
+// `interfaceUID`: the UID of the output device the chain plays through (the audio of apps that bypass Zero Hijack and go
+// straight to it is reported as `viaInterface`).
+std::vector<AudioApp> runningAudioApps(const std::string& interfaceUID);
 
 // Apps open right now that show in the Dock: candidates to pin in the volume list.
 struct NamedApp { std::string name, bundleID; };
@@ -38,7 +42,10 @@ void setReopenHandler(std::function<void()> handler);
 bool systemIsShuttingDown();
 
 // Window chrome of the design: the title bar is transparent and the content (which draws its own title) extends under it.
-void styleWindow(void* nativeView);
+void styleWindow(void* nativeView, bool light, unsigned backgroundARGB);
+
+// True when macOS is in dark appearance.
+bool systemPrefersDark();
 
 // Lets the window be moved from content that stands in for its title bar: call on mouse down there.
 // A double click zooms the window, as the native title bar does.
@@ -47,7 +54,42 @@ void dragWindow(void* nativeView, bool doubleClick);
 // Opens the Shortcuts app.
 void openShortcutsApp();
 
+// Launch at login. Enabled, it registers a login agent that also relaunches the app if it quits abnormally (a crash, a
+// kill): a normal quit stays quit. Falls back to a plain login item if the agent cannot be registered.
 bool launchAtLogin();
-std::string setLaunchAtLogin(bool enabled);   // empty on success, otherwise a message
+Error setLaunchAtLogin(bool enabled);
+
+// True when this run was started by the system at login (not by the user opening the app).
+bool launchedAtLogin();
+
+// Cryptographically random bytes as lower-case hex (2 * `bytes` characters).
+std::string randomToken(size_t bytes);
+
+// Called when the Mac goes to sleep / wakes up.
+void setPowerHandlers(std::function<void()> willSleep, std::function<void()> didWake);
+
+// Architectures of the executable inside a bundle (plug-in, app): "arm64", "x86_64". Empty if it is not a bundle.
+std::vector<std::string> bundleArchitectures(const std::string& path);
+
+// The driver that travels inside the app (empty if this build has none) and what is installed on the system.
+std::string bundledDriverPath();
+std::string installedDriverVersion();   // "none" when absent
+
+// Runs shell commands as root behind the system's administrator prompt. No error on success; a cancelled prompt is an error.
+Error runAsAdministrator(const std::string& shellCommands);
+void moveAppToTrash();
+
+// Decimal separator of the user's region ("." or ","), thousands grouping excluded.
+std::string decimalSeparator();
+
+// Small HTTPS GET for the update check. The callback may run on any thread.
+std::string updateManifestURL();   // "" when this build has none
+void fetchText(const std::string& url, std::function<void(bool ok, const std::string& body)> done);
+
+// Places a text on the pasteboard.
+void copyToPasteboard(const std::string& text);
+
+// Opens the folder holding the system's crash reports for Zero Hijack.
+void revealCrashReports();
 
 }  // namespace zh::platform

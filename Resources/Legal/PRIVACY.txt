@@ -1,0 +1,21 @@
+ZERO HIJACK - PRIVACY NOTE
+
+Zero Hijack does not collect, store on a server, or send any data about you or your computer.
+
+What it handles, and where it stays:
+- The audio your Mac plays. It is processed on your Mac, in memory, and written to the output you chose. It is never
+  recorded, saved or transmitted by Zero Hijack. (Plug-ins you load are third-party software with their own behaviour.)
+- Its settings, saved chains and plug-in list, in ~/Library/ZeroHijack on your Mac.
+- The names of the apps that are playing audio, to show per-app volume. They stay on your Mac.
+
+Network use:
+- Only if "Check for updates" is on (Settings > General) and this build has an update address: once a day it downloads a
+  small file that names the latest version. The server operator can see your IP address and the request, as with any download.
+  Nothing about you or your Mac is sent. Turn it off in Settings.
+- The optional local control server listens on 127.0.0.1 only, is off by default, and requires a secret token.
+
+Diagnostics:
+- "Copy diagnostics" (Settings > Advanced) puts a report on your clipboard (versions, devices, driver state, the last five
+  minutes of Zero Hijack's own log). It is sent nowhere unless you paste it into a message yourself.
+
+Contact: see the support page named in the app (Settings > Advanced).

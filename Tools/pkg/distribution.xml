@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<installer-gui-script minSpecVersion="2">
+    <title>Zero Hijack</title>
+    <welcome file="welcome.html" mime-type="text/html"/>
+    <conclusion file="conclusion.html" mime-type="text/html"/>
+    <options customize="never" require-scripts="false" hostArchitectures="arm64"/>
+    <volume-check>
+        <allowed-os-versions><os-version min="15.0"/></allowed-os-versions>
+    </volume-check>
+    <!-- Apple Silicon and macOS 15 or later only: say so before installing, not after. -->
+    <installation-check script="checkHost()"/>
+    <script>
+    function checkHost() {
+        if (system.sysctl('hw.optional.arm64') != '1') {
+            my.result.title = 'Apple Silicon required';
+            my.result.message = 'Zero Hijack runs on Macs with Apple Silicon (M1 or later). It cannot be installed on an Intel Mac.';
+            my.result.type = 'Fatal';
+            return false;
+        }
+        if (system.compareVersions(system.version.ProductVersion, '15.0') &lt; 0) {
+            my.result.title = 'macOS 15 required';
+            my.result.message = 'Zero Hijack needs macOS 15 (Sequoia) or later.';
+            my.result.type = 'Fatal';
+            return false;
+        }
+        return true;
+    }
+    </script>
+    <choices-outline>
+        <line choice="default"><line choice="com.zerohijack.app.pkg"/><line choice="com.zerohijack.driver.pkg"/></line>
+    </choices-outline>
+    <choice id="default"/>
+    <choice id="com.zerohijack.app.pkg" visible="false"><pkg-ref id="com.zerohijack.app.pkg"/></choice>
+    <choice id="com.zerohijack.driver.pkg" visible="false"><pkg-ref id="com.zerohijack.driver.pkg"/></choice>
+    <pkg-ref id="com.zerohijack.app.pkg" version="@VERSION@" onConclusion="none">app.pkg</pkg-ref>
+    <pkg-ref id="com.zerohijack.driver.pkg" version="@VERSION@" onConclusion="none">driver.pkg</pkg-ref>
+</installer-gui-script>

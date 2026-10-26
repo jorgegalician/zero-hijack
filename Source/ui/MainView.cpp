@@ -58,29 +58,26 @@ namespace {
 String deviceShort(const app::Core& core) {
     String n = u8(core.deviceInfo().name);
     if (n.contains(" (")) n = n.upToFirstOccurrenceOf(" (", false, false);
-    return n.isEmpty() ? tr("la interfaz", "the interface") : n;
+    return n.isEmpty() ? tr("the_interface_bc2f") : n;
 }
 
-String pairName(int first) { return tr("Salidas ", "Outputs ") + String(first + 1) + "/" + String(first + 2); }
+String pairName(int first) { return tr("outputs_0f08") + String(first + 1) + "/" + String(first + 2); }
 
-String samplesText(double n) { return String(juce::roundToInt(n)) + tr(" muestras", " samples"); }
+String samplesText(double n) { return String(juce::roundToInt(n)) + tr("samples_fce1"); }
 
 // Asks for a name in a small modal dialog.
 void askText(const String& title, const String& message, const String& initial, std::function<void(String)> done) {
     auto* w = new juce::AlertWindow(title, message, juce::MessageBoxIconType::NoIcon);
     w->addTextEditor("v", initial, {});
-    w->addButton(tr("Guardar", "Save"), 1, juce::KeyPress(juce::KeyPress::returnKey));
-    w->addButton(tr("Cancelar", "Cancel"), 0, juce::KeyPress(juce::KeyPress::escapeKey));
+    w->addButton(tr("save_ad0f"), 1, juce::KeyPress(juce::KeyPress::returnKey));
+    w->addButton(tr("cancel_463a"), 0, juce::KeyPress(juce::KeyPress::escapeKey));
     w->enterModalState(true, juce::ModalCallbackFunction::create([w, done](int r) { if (r == 1) done(w->getTextEditorContents("v")); }), true);
 }
 
 void routingHelp(const String& app) {
-    juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::InfoIcon, tr("Cómo enrutarla", "How to route it"),
-        (app.isEmpty() ? tr("Esas apps", "Those apps") : app) +
-        tr(" tienen elegida otra salida de audio. En sus ajustes de audio elige «Zero Hijack» como salida (o «Predeterminada del sistema») "
-           "y su sonido pasará por la cadena.",
-           " use a different audio output. In their audio settings choose “Zero Hijack” as the output (or “System default”) "
-           "and their sound will go through the chain."));
+    juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::InfoIcon, tr("how_to_route_it_df6b"),
+        (app.isEmpty() ? tr("those_apps_038c") : app) +
+        tr("use_a_different_audio_output_4b0b"));
 }
 
 // ================================================================== header
@@ -89,12 +86,11 @@ void routingHelp(const String& app) {
 class OutputLatencyInfo : public juce::Component {
 public:
     OutputLatencyInfo(const engine::DeviceInfo& i, bool samples) : info(i), showSamples(samples) {
-        rows = {{tr("Margen de seguridad", "Safety offset"), i.safetyOffset},
-                {tr("Dispositivo", "Device"), i.latency},
-                {tr("Stream", "Stream"), i.streamLatency}};
-        note = tr("Valores que declara el fabricante. Puede no incluir la conversión DA.",
-                  "Values the manufacturer declares. May not include DA conversion.");
-        if (i.bluetooth) note = tr("Bluetooth: estimación del códec; varía con la conexión.", "Bluetooth: codec estimate; varies with the connection.");
+        rows = {{tr("safety_offset_57b0"), i.safetyOffset},
+                {tr("device_276e"), i.latency},
+                {tr("stream_fcea"), i.streamLatency}};
+        note = tr("values_the_manufacturer_declares_44fc");
+        if (i.bluetooth) note = tr("bluetooth_codec_estimate_varies_2da0");
         setSize(300, 36 + int(rows.size()) * 22 + 14 + 34);
     }
 
@@ -105,32 +101,32 @@ public:
         uint32_t total = 0;
         for (auto& row : rows) total += row.frames;
         auto head = r.removeFromTop(20);
-        g.setColour(juce::Colour(0xffe6e9ed));
+        g.setColour(themed(juce::Colour(0xffe6e9ed)));
         g.setFont(fonts::sans(13.f, 600));
-        g.drawText(tr("Salida · ", "Output · ") + shortDevice(String(info.name)), head, juce::Justification::centredLeft, true);
+        g.drawText(tr("output_f451") + shortDevice(String(info.name)), head, juce::Justification::centredLeft, true);
         g.setFont(fonts::mono(13.f, 600));
         g.drawText(ms(total), head, juce::Justification::centredRight);
         r.removeFromTop(6);
-        g.setColour(juce::Colour(0xff2e333b));
+        g.setColour(themed(juce::Colour(0xff2e333b)));
         g.fillRect(r.removeFromTop(1));
         r.removeFromTop(4);
         for (auto& row : rows) {
             auto line = r.removeFromTop(22);
-            g.setColour(juce::Colour(0xffc9ced5));
+            g.setColour(themed(juce::Colour(0xffc9ced5)));
             g.setFont(fonts::sans(12.5f));
             g.drawText(row.name, line, juce::Justification::centredLeft);
             g.setFont(fonts::mono(12.f));
             g.drawText(ms(row.frames), line.removeFromRight(70), juce::Justification::centredRight);
             if (showSamples) {
-                g.setColour(juce::Colour(0xff8a919b));
+                g.setColour(themed(juce::Colour(0xff8a919b)));
                 g.drawText(samplesText(row.frames), line.removeFromRight(100), juce::Justification::centredRight);
             }
         }
         r.removeFromTop(4);
-        g.setColour(juce::Colour(0xff2e333b));
+        g.setColour(themed(juce::Colour(0xff2e333b)));
         g.fillRect(r.removeFromTop(1));
         r.removeFromTop(6);
-        g.setColour(juce::Colour(0xff8a919b));
+        g.setColour(themed(juce::Colour(0xff8a919b)));
         g.setFont(fonts::sans(11.5f));
         g.drawFittedText(note, r, juce::Justification::topLeft, 2, 1.f);
     }
@@ -177,25 +173,23 @@ public:
         rate = info.sampleRate > 0 ? info.sampleRate : 48000.0;
         device = core.statusLine();
         running = core.running();
-        detail = running ? fmtRate(rate) + u8(" · ") + String(info.bufferFrames) + tr(" muestras", " samples") : String();
+        detail = running ? fmtRate(rate) + u8(" · ") + String(info.bufferFrames) + tr("samples_fce1") : String();
         chainSamples = core.totalLatencySamples();
         driverSamples = core.driverAddedFrames();
         bufferSamples = running ? info.bufferFrames : 0;
         outputSamples = running ? info.safetyOffset + info.latency + info.streamLatency : 0;
         late = core.engine().health().late.load();
         bypassOn = core.bypass();
-        settings.setTooltip(tr("Ajustes", "Settings"));
-        cutsHit.setVisible(prefs.latencyBreakdown);
-        outputHit.setVisible(prefs.latencyBreakdown);
-        outputHit.setTooltip(tr("Latencia que declara la salida de audio. Pulsa para ver el desglose.",
-                                "Latency the audio output declares. Click for the breakdown."));
-        cutsHit.setTooltip(tr("Cortes: veces que el audio llegó tarde a la interfaz. Pulsa para ponerlo a cero.",
-                              "Dropouts: times audio reached the interface late. Click to reset."));
-        bypass.setTooltip(tr("El audio pasa sin plugins y sin su latencia", "Audio passes without plug-ins and without their latency"));
-        deviceHit.setTooltip(tr("Salida de audio y frecuencia de muestreo", "Audio output and sample rate"));
+        settings.setTooltip(tr("settings_257f"));
+        cutsHit.setVisible(breakdown());
+        outputHit.setVisible(breakdown());
+        outputHit.setTooltip(tr("latency_the_audio_output_declare_4f4a"));
+        cutsHit.setTooltip(tr("dropouts_times_audio_reached_the_56a6"));
+        bypass.setTooltip(tr("audio_passes_without_plug_ins_0eec"));
+        deviceHit.setTooltip(tr("audio_output_and_sample_rate_111a"));
         preferred = core.preferredDevice();
         onFallback = running && !core.activeDevice().startsWith(preferred) && preferred.isNotEmpty();
-        if (onFallback) detail = shortName(preferred) + tr(" no está · suena aquí", " isn't there · playing here");
+        if (onFallback) detail = shortName(preferred) + tr("isn_t_there_playing_here_b627");
         resized();
         repaint();
     }
@@ -224,7 +218,7 @@ public:
         }
 
         const double added = chainSamples + driverSamples, total = core.totalFrames();
-        if (prefs.latencyBreakdown) {
+        if (breakdown()) {
             int x = statsArea.getX();
             auto stat = [&](const String& cap, const String& v, const String& unit, juce::Colour c, bool big) {
                 const int w = big ? 96 : 72;
@@ -242,10 +236,10 @@ public:
                 x += w + 22;
             };
             auto msOnly = [&](double s) { return fmtMs(s, rate).upToLastOccurrenceOf(" ", false, false); };
-            stat(tr("Cadena", "Chain"), msOnly(chainSamples), "ms", text, false);
+            stat(tr("chain_b5a2"), msOnly(chainSamples), "ms", text, false);
             stat("Driver", msOnly(driverSamples), "ms", text, false);
             stat("Buffer", msOnly(bufferSamples), "ms", text, false);
-            stat(tr("Salida", "Output"), msOnly(outputSamples), "ms", text, false);
+            stat(tr("output_c3c5"), msOnly(outputSamples), "ms", text, false);
             {   // dotted underline: this figure opens its breakdown
                 const int vw = textWidth(fonts::mono(15.f, 600), msOnly(outputSamples));
                 const int ux = x - 72 - 22, uy = statsArea.getY() + 43;
@@ -253,9 +247,9 @@ public:
                 for (int dx = 0; dx < vw; dx += 3) g.fillRect(ux + dx, uy, 1, 1);
             }
             stat("Total", msOnly(total), "ms", text, true);
-            stat(tr("Cortes", "Dropouts"), String(late), {}, late > 0 ? dangerText : text, false);
+            stat(tr("dropouts_313a"), String(late), {}, late > 0 ? dangerText : text, false);
         } else {
-            drawLabel(g, tr("Latencia añadida", "Added latency"), latencyArea.withHeight(16), muted, juce::Justification::centredRight);
+            drawLabel(g, tr("added_latency_5085"), latencyArea.withHeight(16), muted, juce::Justification::centredRight);
             const String v = fmtMs(added, rate).upToLastOccurrenceOf(" ", false, false);
             auto vr = latencyArea.withTrimmedTop(18);
             g.setFont(fonts::mono(14.f));
@@ -269,21 +263,23 @@ public:
 
         // Bypass button face (drawn here so the dot and the amber "on" state match the design).
         auto b = bypass.getBounds().toFloat().reduced(0.5f);
-        g.setColour(bypassOn ? warnBg : juce::Colour(0xff15181c));
+        g.setColour(bypassOn ? warnBg : themed(juce::Colour(0xff15181c)));
         g.fillRoundedRectangle(b, 9.f);
-        g.setColour(bypassOn ? warn : juce::Colour(0xff2e333b));
+        g.setColour(bypassOn ? warn : themed(juce::Colour(0xff2e333b)));
         g.drawRoundedRectangle(b, 9.f, 1.f);
         const float dx = b.getX() + 16.f;
-        g.setColour(bypassOn ? warn : juce::Colour(0xff3a3f47));
+        g.setColour(bypassOn ? warn : themed(juce::Colour(0xff3a3f47)));
         g.fillEllipse(dx, b.getCentreY() - 4.f, 8.f, 8.f);
-        g.setColour(bypassOn ? warn : juce::Colour(0xffc9ced5));
+        g.setColour(bypassOn ? warn : themed(juce::Colour(0xffc9ced5)));
         g.setFont(fonts::sans(13.f, 600).withExtraKerningFactor(0.06f));
         g.drawText("BYPASS", juce::Rectangle<float>(dx + 16.f, b.getY(), b.getRight() - dx - 28.f, b.getHeight()), juce::Justification::centredLeft);
     }
 
     void resized() override {
         auto r = getLocalBounds().reduced(20, 0);
-        const bool x = prefs.latencyBreakdown;
+        const bool x = breakdown();
+        cutsHit.setVisible(x);
+        outputHit.setVisible(x);
         statusArea = r.removeFromLeft(260).withSizeKeepingCentre(260, 40);
         deviceHit.setBounds(statusArea);
         settings.setBounds(r.removeFromRight(32).withSizeKeepingCentre(32, 32));
@@ -307,19 +303,22 @@ public:
 
     juce::TextButton settings;
 
+    // On a narrow window the individual figures give way to the total, so the header never overflows.
+    bool breakdown() const { return prefs.latencyBreakdown && getWidth() >= 1100; }
+
     app::Core& core;
     app::UiPrefs prefs;
     static constexpr int kRateBase = 1000;
     void deviceMenu() {
         juce::PopupMenu m;
-        m.addSectionHeader(tr("Salida", "Output"));
+        m.addSectionHeader(tr("output_c3c5"));
         const auto devices = core.outputDevices();
         const String active = core.activeDevice();
         for (size_t i = 0; i < devices.size(); ++i)
             m.addItem(int(i) + 1, devices[i], true, devices[i] == active || (active.isNotEmpty() && devices[i].startsWith(active)));
         const auto rates = running ? core.sampleRates() : std::vector<double>{};
         if (!rates.empty()) {
-            m.addSectionHeader(tr("Frecuencia de muestreo", "Sample rate"));
+            m.addSectionHeader(tr("sample_rate_84e5"));
             for (size_t i = 0; i < rates.size(); ++i) m.addItem(kRateBase + int(i), fmtRate(rates[i]), true, rates[i] == rate);
         }
         m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&deviceHit), [this, devices, rates](int r) {
@@ -364,10 +363,10 @@ public:
         current = core.currentChain();
         modified = core.chainModified() && current.isNotEmpty();
         loading = core.chainLoadStatus();
-        chain.setButtonText(current.isEmpty() ? tr("Cadena sin guardar", "Unsaved chain") : current);
-        chain.setTooltip(tr("Cadenas guardadas: los plugins, su orden y sus ajustes exactos", "Saved chains: the plug-ins, their order and exact settings"));
-        save.setButtonText(current.isEmpty() ? tr("Guardar como…", "Save as…") : tr("Guardar", "Save"));
-        revert.setButtonText(tr("Revertir", "Revert"));
+        chain.setButtonText(current.isEmpty() ? tr("unsaved_chain_e20d") : current);
+        chain.setTooltip(tr("saved_chains_the_plug_ins_849c"));
+        save.setButtonText(current.isEmpty() ? tr("save_as_ac74") : tr("save_ad0f"));
+        revert.setButtonText(tr("revert_cfda"));
         save.setVisible(modified || current.isEmpty());
         revert.setVisible(modified && !compact);
         resized();
@@ -403,7 +402,7 @@ public:
             g.fillEllipse(d);
             if (!compact) {
                 g.setFont(fonts::sans(12.f));
-                g.drawText(tr("Con cambios", "Edited"), stateArea.withTrimmedLeft(12), juce::Justification::centredLeft, true);
+                g.drawText(tr("edited_856c"), stateArea.withTrimmedLeft(12), juce::Justification::centredLeft, true);
             }
         }
     }
@@ -412,7 +411,7 @@ private:
     int chainW() const { return juce::jlimit(180, 260, buttonWidth(const_cast<juce::TextButton&>(chain)) + 10); }
     int stateW() const {
         if (loading.isNotEmpty()) return std::min(240, textWidth(fonts::sans(12.f), loading) + 4);
-        if (modified) return compact ? 8 : textWidth(fonts::sans(12.f), tr("Con cambios", "Edited")) + 14;
+        if (modified) return compact ? 8 : textWidth(fonts::sans(12.f), tr("edited_856c")) + 14;
         return 0;
     }
     void chainMenu() {
@@ -420,34 +419,34 @@ private:
         const auto infos = core.chainInfos();
         for (size_t i = 0; i < infos.size(); ++i)
             m.addItem(int(i) + 1, infos[i].name, true, infos[i].name == current);
-        if (infos.empty()) m.addItem(-10, tr("Aún no hay cadenas guardadas", "No saved chains yet"), false);
+        if (infos.empty()) m.addItem(-10, tr("no_saved_chains_yet_2234"), false);
         m.addSeparator();
-        m.addItem(1002, tr("Nueva cadena vacía", "New empty chain"));
-        m.addItem(1000, tr("Guardar como…", "Save as…"));
-        if (current.isNotEmpty()) m.addItem(1001, tr("Borrar «", "Delete “") + current + tr("»…", "”…"));
+        m.addItem(1002, tr("new_empty_chain_50a7"));
+        m.addItem(1000, tr("save_as_ac74"));
+        if (current.isNotEmpty()) m.addItem(1001, tr("delete_e3d8") + current + tr("text_98e5"));
         m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&chain).withMinimumWidth(chain.getWidth()), [this, infos](int r) {
             if (r > 0 && r <= int(infos.size())) core.loadChain(infos[size_t(r - 1)].name);
             else if (r == 1000) saveAs();
             else if (r == 1002) {
                 if (!modified && !core.slots().empty() && current.isNotEmpty()) { core.newChain(); return; }
                 if (core.slots().empty()) { core.newChain(); return; }
-                juce::AlertWindow::showOkCancelBox(juce::MessageBoxIconType::QuestionIcon, tr("Nueva cadena vacía", "New empty chain"),
-                    current.isEmpty() ? tr("La cadena actual no está guardada y se perderá.", "The current chain isn't saved and will be lost.")
-                                      : tr("Los cambios sin guardar de «", "Unsaved changes to “") + current + tr("» se perderán.", "” will be lost."),
-                    tr("Empezar de cero", "Start over"), tr("Cancelar", "Cancel"), nullptr,
+                juce::AlertWindow::showOkCancelBox(juce::MessageBoxIconType::QuestionIcon, tr("new_empty_chain_50a7"),
+                    current.isEmpty() ? tr("the_current_chain_isn_t_cd2e")
+                                      : tr("unsaved_changes_to_4102") + current + tr("will_be_lost_c8c5"),
+                    tr("start_over_2c53"), tr("cancel_463a"), nullptr,
                     juce::ModalCallbackFunction::create([c = &core](int ok) { if (ok == 1) c->newChain(); }));
             }
             else if (r == 1001) {
                 const String n = current;
-                juce::AlertWindow::showOkCancelBox(juce::MessageBoxIconType::WarningIcon, tr("Borrar cadena", "Delete chain"),
-                    tr("¿Borrar la cadena guardada «", "Delete the saved chain “") + n + tr("»? Los plugins cargados no cambian.", "”? The loaded plug-ins don't change."),
-                    tr("Borrar", "Delete"), tr("Cancelar", "Cancel"), nullptr,
+                juce::AlertWindow::showOkCancelBox(juce::MessageBoxIconType::WarningIcon, tr("delete_chain_f597"),
+                    tr("delete_the_saved_chain_43f5") + n + tr("the_loaded_plug_ins_don_8ff8"),
+                    tr("delete_3875"), tr("cancel_463a"), nullptr,
                     juce::ModalCallbackFunction::create([c = &core, n](int ok) { if (ok == 1) c->deleteChain(n); }));
             }
         });
     }
     void saveAs() {
-        askText(tr("Guardar cadena", "Save chain"), tr("Nombre para esta cadena, por ejemplo «Auriculares DT 990».", "A name for this chain, for example “DT 990 Headphones”."),
+        askText(tr("save_chain_abe3"), tr("a_name_for_this_chain_59c3"),
                 {}, [c = &core](String n) { c->saveChain(n); });
     }
 
@@ -497,17 +496,17 @@ public:
 
     static juce::Colour textColour(Kind k) {
         switch (k) {
-        case Kind::Info: return juce::Colour(0xffbfd9ec);
-        case Kind::Warn: return juce::Colour(0xfff2ddb5);
-        case Kind::Error: return juce::Colour(0xfff4c9c9);
+        case Kind::Info: return themed(juce::Colour(0xffbfd9ec));
+        case Kind::Warn: return themed(juce::Colour(0xfff2ddb5));
+        case Kind::Error: return themed(juce::Colour(0xfff4c9c9));
         default: return soft;
         }
     }
     static juce::Colour boldColour(Kind k) {
         switch (k) {
-        case Kind::Info: return juce::Colour(0xffe5f2fb);
-        case Kind::Warn: return juce::Colour(0xfffff0d2);
-        case Kind::Error: return juce::Colour(0xffffe3e3);
+        case Kind::Info: return themed(juce::Colour(0xffe5f2fb));
+        case Kind::Warn: return themed(juce::Colour(0xfffff0d2));
+        case Kind::Error: return themed(juce::Colour(0xffffe3e3));
         default: return text;
         }
     }
@@ -516,10 +515,10 @@ public:
         juce::Colour fill, border, ic;
         const char* svg = icons::info;
         switch (spec.kind) {
-        case Kind::Info: fill = juce::Colour(0xff0f1a24); border = juce::Colour(0xff1c3346); ic = accent; break;
-        case Kind::Warn: fill = juce::Colour(0xff2a1f0e); border = juce::Colour(0xff4a3818); ic = warn; svg = icons::alert; break;
-        case Kind::Error: fill = juce::Colour(0xff2a1414); border = juce::Colour(0xff4e2424); ic = danger; svg = icons::alert; break;
-        default: fill = juce::Colour(0xff16181c); border = ctlLine; ic = fainter; break;
+        case Kind::Info: fill = themed(juce::Colour(0xff0f1a24)); border = themed(juce::Colour(0xff1c3346)); ic = accent; break;
+        case Kind::Warn: fill = themed(juce::Colour(0xff2a1f0e)); border = themed(juce::Colour(0xff4a3818)); ic = warn; svg = icons::alert; break;
+        case Kind::Error: fill = themed(juce::Colour(0xff2a1414)); border = themed(juce::Colour(0xff4e2424)); ic = danger; svg = icons::alert; break;
+        default: fill = themed(juce::Colour(0xff16181c)); border = ctlLine; ic = fainter; break;
         }
         panelBox(g, getLocalBounds(), fill, border, 9.f);
         auto r = getLocalBounds().withTrimmedLeft(14);
@@ -573,12 +572,12 @@ public:
         addAndMakeVisible(slider);
         makeIconButton(pin, icons::star, 1.8f);
         makeIconButton(mute, icons::speaker, 1.8f);
-        pin.onClick = [this] { core.setAppPinned(row.name, row.bundleID, !row.pinned); };
-        mute.onClick = [this] { core.setAppMuted(row.name, !row.muted); };
+        pin.onClick = [this] { core.setAppPinned(row.key, row.name, row.bundleID, !row.pinned); };
+        mute.onClick = [this] { core.setAppMuted(row.key, !row.muted); };
         slider.onChange = [this](float db) {
             row.gainDb = db;
-            if (row.muted) core.setAppMuted(row.name, false);
-            core.setAppGain(row.name, db);
+            if (row.muted) core.setAppMuted(row.key, false);
+            core.setAppGain(row.key, db);
             repaint();
         };
         slider.setWantsKeyboardFocus(true);
@@ -588,10 +587,10 @@ public:
         row = r;
         pin.getProperties().set("iconFill", r.pinned);
         pin.getProperties().set("textColour", int64_t(r.pinned ? 0xffe7e9ec : 0xff5b626c));
-        pin.setTooltip(r.pinned ? tr("Quitar ", "Unpin ") + r.name + tr(" de fijadas", "") : tr("Fijar ", "Pin ") + r.name);
+        pin.setTooltip(r.pinned ? tr("unpin_c426") + r.name + tr("text_55d8") : tr("pin_8a3e") + r.name);
         mute.getProperties().set("icon", r.muted ? icons::speakerOff : icons::speaker);
         mute.getProperties().set("textColour", int64_t(r.muted ? 0xffff8a8a : 0xff9aa1ab));
-        mute.setTooltip((r.muted ? tr("Quitar silencio de ", "Unmute ") : tr("Silenciar ", "Mute ")) + r.name);
+        mute.setTooltip((r.muted ? tr("unmute_b1da") : tr("mute_2d52")) + r.name);
         slider.setDb(r.muted ? app::Core::kAppMinDb : r.gainDb);
         slider.dimmed = !r.playing;
         if (!showLevel) slider.level = -1.f;
@@ -654,7 +653,7 @@ public:
     }
     void set(const platform::AudioApp& a) {
         app = a;
-        how.setButtonText(tr("Cómo enrutarla", "How to route it"));
+        how.setButtonText(tr("how_to_route_it_df6b"));
         resized();
         repaint();
     }
@@ -674,13 +673,13 @@ public:
         g.drawText(u8(app.name), n.removeFromTop(n.getHeight() / 2 + 2).withTrimmedTop(3), juce::Justification::bottomLeft, true);
         g.setColour(warn.withAlpha(0.85f));
         g.setFont(fonts::sans(11.f));
-        g.drawText(app.viaInterface ? tr("directo a la interfaz", "straight to the interface") : u8(app.otherDevice), n.withTrimmedTop(2), juce::Justification::topLeft, true);
+        g.drawText(app.viaInterface ? tr("straight_to_the_interface_d5d5") : u8(app.otherDevice), n.withTrimmedTop(2), juce::Justification::topLeft, true);
         r.removeFromLeft(10);
         r.setRight(how.getX() - 10);
         g.setColour(muted.withAlpha(0.8f));
         g.setFont(fonts::sans(12.f));
-        g.drawText(app.viaInterface ? tr("No pasa por Zero Hijack: su volumen se ajusta en la propia app", "Doesn't go through Zero Hijack: set its volume in the app itself")
-                                    : tr("No pasa por Zero Hijack", "Doesn't go through Zero Hijack"),
+        g.drawText(app.viaInterface ? tr("doesn_t_go_through_zero_0db5")
+                                    : tr("doesn_t_go_through_zero_605f"),
                    r, juce::Justification::centredLeft, true);
     }
     platform::AudioApp app;
@@ -704,7 +703,7 @@ public:
         prefs = core.uiPrefs();
         auto rowsNow = core.appRows();
         auto outside = core.outsideApps();
-        pinApp.setButtonText(tr("Fijar app", "Pin app"));
+        pinApp.setButtonText(tr("pin_app_50fe"));
         // Reuse row components so a slider being dragged keeps its mouse.
         while (rows.size() > rowsNow.size()) rows.pop_back();
         while (rows.size() < rowsNow.size()) { rows.push_back(std::make_unique<AppRowView>(core)); addAndMakeVisible(*rows.back()); }
@@ -743,18 +742,17 @@ public:
         auto t = titleArea;
         g.setColour(text);
         g.setFont(fonts::sans(16.f, 600));
-        g.drawText(tr("Aplicaciones", "Apps"), t, juce::Justification::centredLeft);
+        g.drawText(tr("apps_0ff1"), t, juce::Justification::centredLeft);
         if (!emptyArea.isEmpty()) {
             g.setColour(faint);
             g.setFont(fonts::sans(13.f));
-            g.drawText(tr("Ninguna app está sonando por Zero Hijack. Fija las que quieras tener siempre a mano.",
-                          "No app is playing through Zero Hijack. Pin the ones you want to keep at hand."), emptyArea.withTrimmedLeft(4), juce::Justification::centredLeft, true);
+            g.drawText(tr("no_app_is_playing_through_be7b"), emptyArea.withTrimmedLeft(4), juce::Justification::centredLeft, true);
         }
         if (!footerArea.isEmpty()) {
             g.setColour(panelLine);
             g.fillRect(footerArea.getX(), footerArea.getY() + 6, footerArea.getWidth(), 1);
             auto f = footerArea.withTrimmedTop(8).reduced(4, 0);
-            const String hint = tr("Doble clic en un deslizador lo devuelve a 0 dB", "Double-click a slider to reset it to 0 dB");
+            const String hint = tr("double_click_a_slider_to_16ff");
             g.setFont(fonts::sans(12.f));
             g.setColour(faint);
             const int hw = textWidth(fonts::sans(12.f), hint);
@@ -764,8 +762,8 @@ public:
                 g.fillEllipse(juce::Rectangle<float>(float(f.getX()), float(f.getCentreY()) - 3.f, 6.f, 6.f));
                 g.setColour(muted);
                 const String n = String(outsideNames.size());
-                g.drawText((outsideNames.size() == 1 ? tr("1 app fuera de la cadena no se puede ajustar aquí: ", "1 app outside the chain can't be adjusted here: ")
-                                                     : n + tr(" apps fuera de la cadena no se pueden ajustar aquí: ", " apps outside the chain can't be adjusted here: ")) +
+                g.drawText((outsideNames.size() == 1 ? tr("1_app_outside_the_chain_b14b")
+                                                     : n + tr("apps_outside_the_chain_can_f0f0")) +
                                outsideNames.joinIntoString(", "),
                            f.withTrimmedLeft(14).withTrimmedRight(12), juce::Justification::centredLeft, true);
             }
@@ -777,7 +775,7 @@ private:
     void timerCallback() override {
         if (!isShowing()) return;
         auto peaks = core.takeAppPeaks();
-        for (auto& r : rows) r->setLevel(peaks.count(r->row.name) ? peaks[r->row.name] : 0.f);
+        for (auto& r : rows) r->setLevel(peaks.count(r->row.key) ? peaks[r->row.key] : 0.f);
     }
     void pinMenu() {
         juce::PopupMenu m;
@@ -792,22 +790,22 @@ private:
             auto img = appIcon(u8(a.bundleID), u8(a.name));
             m.addItem(juce::PopupMenu::Item(u8(a.name)).setID(id++).setImage(img.isValid() ? std::make_unique<juce::DrawableImage>(img) : nullptr));
         }
-        if (items.empty()) m.addItem(-1, tr("No hay más apps abiertas", "No other open apps"), false);
+        if (items.empty()) m.addItem(-1, tr("no_other_open_apps_d143"), false);
         m.addSeparator();
-        m.addItem(10000, tr("Otra app…", "Other app…"));
+        m.addItem(10000, tr("other_app_f6fa"));
         m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&pinApp), [this, items](int r) {
-            if (r > 0 && r <= int(items.size())) core.setAppPinned(u8(items[size_t(r - 1)].name), u8(items[size_t(r - 1)].bundleID), true);
+            if (r > 0 && r <= int(items.size())) core.setAppPinned(u8(items[size_t(r - 1)].bundleID), u8(items[size_t(r - 1)].name), u8(items[size_t(r - 1)].bundleID), true);
             if (r == 10000) chooseApp();
         });
     }
     void chooseApp() {
-        chooser = std::make_unique<juce::FileChooser>(tr("Elige una app para fijar", "Choose an app to pin"), juce::File("/Applications"), "*.app");
+        chooser = std::make_unique<juce::FileChooser>(tr("choose_an_app_to_pin_8507"), juce::File("/Applications"), "*.app");
         chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [this](const juce::FileChooser& fc) {
             const auto f = fc.getResult();
             if (f == juce::File()) return;
             const auto a = platform::appAt(f.getFullPathName().toStdString());
             if (a.bundleID.empty()) return;
-            core.setAppPinned(u8(a.name), u8(a.bundleID), true);
+            core.setAppPinned(u8(a.bundleID), u8(a.name), u8(a.bundleID), true);
         });
     }
 
@@ -844,9 +842,10 @@ public:
         rate = r;
         prefs = p;
         power.setState(s.failed ? PowerButton::State::Error : s.active ? PowerButton::State::On : PowerButton::State::Off);
-        power.setTooltip(tr("Activar o desactivar ", "Turn on or off: ") + u8(s.name));
-        open.setButtonText(s.failed ? tr("Reintentar", "Retry") : tr("Abrir", "Open"));
-        more.setTooltip(tr("Más opciones", "More options"));
+        power.setTooltip(tr("turn_on_or_off_0d43") + u8(s.name));
+        power.setTitle(tr("turn_on_or_off_0d43") + u8(s.name));
+        open.setButtonText(s.failed ? tr("retry_9e2c") : tr("open_a2df"));
+        more.setTooltip(tr("more_options_eb30"));
         resized();
         repaint();
     }
@@ -868,7 +867,7 @@ public:
     }
 
     void paint(Graphics& g) override {
-        panelBox(g, getLocalBounds(), slot, view.failed ? juce::Colour(0xff4a2626) : slotLine, 10.f);
+        panelBox(g, getLocalBounds(), slot, view.failed ? themed(juce::Colour(0xff4a2626)) : slotLine, 10.f);
         auto r = getLocalBounds().withTrimmedLeft(8);
         // Drag handle: six dots.
         auto h = r.removeFromLeft(14).withSizeKeepingCentre(14, 18).toFloat();
@@ -876,7 +875,7 @@ public:
         for (int y = 0; y < 3; ++y)
             for (int x = 0; x < 2; ++x) g.fillEllipse(h.getX() + 2.5f + x * 6.f, h.getY() + 2.5f + y * 5.f, 3.f, 3.f);
         r.removeFromLeft(12);
-        g.setColour(juce::Colour(0xff6f7681));
+        g.setColour(themed(juce::Colour(0xff6f7681)));
         g.setFont(fonts::mono(12.f));
         g.drawText(String(n), r.removeFromLeft(16), juce::Justification::centred);
         r.removeFromLeft(12 + 30 + 12);
@@ -913,9 +912,9 @@ public:
             g.drawText(bottom, lr.withTrimmedTop(1), juce::Justification::topRight);
         } else {
             String pill;
-            juce::Colour fg = dim, bgc = juce::Colour(0xff1f2329);
-            if (view.failed) { pill = tr("error", "error"); fg = dangerText; bgc = dangerBg; }
-            else if (view.latency <= 0) { pill = tr("sin latencia", "no latency"); fg = faint; bgc = juce::Colours::transparentBlack; }
+            juce::Colour fg = dim, bgc = themed(juce::Colour(0xff1f2329));
+            if (view.failed) { pill = tr("error_b751"); fg = dangerText; bgc = dangerBg; }
+            else if (view.latency <= 0) { pill = tr("no_latency_2806"); fg = faint; bgc = juce::Colours::transparentBlack; }
             else {
                 pill = fmtMs(view.latency, rate);
                 if (counts && view.latency * 1000.0 / rate >= 3.0) { fg = warn; bgc = warnBg; }
@@ -944,7 +943,7 @@ public:
         String sub = view.name != view.pluginName ? u8(view.pluginName) : u8(view.maker);
         if (view.name != view.pluginName && view.maker.size() && !u8(view.pluginName).startsWith(u8(view.maker))) sub = u8(view.maker) + " " + sub;
         if (prefs.formatMaker) sub += u8(" · ") + fmt;
-        if (view.failed) return (prefs.formatMaker ? fmt + u8(" · ") : String()) + tr("No se pudo cargar · el audio lo salta", "Couldn't load · audio skips it");
+        if (view.failed) return (prefs.formatMaker ? fmt + u8(" · ") : String()) + tr("couldn_t_load_audio_skips_7641");
         return sub;
     }
 
@@ -969,15 +968,15 @@ public:
 private:
     void menu() {
         juce::PopupMenu m;
-        m.addItem(1, tr("Renombrar…", "Rename…"));
-        m.addItem(5, tr("Añadir plugin después…", "Add plug-in after…"));
-        m.addItem(2, tr("Subir", "Move up"), n > 1);
-        m.addItem(3, tr("Bajar", "Move down"), n < total);
+        m.addItem(1, tr("rename_ee2c"));
+        m.addItem(5, tr("add_plug_in_after_4fa9"));
+        m.addItem(2, tr("move_up_aff4"), n > 1);
+        m.addItem(3, tr("move_down_98ff"), n < total);
         m.addSeparator();
-        m.addItem(4, tr("Quitar de la cadena", "Remove from chain"));
+        m.addItem(4, tr("remove_from_chain_e896"));
         m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&more), [this](int r) {
             const int id = view.id;
-            if (r == 1) askText(tr("Renombrar plugin", "Rename plug-in"), u8(view.pluginName) + tr(": el nombre solo cambia en Zero Hijack. Vacío vuelve al original.", ": the name only changes in Zero Hijack. Empty restores the original."),
+            if (r == 1) askText(tr("rename_plug_in_10e3"), u8(view.pluginName) + tr("the_name_only_changes_in_67d4"),
                                 view.name == view.pluginName ? String() : u8(view.name), [c = &core, id](String a) { c->setAlias(id, a); });
             if (r == 2) core.moveSlot(id, -1);
             if (r == 3) core.moveSlot(id, +1);
@@ -1021,7 +1020,7 @@ public:
             juce::PopupMenu m;
             auto infos = core.chainInfos();
             for (size_t i = 0; i < infos.size(); ++i) m.addItem(int(i) + 1, infos[i].name);
-            if (infos.empty()) m.addItem(-1, tr("Aún no hay cadenas guardadas", "No saved chains yet"), false);
+            if (infos.empty()) m.addItem(-1, tr("no_saved_chains_yet_2234"), false);
             m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&emptyLoad), [this, infos](int r) { if (r > 0) core.loadChain(infos[size_t(r - 1)].name); });
         };
     }
@@ -1040,10 +1039,10 @@ public:
         cycle = core.engine().driverCycleFrames();
         const int64_t m = core.engine().health().minMargin.load();
         margin = m == INT64_MAX ? 0 : m;
-        add.setButtonText(tr("Añadir plugin", "Add plug-in"));
+        add.setButtonText(tr("add_plug_in_a669"));
         preset.update();
-        emptyAdd.setButtonText(tr("Añadir plugin", "Add plug-in"));
-        emptyLoad.setButtonText(tr("Cargar cadena", "Load chain"));
+        emptyAdd.setButtonText(tr("add_plug_in_a669"));
+        emptyLoad.setButtonText(tr("load_chain_d14f"));
         while (rows.size() > s.size()) rows.pop_back();
         while (rows.size() < s.size()) {
             rows.push_back(std::make_unique<SlotRow>(core));
@@ -1109,7 +1108,7 @@ public:
         auto t = titleArea;
         g.setColour(text);
         g.setFont(fonts::sans(16.f, 600));
-        g.drawText(tr("Cadena de señal", "Signal chain"), t, juce::Justification::centredLeft);
+        g.drawText(tr("signal_chain_a332"), t, juce::Justification::centredLeft);
 
         auto node = [&](juce::Rectangle<int> r, const String& cap) {
             dashedBox(g, r.toFloat(), ctlLine, 10.f);
@@ -1119,7 +1118,7 @@ public:
             return in;
         };
         if (!inputArea.isEmpty()) {
-            auto in = node(inputArea, tr("Entrada", "Input"));
+            auto in = node(inputArea, tr("input_286b"));
             if (prefs.latencyBreakdown) {
                 const String right = "+" + samplesText(driverFrames) + u8(" · ") + fmtMs(driverFrames, rate);
                 g.setFont(fonts::mono(12.f));
@@ -1130,19 +1129,19 @@ public:
             }
             g.setFont(fonts::sans(13.f));
             g.setColour(dim);
-            const String drv = tr("Zero Hijack (driver)", "Zero Hijack (driver)");
+            const String drv = tr("zero_hijack_driver_65fe");
             const int dw = textWidth(fonts::sans(13.f), drv);
             g.drawText(drv, in.removeFromLeft(dw), juce::Justification::centredLeft);
             if (prefs.rawCopyInChain && cfg.analyzerEnabled) {
                 in.removeFromLeft(12);
-                String raw = u8("↳ ") + tr("copia sin procesar a ", "unprocessed copy to ");
+                String raw = u8("↳ ") + tr("unprocessed_copy_to_ead6");
                 const String copyDev = core.analyzerDevice();
                 if (copyDev.isNotEmpty() && copyDev != core.activeDevice()) {
                     raw += (copyDev.contains(" (") ? copyDev.upToFirstOccurrenceOf(" (", false, false) : copyDev) + u8(" · ") + pairName(cfg.analyzerOut);
-                    if (!core.engine().analyzerOnSideDevice() && !core.isPreview()) raw += tr(" (desconectada)", " (disconnected)");
+                    if (!core.engine().analyzerOnSideDevice() && !core.isPreview()) raw += tr("disconnected_c99a");
                 } else {
                     raw += pairName(cfg.analyzerOut);
-                    if (chainSamples > 0) raw += u8(", ") + fmtMs(chainSamples, rate) + tr(" por delante", " ahead");
+                    if (chainSamples > 0) raw += u8(", ") + fmtMs(chainSamples, rate) + tr("ahead_b6a1");
                 }
                 g.setColour(violet);
                 g.setFont(fonts::sans(12.f));
@@ -1159,22 +1158,22 @@ public:
             e.removeFromLeft(20);
             e.setRight(emptyTextRight);
             // Title and text as one block, centred vertically in the box.
-            const String body = tr("Añade un Audio Unit o VST3 para corregir o procesar lo que oyes.", "Add an Audio Unit or VST3 to correct or process what you hear.");
+            const String body = tr("add_an_audio_unit_or_394d");
             const int bodyH = wrappedHeight(body, e.getWidth(), fonts::sans(13.f));
             auto block = e.withSizeKeepingCentre(e.getWidth(), 22 + 4 + bodyH);
             g.setColour(text);
             g.setFont(fonts::sans(15.f, 600));
-            g.drawText(tr("La cadena está vacía", "The chain is empty"), block.removeFromTop(22), juce::Justification::centredLeft, true);
+            g.drawText(tr("the_chain_is_empty_75ce"), block.removeFromTop(22), juce::Justification::centredLeft, true);
             block.removeFromTop(4);
             wrapped(g, body, block, fonts::sans(13.f), muted);
         }
         if (hiddenRows > 0) {
             g.setColour(faint);
             g.setFont(fonts::sans(12.f));
-            g.drawText(u8("+ ") + String(hiddenRows) + tr(" más: agranda la ventana para verlos", " more: make the window taller to see them"),
+            g.drawText(u8("+ ") + String(hiddenRows) + tr("more_make_the_window_taller_2469"),
                        outputArea.withY(outputArea.getY() - 6).withHeight(0).expanded(0, 6).translated(0, -2), juce::Justification::centredRight);
         }
-        auto out = node(outputArea, tr("Salida", "Output"));
+        auto out = node(outputArea, tr("output_c3c5"));
         g.setColour(dim);
         g.setFont(fonts::sans(13.f));
         g.drawText(device + u8(" · ") + pairName(cfg.mainOut), out, juce::Justification::centredLeft, true);
@@ -1184,9 +1183,9 @@ public:
             g.fillRect(healthArea.getX(), healthArea.getY(), healthArea.getWidth(), 1);
             g.setColour(faint);
             g.setFont(fonts::mono(11.f));
-            const String parts[] = {tr("Margen mínimo ", "Minimum margin ") + String(margin) + tr(" muestras", " samples"),
-                                    tr("Seguridad driver ", "Driver safety ") + String(safety), tr("Ciclo driver ", "Driver cycle ") + String(cycle),
-                                    tr("Lectura +", "Read +") + String(cfg.readDelay)};
+            const String parts[] = {tr("minimum_margin_1947") + String(margin) + tr("samples_fce1"),
+                                    tr("driver_safety_ae10") + String(safety), tr("driver_cycle_acfd") + String(cycle),
+                                    tr("read_c7ac") + String(cfg.readDelay)};
             int x = healthArea.getX();
             for (auto& p : parts) {
                 const int w = textWidth(fonts::mono(11.f), p);
@@ -1276,7 +1275,7 @@ public:
     }
     void update() {
         prefs = core.uiPrefs();
-        mode.setItems({tr("Pico", "Peak"), "LUFS-S"});
+        mode.setItems({tr("peak_c4b5"), "LUFS-S"});
         mode.setVisible(false);   // the Δ column shows peak and loudness side by side
         if (!prefs.lufs) { showLufs = false; mode.setSelected(0); }
         resized();
@@ -1294,7 +1293,7 @@ public:
         auto r = getLocalBounds().reduced(16, 14);
         g.setColour(text);
         g.setFont(fonts::sans(16.f, 600));
-        g.drawText(tr("Niveles", "Levels"), r.removeFromTop(34), juce::Justification::centredLeft);
+        g.drawText(tr("levels_3f32"), r.removeFromTop(34), juce::Justification::centredLeft);
         r.removeFromTop(prefs.delta ? 6 : 0);
         const int range = rangeDb;
         auto pos = [range](float lin) { return lin <= 0.f ? 0.f : juce::jlimit(0.f, 1.f, (20.f * std::log10(lin) + float(range)) / float(range)); };
@@ -1334,7 +1333,7 @@ public:
             int x = barsArea.getCentreX() - total / 2;
             const float top = float(barsArea.getY() + 22);
             for (int grp = 0; grp < 2; ++grp) {
-                drawLabel(g, grp == 0 ? tr("Entrada", "Input") : tr("Salida", "Output"), {x - 20, barsArea.getY(), groupW + 40, 14}, muted, juce::Justification::centred);
+                drawLabel(g, grp == 0 ? tr("input_286b") : tr("output_c3c5"), {x - 20, barsArea.getY(), groupW + 40, 14}, muted, juce::Justification::centred);
                 for (int ch = 0; ch < 2; ++ch) {
                     juce::Rectangle<float> b(float(x + ch * 14), top, 10.f, barH);
                     drawBar(b, level[grp * 2 + ch], barH);
@@ -1370,12 +1369,12 @@ public:
                 }
             };
             auto row1 = tiles.removeFromTop(58);
-            tile(row1.removeFromLeft(tw), tr("Pico entrada", "Input peak"), peakDb(peakMax[0]), "dBFS");
-            tile(row1.withTrimmedLeft(10), tr("Pico salida", "Output peak"), peakDb(peakMax[1]), "dBFS");
+            tile(row1.removeFromLeft(tw), tr("input_peak_8b84"), peakDb(peakMax[0]), "dBFS");
+            tile(row1.withTrimmedLeft(10), tr("output_peak_2c3c"), peakDb(peakMax[1]), "dBFS");
             if (prefs.lufs) {
                 tiles.removeFromTop(10);
-                tile(tiles.removeFromLeft(tw), tr("LUFS-S entrada", "Input LUFS-S"), lufsText(lufs[0]), {});
-                tile(tiles.withTrimmedLeft(10), tr("LUFS-S salida", "Output LUFS-S"), lufsText(lufs[1]), {});
+                tile(tiles.removeFromLeft(tw), tr("input_lufs_s_7993"), lufsText(lufs[0]), {});
+                tile(tiles.withTrimmedLeft(10), tr("output_lufs_s_726c"), lufsText(lufs[1]), {});
             }
             return;
         }
@@ -1417,7 +1416,7 @@ public:
                 }
             }
             int y = int(top + barH) + 8;
-            drawLabel(g, col == 0 ? tr("Entrada", "Input") : col == 1 ? tr("Salida", "Output") : u8("Δ"), {c.getX(), y, c.getWidth(), 14}, muted, juce::Justification::centred);
+            drawLabel(g, col == 0 ? tr("input_286b") : col == 1 ? tr("output_c3c5") : u8("Δ"), {c.getX(), y, c.getWidth(), 14}, muted, juce::Justification::centred);
             y += 20;
             g.setFont(fonts::mono(14.f, 600));
             g.setColour(col == 2 ? accentSoft : text);
@@ -1497,20 +1496,22 @@ public:
         prefs = core.uiPrefs();
         const auto ch = core.monitorChannel(), band = core.monitorBand();
         altered = ch.isNotEmpty() || band.isNotEmpty();
-        channels.setItems({tr("Estéreo", "Stereo"), "Mono", "L", "R", "Side"});
+        channels.setTitle(tr("a11y_monitor_channel"));
+        bands.setTitle(tr("a11y_monitor_band"));
+        channels.setItems({tr("stereo_50aa"), "Mono", "L", "R", "Side"});
         if (prefs.crossovers || prefs.latencyBreakdown)
-            bands.setItems({tr("Todo", "Full"), tr("Graves", "Lows"), tr("M-graves", "Low mids"), tr("Medios", "Mids"), tr("Agudos", "Highs"), tr("M-agudos", "Very highs")});
+            bands.setItems({tr("full_3236"), tr("lows_9a13"), tr("low_mids_4f07"), tr("mids_bec9"), tr("highs_5f24"), tr("very_highs_90fd")});
         else
-            bands.setItems({tr("Todo", "Full"), tr("Graves", "Lows"), tr("Medios-graves", "Low mids"), tr("Medios", "Mids"), tr("Agudos", "Highs"), tr("Muy agudos", "Very highs")});
+            bands.setItems({tr("full_3236"), tr("lows_9a13"), tr("low_mids_5b6a"), tr("mids_bec9"), tr("highs_5f24"), tr("very_highs_e4f7")});
         const auto e = core.monitorEdges();
         auto hz = [](double v) { return v >= 1000 ? num(v / 1000.0, std::fmod(v, 1000.0) < 1 ? 0 : 1) + " kHz" : String(juce::roundToInt(v)) + " Hz"; };
-        bands.setItemTips({tr("Todo el rango de frecuencias", "The whole frequency range"),
-                           tr("Por debajo de ", "Below ") + hz(e[0]), hz(e[0]) + u8(" – ") + hz(e[1]), hz(e[1]) + u8(" – ") + hz(e[2]),
-                           hz(e[2]) + u8(" – ") + hz(e[3]), tr("Por encima de ", "Above ") + hz(e[3])});
-        channels.setItemTips({tr("Todo el estéreo", "Full stereo"), tr("Suma L+R: lo que oye quien escucha en un solo altavoz", "L+R sum: what a single speaker plays"),
-                              tr("Solo el canal izquierdo, en los dos altavoces", "Left channel only, in both speakers"),
-                              tr("Solo el canal derecho, en los dos altavoces", "Right channel only, in both speakers"),
-                              tr("Solo la diferencia L−R (lo que no está en el centro)", "Only the L−R difference (what isn't centred)")});
+        bands.setItemTips({tr("the_whole_frequency_range_9cb8"),
+                           tr("below_32a2") + hz(e[0]), hz(e[0]) + u8(" – ") + hz(e[1]), hz(e[1]) + u8(" – ") + hz(e[2]),
+                           hz(e[2]) + u8(" – ") + hz(e[3]), tr("above_09af") + hz(e[3])});
+        channels.setItemTips({tr("full_stereo_bcc1"), tr("l_r_sum_what_a_4427"),
+                              tr("left_channel_only_in_both_f6af"),
+                              tr("right_channel_only_in_both_4c25"),
+                              tr("only_the_l_r_difference_0dcb")});
         int ci = 0, bi = 0;
         for (int i = 1; i < 5; ++i) if (ch == kChannels[i]) ci = i;
         for (int i = 1; i < 6; ++i) if (band == kBands[i]) bi = i;
@@ -1521,7 +1522,7 @@ public:
         bands.setStyle(bi ? Seg::Style::Solo : Seg::Style::Normal);
         edges = e;
         activeBand = bi;
-        normal.setButtonText(tr("Volver a normal", "Back to normal"));
+        normal.setButtonText(tr("back_to_normal_6efc"));
         normal.setVisible(altered);
         resized();
         repaint();
@@ -1549,20 +1550,20 @@ public:
     }
 
     void paint(Graphics& g) override {
-        g.fillAll(altered ? juce::Colour(0xff1a170c) : bar);
-        g.setColour(altered ? juce::Colour(0xff4a3d12) : edge);
+        g.fillAll(altered ? themed(juce::Colour(0xff1a170c)) : bar);
+        g.setColour(altered ? themed(juce::Colour(0xff4a3d12)) : edge);
         g.fillRect(0, 0, getWidth(), 1);
-        drawLabel(g, tr("Escucha", "Monitor"), getLocalBounds().reduced(20, 0).removeFromLeft(84), altered ? juce::Colour(altered_c) : muted);
+        drawLabel(g, tr("monitor_be06"), getLocalBounds().reduced(20, 0).removeFromLeft(84), altered ? juce::Colour(altered_c) : muted);
         if (prefs.crossovers) {
             for (int i = 0; i < 4; ++i) {
                 const bool on = activeBand > 0 && (i == activeBand - 1 || i == activeBand - 2);
-                g.setColour(on ? pal::altered : juce::Colour(altered ? 0xff3a3320 : 0xff2a2f37));
+                g.setColour(on ? pal::altered : themed(juce::Colour(altered ? 0xff3a3320 : 0xff2a2f37)));
                 g.drawRoundedRectangle(chips[size_t(i)].toFloat().reduced(0.5f), 5.f, 1.f);
-                g.setColour(on ? pal::altered : juce::Colour(altered ? 0xffb8ae8a : 0xffaeb4bd));
+                g.setColour(on ? pal::altered : themed(juce::Colour(altered ? 0xffb8ae8a : 0xffaeb4bd)));
                 g.setFont(fonts::mono(12.f));
                 g.drawText(chipText(i), chips[size_t(i)], juce::Justification::centred);
             }
-            g.setColour(juce::Colour(altered ? 0xffb8ae8a : 0xff8b929c));
+            g.setColour(themed(juce::Colour(altered ? 0xffb8ae8a : 0xff8b929c)));
             g.drawText("Hz", hzX, getHeight() / 2 - 8, 24, 16, juce::Justification::centredLeft);
         }
     }
@@ -1629,6 +1630,7 @@ public:
     ~MainComponent() override { core.removeChangeListener(this); }
 
     std::function<void(int)> onSettings;
+    std::unique_ptr<SetupSheet> setup;
 
     void openBrowser(int after) {
         browser = std::make_unique<PluginBrowser>(core, after);
@@ -1675,6 +1677,7 @@ public:
         r.removeFromTop(12);
         chain.setBounds(r);
         if (browser) browser->setBounds(getLocalBounds());
+        if (setup) setup->setBounds(getLocalBounds());
     }
 
     void mouseDown(const juce::MouseEvent& e) override {
@@ -1695,15 +1698,20 @@ public:
         const auto ch = core.monitorChannel(), band = core.monitorBand();
         alteredBadge = {};
         if (ch.isNotEmpty() || band.isNotEmpty()) {
-            static const std::map<String, std::pair<const char*, const char*>> names = {
-                {"mono", {"MONO", "MONO"}}, {"left", {"L", "L"}}, {"right", {"R", "R"}}, {"side", {"SIDE", "SIDE"}},
-                {"lows", {"GRAVES", "LOWS"}}, {"lowmids", {"MEDIOS-GRAVES", "LOW MIDS"}}, {"mids", {"MEDIOS", "MIDS"}},
-                {"highs", {"AGUDOS", "HIGHS"}}, {"veryhighs", {"MUY AGUDOS", "VERY HIGHS"}}};
-            alteredBadge = tr("ESCUCHA ALTERADA", "ALTERED MONITORING");
+            alteredBadge = tr("altered_monitoring_c22b");
             for (auto& k : {ch, band})
-                if (k.isNotEmpty()) alteredBadge += u8(" · ") + tr(names.at(k).first, names.at(k).second);
+                if (k.isNotEmpty()) alteredBadge += u8(" · ") + tr("monitor_badge_" + k.toStdString());
         }
         rebuildBanners();
+        nameButtons(*this);
+        if (core.firstRun() && !setup) {
+            setup = std::make_unique<SetupSheet>(core);
+            addAndMakeVisible(*setup);
+        } else if (!core.firstRun() && setup) {
+            juce::MessageManager::callAsync([safe = juce::Component::SafePointer<MainComponent>(this)] { if (safe) safe->setup.reset(); });
+        } else if (setup) {
+            setup->refresh();
+        }
         resized();
         repaint();
     }
@@ -1723,34 +1731,49 @@ private:
         auto add = [&](BannerView::Spec s) { if (!dismissed.contains(s.key)) specs.push_back(std::move(s)); };
         const auto state = core.engine().state();
         const bool previewing = core.running() && state != engine::State::Running;   // offline rendering
+        const Err code = core.lastErrorCode();
         if (core.safeMode() && core.lastError().isNotEmpty())
-            add({"safe", K::Error, rich(K::Error, {{core.lastError(), false}}), {}, tr("Desbloquear", "Unblock"), [this] { core.unblockPlugins(); }, false});
-        else if (core.lastError().isNotEmpty())
+            add({"safe", K::Error, rich(K::Error, {{core.lastError(), false}}), {}, tr("unblock_810b"), [this] { core.unblockPlugins(); }, false});
+        else if (core.driverNeedsInstall() && !core.firstRun())
+            add({"driver", K::Error, rich(K::Error, {{core.lastError(), false}}), {}, core.bundledDriverAvailable() ? tr("install_the_driver_44d1") : String(),
+                 [this] {
+                     juce::MessageManager::callAsync([this] {
+                         const auto err = core.installDriver();
+                         if (err && err.detail != "cancelled")
+                             juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon, "Driver", core.describeError(err));
+                     });
+                 }, false});
+        else if (state == engine::State::DriverBusy)
+            add({"busy", K::Warn, rich(K::Warn, {{core.lastError(), false}}), {}, {}, nullptr, false});
+        else if (core.lastError().isNotEmpty() && code != Err::NoDevice)
             add({"error", K::Error, rich(K::Error, {{core.lastError(), false}}), {}, {}, nullptr, true});
+        if (const auto u = core.updateInfo(); u.available)
+            add({"update:" + u.version, K::Info, rich(K::Info, {{tr("a_new_version_of_zero_01af"), false}, {u.version, true}}), {},
+                 tr("download_43ca"), [url = u.url] { juce::URL(url).launchInDefaultBrowser(); }, true});
         if (state == engine::State::NoDevice && !previewing)
-            add({"nodevice", K::Neutral, rich(K::Neutral, {{deviceShort(core) + tr(" desconectada. La cadena está en pausa hasta que vuelva.", " disconnected. The chain is paused until it's back."), false}}), {}, {}, nullptr, false});
+            add({"nodevice", K::Neutral, rich(K::Neutral, {{deviceShort(core) + tr("disconnected_the_chain_is_paused_3737"), false}}), {}, {}, nullptr, false});
         if (!core.driverIsDefault() && core.running())
-            add({"default", K::Warn, rich(K::Warn, {{tr("El sonido del sistema no sale por Zero Hijack, así que no pasa por la cadena.", "System sound isn't going out through Zero Hijack, so it doesn't pass through the chain."), false}}), {},
-                 tr("Usar Zero Hijack", "Use Zero Hijack"), [this] { core.takeDefaultNow(); }, false});
+            add({"default", K::Warn, rich(K::Warn, {{tr("system_sound_isn_t_going_935b"), false}}), {},
+                 tr("use_zero_hijack_8d7c"), [this] { core.takeDefaultNow(); }, false});
         for (auto& c : core.conflicts())
-            add({"conflict:" + u8(c), K::Warn, rich(K::Warn, {{tr("Cierra ", "Quit "), false}, {u8(c), true}, {tr(": captura el mismo audio y se pisaría con Zero Hijack.", ": it captures the same audio and would clash with Zero Hijack."), false}}), {}, {}, nullptr, false});
+            add({"conflict:" + u8(c), K::Warn, rich(K::Warn, {{tr("quit_39e6"), false}, {u8(c), true}, {tr("it_captures_the_same_audio_82ec"), false}}), {}, {}, nullptr, false});
         const auto late = core.engine().health().late.load();
         if (late > 0 && prefs.latencyBreakdown)
-            add({"cuts", K::Warn, rich(K::Warn, {{tr(" cortes desde que pusiste el contador a cero. Prueba un buffer mayor o más margen de lectura.", " dropouts since you reset the counter. Try a bigger buffer or more read margin."), false}}),
-                 String(late), tr("Poner a cero", "Reset"), [this] { core.resetCounters(); }, false});
+            add({"cuts", K::Warn, rich(K::Warn, {{tr("dropouts_since_you_reset_the_e534"), false}}),
+                 String(late), tr("reset_d132"), [this] { core.resetCounters(); }, false});
         if (!prefs.outsideRows) {
             juce::StringArray outside;
             for (auto& a : core.outsideApps()) outside.add(u8(a.name));
             if (!outside.isEmpty()) {
                 juce::AttributedString as;
                 for (int i = 0; i < outside.size(); ++i) {
-                    if (i > 0) as.append(i == outside.size() - 1 ? tr(" y ", " and ") : String(", "), fonts::sans(13.f), BannerView::textColour(K::Info));
+                    if (i > 0) as.append(i == outside.size() - 1 ? tr("and_e44f") : String(", "), fonts::sans(13.f), BannerView::textColour(K::Info));
                     as.append(outside[i], fonts::sans(13.f, 600), BannerView::boldColour(K::Info));
                 }
-                as.append(outside.size() == 1 ? tr(" suena fuera de la cadena: tiene otra salida elegida.", " plays outside the chain: it uses a different output.")
-                                              : tr(" suenan fuera de la cadena: tienen otra salida elegida.", " play outside the chain: they use a different output."),
+                as.append(outside.size() == 1 ? tr("plays_outside_the_chain_it_a023")
+                                              : tr("play_outside_the_chain_they_98e1"),
                           fonts::sans(13.f), BannerView::textColour(K::Info));
-                add({"outside:" + outside.joinIntoString(","), K::Info, as, {}, tr("Cómo arreglarlo", "How to fix it"),
+                add({"outside:" + outside.joinIntoString(","), K::Info, as, {}, tr("how_to_fix_it_c51d"),
                      [o = outside.joinIntoString(", ")] { routingHelp(o); }, true});
             }
         }
@@ -1783,15 +1806,17 @@ MainWindow::MainWindow(app::Core& c) : juce::DocumentWindow("Zero Hijack", bg, j
     content->onSettings = [this](int page) { showSettings(page); };
     setContentOwned(content, true);
     setResizable(true, false);
-    setResizeLimits(1080, 760, 2000, 1500);
-    centreWithSize(getWidth(), getHeight());
+    // Sized from the screen it opens on: 1240x900 does not fit a 1280x800 display.
+    const auto area = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay()->userArea;
+    setResizeLimits(std::min(960, area.getWidth()), std::min(640, area.getHeight()), 2000, 1500);
+    centreWithSize(std::min(1240, area.getWidth() - 40), std::min(900, area.getHeight() - 60));
 }
 
 MainWindow::~MainWindow() = default;
 
 void MainWindow::show() {
     setVisible(true);
-    platform::styleWindow(getPeer() ? getPeer()->getNativeHandle() : nullptr);
+    platform::styleWindow(getPeer() ? getPeer()->getNativeHandle() : nullptr, pal::isLight(), pal::bg.getARGB());
     toFront(true);
     juce::Process::makeForegroundProcess();
 }
@@ -1821,6 +1846,10 @@ void MainWindow::snapshot(const juce::File& dir) {
     m->refresh();
     m->chainView().previewMeters = true;
     for (int i = 0; i < 5; ++i) { m->levelsView().tick(); m->chainView().tick(); }
+    if (core.firstRun()) {
+        write(*m, "0-setup");
+        return;
+    }
     write(*m, "1-main");
     m->openBrowser(-1);
     write(*m, "3-browser");

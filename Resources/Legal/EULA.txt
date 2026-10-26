@@ -1,0 +1,18 @@
+ZERO HIJACK - END USER LICENCE AGREEMENT  (template: have it reviewed before distribution)
+
+1. Licence. You may install and use Zero Hijack (the app and its audio driver) on the Macs you own or control, for your own
+   use. All rights not granted are reserved by the author.
+2. Restrictions. You may not copy it except for backup, redistribute it, sell or sublicense it, reverse engineer it except
+   where the law allows it despite this restriction, or remove notices from it.
+3. System component. The installer places an audio driver in /Library/Audio/Plug-Ins/HAL and restarts the macOS audio
+   service. You consent to this. Settings > Advanced > Uninstall removes it.
+4. Third-party software. Zero Hijack includes components under their own licences (see THIRD-PARTY.txt). Plug-ins you load are
+   not part of Zero Hijack and are governed by their own licences.
+5. No warranty. Zero Hijack is provided "as is", without warranty of any kind. Audio software can produce loud or unexpected
+   sound: check your volume before you listen.
+6. Limitation of liability. To the extent the law allows, the author is not liable for any indirect or consequential damage,
+   or for any damage beyond the amount you paid for the software.
+7. Updates and termination. The licence ends if you break these terms. Then you must uninstall the software.
+8. Governing law: [to be completed by the author].
+
+(c) 2026 Jorge Galician. All rights reserved.

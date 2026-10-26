@@ -8,6 +8,8 @@
 #include <string>
 #include <vector>
 
+#include "common/Error.h"
+
 namespace zh::engine {
 
 // A stereo pair on another output device, fed from the main audio thread: used to send the unprocessed copy to an
@@ -18,8 +20,8 @@ class SideOutput {
 public:
     ~SideOutput() { stop(); }
 
-    // Message thread. Returns an empty string on success.
-    std::string start(AudioObjectID device, int firstChannel, double sourceRate);
+    // Message thread. Returns no error on success.
+    Error start(AudioObjectID device, int firstChannel, double sourceRate);
     void stop();
     bool running() const { return proc_ != nullptr; }
 

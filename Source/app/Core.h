@@ -7,8 +7,10 @@
 #include <memory>
 #include <mutex>
 
+#include "common/Error.h"
 #include "control/HttpServer.h"
 #include "engine/Engine.h"
+#include "engine/Latency.h"
 #include "hosting/PluginHost.h"
 #include "platform/Platform.h"
 
@@ -31,6 +33,7 @@ struct MeterSettings {
 // turns it off: it is still measured and applied.
 struct UiPrefs {
     int language = 0;   // 0 as the system, 1 Spanish, 2 English
+    int theme = 1;      // 0 as the system, 1 dark, 2 light (dark is the design's own)
     bool latencyBreakdown = true, samples = true, delta = true, lufs = true, outsideRows = true, appLevel = true;
     bool driverHealth = false, rawCopyInChain = true, crossovers = false, formatMaker = true, trayFull = true;
     bool trayMeter = true;   // the menu-bar icon's bars follow the output level
@@ -39,6 +42,7 @@ struct UiPrefs {
 
 // An app in the volume list: pinned ones stay listed while silent; others show while they play.
 struct AppRow {
+    juce::String key;    // what settings are stored under: the bundle id, so renaming or translating the app keeps them
     juce::String name, bundleID;
     bool playing = false;    // producing audio right now
     bool pinned = false;
@@ -113,10 +117,10 @@ public:
     // ---- per-app volume, applied by the driver before the chain (message thread)
     std::vector<AppRow> appRows() const;                    // pinned first, then other apps playing into Zero Hijack
     std::vector<platform::AudioApp> outsideApps() const;    // playing, but not through Zero Hijack
-    void setAppGain(const juce::String& name, float db);
-    void setAppMuted(const juce::String& name, bool muted);
-    void setAppPinned(const juce::String& name, const juce::String& bundleID, bool pinned);
-    std::map<juce::String, float> takeAppPeaks();           // linear peak per app since the last call (shared by window and panel)
+    void setAppGain(const juce::String& key, float db);
+    void setAppMuted(const juce::String& key, bool muted);
+    void setAppPinned(const juce::String& key, const juce::String& name, const juce::String& bundleID, bool pinned);
+    std::map<juce::String, float> takeAppPeaks();           // linear peak per app (by AppRow::key) since the last call (shared by window and panel)
     static constexpr float kAppMinDb = -60.f, kAppMaxDb = 12.f;
 
     // ---- interface preferences
@@ -144,24 +148,59 @@ public:
     engine::Config engineConfig() const { return engine_.config(); }
     void setOutputs(int mainOut, bool analyzerOn, int analyzerOut);
 
-    // ---- output device: the chosen one, or the previous one while the chosen one is away (AirPods off, unplugged)
+    // ---- output device: the chosen one, or the previous one while the chosen one is away (AirPods off, unplugged).
+    // Devices are kept by UID; the names here are what the interface shows (two units of one model get a number).
     std::vector<juce::String> outputDevices() const;   // what the system offers now
-    juce::String preferredDevice() const { return preferredDevice_; }
-    juce::String activeDevice() const { return juce::String::fromUTF8(engine_.config().deviceName.c_str()); }   // what is playing now
-    void setOutputDevice(const juce::String& name);
+    juce::String preferredDevice() const;              // the chosen one, even while it is away
+    juce::String activeDevice() const { return juce::String::fromUTF8(engine_.deviceInfo().name.c_str()); }   // what is playing now
+    void setOutputDevice(const juce::String& displayName);
     std::vector<double> sampleRates() const;   // what the active device accepts
     void setSampleRate(double rate);
     // Device for the unprocessed copy: "" sends it out of the listening device, as before.
-    juce::String analyzerDevice() const { return juce::String::fromUTF8(engine_.config().analyzerDevice.c_str()); }
-    void setAnalyzerDevice(const juce::String& name);
-    uint32_t outputChannels(const juce::String& device) const;
+    juce::String analyzerDevice() const;
+    void setAnalyzerDevice(const juce::String& displayName);
+    uint32_t outputChannels(const juce::String& displayName) const;
     void setBuffer(uint32_t frames);
     void setTakeDefault(bool on);
     bool takeDefault() const { return takeDefault_; }
     void takeDefaultNow();
+    // When the user picks another output in macOS (Control Center, Sound settings, headphones plugged in), Zero Hijack's
+    // own output moves to it and Zero Hijack stays the system output, instead of taking the choice back.
+    bool followSystemOutput() const { return followSystemOutput_; }
+    void setFollowSystemOutput(bool on);
+
+    // ---- first run: nothing touches the system's sound output until the user has said so
+    bool firstRun() const { return !onboarded_; }
+    struct Setup {
+        juce::String device;           // display name of the output ("" = the one preselected)
+        bool takeSystemOutput = true;
+        bool rawCopy = false;          // an unprocessed copy on a second pair: opt-in
+        uint32_t bufferFrames = 0;     // 0 = leave the device's buffer alone
+    };
+    void completeSetup(const Setup& s);
+    void skipSetup();
+
+    // ---- driver and app maintenance (administrator prompt)
+    Error installDriver();             // copies the driver bundled in the app to the system and restarts coreaudiod
+    Error uninstallEverything();       // removes the driver, the login items and the app's data; the app then quits
+    bool bundledDriverAvailable() const;
+    bool driverNeedsInstall() const;   // the driver is missing, or too old to talk to this app
+
+    // ---- diagnostics for support: versions, devices, driver state, recent log, last crash
+    juce::String diagnostics() const;                                   // the part that is known at once
+    void collectDiagnostics(std::function<void(juce::String)> done);    // adds the last 5 minutes of logs and the last crash; async
+    juce::String describeError(const Error& e) const { return describe(e); }
+    bool updateCheckConfigured() const { return !platform::updateManifestURL().empty(); }
+
+    // ---- updates: a small JSON file on the releases host says what the latest version is
+    struct UpdateInfo { bool available = false; juce::String version, url, sha256, notes; };
+    void checkForUpdate(bool silent);   // asynchronous; the result arrives through the change broadcaster
+    UpdateInfo updateInfo() const { return update_; }
+    bool autoUpdateCheck() const { return autoUpdateCheck_; }
+    void setAutoUpdateCheck(bool on) { autoUpdateCheck_ = on; stateDirty_ = true; changed(); }
     int httpPort() const { return httpPort_; }
     juce::String token() const { return token_; }
-    juce::String httpError() const { return httpError_; }
+    juce::String httpError() const { return httpError_.ok() ? juce::String() : describe(httpError_); }
     void regenerateToken();
 
     // ---- application settings
@@ -179,7 +218,9 @@ public:
     engine::Engine& engine() { return engine_; }
     hosting::PluginHost& plugins() { return *host_; }
     juce::String statusLine() const;
-    juce::String lastError() const { return lastError_; }
+    juce::String lastError() const;                     // the last problem, in the interface language
+    Err lastErrorCode() const { return lastError_.code; }
+    void clearError() { lastError_ = {}; }
     engine::DeviceInfo deviceInfo() const;
     uint32_t driverAddedFrames() const;
     // Chain + driver + the interface's buffer and declared output latency: the header's and menu bar's Total.
@@ -189,20 +230,25 @@ public:
     std::vector<platform::AudioApp> audioApps() const;
     std::vector<std::string> conflicts() const;
     bool driverIsDefault() const { return preview_ || engine_.driverIsDefaultOutput(); }
-    juce::String statusJson() const;   // any thread
+    juce::String driverOwnerNote() const;   // "in use by another user" and the like, for the banner
+    juce::String statusJson(bool resetMargin = true) const;   // any thread
 
     void saveState();
+    void applyThemeNow() { applyTheme(true); }   // once the windows exist
     void restartEngine();
     void resetCounters();   // cuts (late callbacks), silent frames and the margin readout, to measure again from zero
 
     // Window requests from outside the UI (HTTP) and the window's visibility, mirrored for /status.
     std::function<void(bool)> onWindowRequest;
+    std::function<void(bool light)> onTheme;   // the effective theme changed (the user's choice, or macOS' appearance)
     std::function<std::vector<std::string>()> trayDump;   // titles of the menu-bar menu, for /status diagnostics
     std::atomic<bool> windowVisible{false};
     static juce::File markerFile();   // exists while the app runs; still there after a crash
 
     // Best effort when the process is being killed or crashes: leave the system with a working default output.
     void emergencyRestore();
+    void systemWillSleep();
+    void systemDidWake();
 
 private:
     std::map<juce::String, float> appPeakCache_;
@@ -210,6 +256,9 @@ private:
     void timerCallback() override;
     void reconcile();
     void rebuildChainFrom(std::vector<engine::SlotPtr> slots);
+    void markDirty() { stateDirty_ = true; }
+    void setError(Err code, const juce::String& detail = {});
+    juce::String describe(const Error& e) const;
     std::shared_ptr<engine::Chain> chainCopy() const;
     void noteRisk(const engine::SlotPtr& s);   // remember what was just activated, in case it takes the app down
     void checkPreviousCrash();
@@ -223,12 +272,17 @@ private:
     control::HttpResponse handleHttp(const control::HttpRequest& r);
     void changed();   // any thread: notifies listeners on the message thread
     void pushAppGains();
+    void adoptNameKeyedPrefs();
     void applyLanguage();
+    void applyTheme(bool force = false);
+    bool lightShown_ = false;
     void startHttp();
     juce::File dataDir() const;
     engine::SlotPtr findSlot(int id) const;
 
     class EditorWindow;
+    class ParamMirror;
+    Error prepareSlot(engine::Slot& s, double rate);
 
     engine::Engine engine_;
     std::unique_ptr<hosting::PluginHost> host_;
@@ -260,13 +314,20 @@ private:
     bool takeDefault_ = true;
     int httpPort_ = 47831;
     juce::String token_;
-    juce::String httpError_, lastError_;
+    Error httpError_, lastError_;
     mutable std::mutex appsMutex_;
     std::vector<platform::AudioApp> apps_;
     std::vector<std::string> conflicts_;
     uint64_t lastCycles_ = 0;
-    int tuneQuiet_ = 0, tuneSlack_ = 0, tuneHold_ = 0, tuneBad_ = 0;   // auto-tuning of the driver's safety offset
-    int stalledTicks_ = 0, retryTicks_ = 0, saveTicks_ = 0, reconcileDelay_ = 0;
+    engine::latency::SafetyTuner tuner_;   // auto-tuning of the driver's safety offset
+    int stalledTicks_ = 0, retryTicks_ = 0, editorSaveTicks_ = 0, reconcileDelay_ = 0, linkLostTicks_ = 0;
+    bool onboarded_ = true;                 // false until the first-run setup is done
+    bool followSystemOutput_ = true;
+    bool sleeping_ = false;
+    bool linkLost_ = false;
+    UpdateInfo update_;
+    bool autoUpdateCheck_ = true;
+    juce::int64 lastUpdateCheck_ = 0;
     bool preview_ = false;
     std::vector<SlotView> demoSlots_;
     std::vector<platform::AudioApp> demoApps_;
@@ -275,13 +336,20 @@ private:
     juce::StringArray riskLog_;   // "identifier|unix-seconds" of recent activations
     bool stateDirty_ = false;
 
-    struct AppPref { juce::String bundleID; bool pinned = false; float gainDb = 0.f; bool muted = false; };
-    std::map<juce::String, AppPref> appPrefs_;   // by app name
+    struct AppPref { juce::String bundleID, name; bool pinned = false; float gainDb = 0.f; bool muted = false; };
+    std::map<juce::String, AppPref> appPrefs_;   // by bundle id (by name for the odd process that has none)
+    static juce::String prefKey(const juce::String& bundleID, const juce::String& name) { return bundleID.isNotEmpty() ? bundleID : name; }
     UiPrefs ui_;
     bool httpEnabled_ = false;
-    juce::String preferredDevice_ = "Babyface", fallbackDevice_;
-    std::map<juce::String, int> learntSafety_;   // per output device: the driver safety offset the tuner settled on
+    juce::String preferredUID_, fallbackUID_, preferredName_, fallbackName_, analyzerName_;   // names: what to show while the device is away
+    std::map<juce::String, int> learntSafety_;   // per output device (UID): the driver safety offset the tuner settled on
+    mutable std::vector<engine::OutputDevice> deviceCache_;   // the list last shown, so a menu index maps to a UID
     void pickDevice();   // points the engine at the preferred device, or the fallback when it is missing
+    std::string uidForDisplayName(const juce::String& name) const;
+    juce::String displayNameOf(const engine::OutputDevice& d, const std::vector<engine::OutputDevice>& all) const;
+    void followSystemDefault();
+    void setOutputUID(const std::string& uid);
+    void refreshDeviceNames();
     juce::StringArray favorites_, recents_, blocked_;
 };
 

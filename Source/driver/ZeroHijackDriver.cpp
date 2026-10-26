@@ -3,16 +3,21 @@
 // physical interface's clock, so the app can read the ring at the same sample numbers with no resampling.
 #include <CoreAudio/AudioServerPlugIn.h>
 #include <CoreFoundation/CoreFoundation.h>
+#include <Security/Security.h>
+#include <errno.h>
 #include <mach/mach.h>
 #include <mach/mach_time.h>
 #include <mach/mach_vm.h>
+#include <os/log.h>
 #include <pthread.h>
 #include <servers/bootstrap.h>
+#include <signal.h>
 #include <unistd.h>
 
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 
 #include "shared/ZHShared.h"
@@ -32,12 +37,18 @@ Float32 scalarToDb(Float32 s) { return s <= 0.f ? kMinDb : kMinDb + (kMaxDb - kM
 Float32 dbToScalar(Float32 db) { const Float32 t = (std::clamp(db, kMinDb, kMaxDb) - kMinDb) / (kMaxDb - kMinDb); return t * t; }
 Float32 scalarToGain(Float32 s) { return s <= 0.f ? 0.f : std::pow(10.f, scalarToDb(s) / 20.f); }
 
-constexpr UInt32 kZeroTimeStampPeriod = 4096;
+os_log_t gLog = os_log_create("com.zerohijack.driver", "driver");
+
+// Frames between the device's zero time stamps. Short at low rates so a time stamp is never half a second apart.
+UInt32 zeroPeriodFor(Float64 rate) { return rate < 32000.0 ? 1024 : 4096; }
 // Frames the HAL must stay ahead of the physical interface's own lead so the ring is full when the app reads.
 // The app knows the interface's buffer size and asks for the value it needs; this is only the starting point.
 std::atomic<UInt32> gSafety{96};
 constexpr UInt64 kChangeSafety = 1;   // RequestDeviceConfigurationChange action: apply the app's requested safety offset
-constexpr Float64 kRates[] = {44100.0, 48000.0, 96000.0};
+// Every rate the HAL may ask of an interface (Bluetooth headsets drop to 16 or 24 kHz while their microphone is open):
+// the device has to follow whatever the output device runs at, so it accepts them all.
+constexpr Float64 kRates[] = {8000.0, 16000.0, 22050.0, 24000.0, 32000.0, 44100.0, 48000.0, 88200.0, 96000.0, 176400.0, 192000.0};
+constexpr UInt32 kRateCount = sizeof kRates / sizeof kRates[0];
 
 AudioServerPlugInHostRef gHost = nullptr;
 std::atomic<UInt32> gRefCount{1};
@@ -45,6 +56,7 @@ pthread_mutex_t gMutex = PTHREAD_MUTEX_INITIALIZER;
 UInt64 gIOCount = 0;
 Float64 gRate = 48000.0;
 Float64 gPendingRate = 0.0;
+UInt32 gZeroPeriod = 4096;
 
 // Free-running clock, used while no app is attached.
 UInt64 gFreeAnchorHost = 0;
@@ -91,48 +103,199 @@ double fromBits(uint64_t b) {
     return d;
 }
 
+// ---------------------------------------------------------------- who may attach
+// The block the app hands over carries the audio of everything the Mac plays, and this code runs inside coreaudiod, so
+// the Mach service must not be open to any local process: it would hand all system audio to whoever asks (without the
+// system-audio-recording prompt macOS asks of taps) or knock the real app off. The kernel appends the sender's audit
+// token to each message; it is checked against a code requirement stored in the driver bundle by the installer
+// ("identifier ... and certificate leaf = H..."), so only the app signed with the release identity gets in.
+std::atomic<bool> gHidden{true};
+std::atomic<pid_t> gOwnerPid{0};
+std::atomic<uid_t> gOwnerUid{0};
+std::atomic<UInt64> gAttachTick{0};
+CFStringRef gRequirementText = nullptr;
+SecRequirementRef gRequirement = nullptr;
+
+constexpr UInt64 kAppStaleSeconds = 2;     // without a pulse for this long the app counts as gone
+constexpr UInt64 kAttachGraceSeconds = 3;  // a fresh attach has until its engine starts to pulse
+
+void loadRequirement() {
+    CFBundleRef bundle = CFBundleGetBundleWithIdentifier(CFSTR("com.zerohijack.driver"));
+    CFURLRef url = bundle ? CFBundleCopyResourceURL(bundle, CFSTR("AppRequirement"), CFSTR("txt"), nullptr) : nullptr;
+    char path[1024] = {};
+    const bool havePath = url && CFURLGetFileSystemRepresentation(url, true, reinterpret_cast<UInt8*>(path), sizeof path);
+    if (url) CFRelease(url);
+    char text[1024] = {};
+    if (havePath) {
+        if (FILE* f = fopen(path, "r")) {
+            const size_t n = fread(text, 1, sizeof text - 1, f);
+            fclose(f);
+            text[n] = 0;
+        }
+    }
+    CFStringRef raw = text[0] ? CFStringCreateWithCString(nullptr, text, kCFStringEncodingUTF8) : nullptr;
+    if (raw) {
+        CFMutableStringRef trimmed = CFStringCreateMutableCopy(nullptr, 0, raw);
+        CFRelease(raw);
+        CFStringTrimWhitespace(trimmed);
+        SecRequirementRef req = nullptr;
+        if (CFStringGetLength(trimmed) > 0 && SecRequirementCreateWithString(trimmed, kSecCSDefaultFlags, &req) == errSecSuccess) {
+            gRequirement = req;
+            gRequirementText = trimmed;
+            return;
+        }
+        CFRelease(trimmed);
+    }
+    os_log_error(gLog, "no usable AppRequirement.txt in the driver bundle: every attach will be refused");
+}
+
+bool senderIsTheApp(const audit_token_t& token) {
+    if (!gRequirement) return false;
+    CFDataRef tokenData = CFDataCreate(nullptr, reinterpret_cast<const UInt8*>(&token), sizeof token);
+    const void* keys[] = {kSecGuestAttributeAudit};
+    const void* values[] = {tokenData};
+    CFDictionaryRef attrs = CFDictionaryCreate(nullptr, keys, values, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    SecCodeRef guest = nullptr;
+    OSStatus st = SecCodeCopyGuestWithAttributes(nullptr, attrs, kSecCSDefaultFlags, &guest);
+    bool ok = false;
+    if (st == errSecSuccess && guest) {
+        st = SecCodeCheckValidity(guest, kSecCSDefaultFlags, gRequirement);
+        ok = st == errSecSuccess;
+        if (!ok) os_log_error(gLog, "attach refused: code requirement not met (OSStatus %d)", int(st));
+        CFRelease(guest);
+    } else {
+        os_log_error(gLog, "attach refused: cannot identify the sender (OSStatus %d)", int(st));
+    }
+    CFRelease(attrs);
+    CFRelease(tokenData);
+    return ok;
+}
+
+pid_t tokenPid(const audit_token_t& t) { return pid_t(t.val[5]); }
+uid_t tokenUid(const audit_token_t& t) { return uid_t(t.val[1]); }
+
+// The app pulses from its own thread, so an engine restart does not look like a dead app; a killed app stops at once.
+bool appAlive(Block* b) {
+    if (!b) return false;
+    const UInt64 now = mach_absolute_time();
+    const UInt64 pulse = b->appPulseHost.load(std::memory_order_acquire);
+    if (pulse && now >= pulse && now - pulse < kAppStaleSeconds * UInt64(gTicksPerSecond)) return true;
+    const UInt64 attached = gAttachTick.load(std::memory_order_acquire);
+    return attached && now - attached < kAttachGraceSeconds * UInt64(gTicksPerSecond);
+}
+
+void updateVisibility() {
+    const bool alive = appAlive(gBlock.load(std::memory_order_acquire));
+    if (gHidden.load() != alive) return;   // already in the right state (hidden == !alive)
+    gHidden.store(!alive);
+    os_log(gLog, "device %{public}s", alive ? "visible" : "hidden");
+    if (!gHost) return;
+    const AudioObjectPropertyAddress changed{kAudioDevicePropertyIsHidden, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+    gHost->PropertiesChanged(gHost, kObjDevice, 1, &changed);
+}
+
+void sendReply(const mach_msg_header_t& in, AttachStatus status, uint32_t ownerUid = 0) {
+    if (in.msgh_remote_port == MACH_PORT_NULL) return;
+    AttachReply r{};
+    r.header.msgh_bits = MACH_MSGH_BITS(MACH_MSGH_BITS_REMOTE(in.msgh_bits), 0);
+    r.header.msgh_size = sizeof r;
+    r.header.msgh_remote_port = in.msgh_remote_port;
+    r.header.msgh_id = in.msgh_id + 100;
+    r.magic = kMagic;
+    r.status = uint32_t(status);
+    r.driverVersion = kVersion;
+    r.ownerUid = ownerUid;
+    if (mach_msg(&r.header, MACH_SEND_MSG | MACH_SEND_TIMEOUT, sizeof r, 0, MACH_PORT_NULL, 200, MACH_PORT_NULL) != KERN_SUCCESS)
+        mach_msg_destroy(&r.header);
+}
+
 // ---------------------------------------------------------------- Mach attach service
 void* attachThread(void*) {
     mach_port_t port = MACH_PORT_NULL;
-    if (bootstrap_check_in(bootstrap_port, kServiceName, &port) != KERN_SUCCESS) return nullptr;
+    if (bootstrap_check_in(bootstrap_port, kServiceName, &port) != KERN_SUCCESS) {
+        os_log_error(gLog, "bootstrap_check_in failed: the Mach service is not available");
+        return nullptr;
+    }
+    static mach_vm_size_t currentSize = 0;
     for (;;) {
         AttachReceive m{};
-        kern_return_t kr = mach_msg(&m.msg.header, MACH_RCV_MSG, 0, sizeof m, port, MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
+        kern_return_t kr = mach_msg(&m.msg.header,
+                                    MACH_RCV_MSG | MACH_RCV_TRAILER_TYPE(MACH_MSG_TRAILER_FORMAT_0) | MACH_RCV_TRAILER_ELEMENTS(MACH_RCV_TRAILER_AUDIT),
+                                    0, sizeof m, port, MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
         if (kr != KERN_SUCCESS) continue;
 
-        Block* fresh = nullptr;
         const bool complex = (m.msg.header.msgh_bits & MACH_MSGH_BITS_COMPLEX) != 0;
-        if (complex && m.msg.body.msgh_descriptor_count == 1 && m.msg.magic == kMagic &&
-            m.msg.size >= sizeof(Block) && m.msg.memory.name != MACH_PORT_NULL) {
+        const bool hasMemory = complex && m.msg.body.msgh_descriptor_count == 1 && m.msg.memory.name != MACH_PORT_NULL;
+        auto finish = [&](AttachStatus st, uint32_t ownerUid = 0) {
+            if (hasMemory) mach_port_deallocate(mach_task_self(), m.msg.memory.name);
+            sendReply(m.msg.header, st, ownerUid);
+        };
+
+        const bool trailerOk = m.trailer.msgh_trailer_type == MACH_MSG_TRAILER_FORMAT_0 && m.trailer.msgh_trailer_size >= sizeof(mach_msg_audit_trailer_t);
+        if (!trailerOk || m.msg.magic != kMagic) { finish(AttachStatus::BadMessage); continue; }
+        const audit_token_t token = m.trailer.msgh_audit;
+        const pid_t senderPid = tokenPid(token);
+        const uid_t senderUid = tokenUid(token);
+
+        if (!senderIsTheApp(token)) { finish(AttachStatus::Refused); continue; }
+
+        Block* current = gBlock.load(std::memory_order_acquire);
+        const pid_t owner = gOwnerPid.load();
+        const bool ownerGone = !current || owner == 0 || (::kill(owner, 0) != 0 && errno == ESRCH) || !appAlive(current);
+        if (current && !ownerGone && owner != senderPid) {
+            finish(AttachStatus::Busy, gOwnerUid.load());
+            continue;
+        }
+
+        Block* fresh = nullptr;
+        const bool detach = !hasMemory && m.msg.size == 0;
+        if (!detach) {
+            if (!hasMemory || m.msg.appVersion != kVersion || m.msg.size != mach_vm_round_page(sizeof(Block))) {
+                finish(m.msg.appVersion != kVersion ? AttachStatus::BadVersion : AttachStatus::BadMessage);
+                continue;
+            }
             mach_vm_address_t addr = 0;
             kr = mach_vm_map(mach_task_self(), &addr, m.msg.size, 0, VM_FLAGS_ANYWHERE, m.msg.memory.name, 0, FALSE,
                              VM_PROT_READ | VM_PROT_WRITE, VM_PROT_READ | VM_PROT_WRITE, VM_INHERIT_NONE);
-            if (kr == KERN_SUCCESS) {
-                auto* b = reinterpret_cast<Block*>(addr);
-                if (b->magic == kMagic && b->version == kVersion && b->ringFrames == kRingFrames &&
-                    b->channels == kChannels) {
-                    fresh = b;
-                } else {
-                    mach_vm_deallocate(mach_task_self(), addr, m.msg.size);
-                }
+            if (kr != KERN_SUCCESS) { finish(AttachStatus::BadMessage); continue; }
+            auto* b = reinterpret_cast<Block*>(addr);
+            if (b->magic == kMagic && b->version == kVersion && b->ringFrames == kRingFrames && b->channels == kChannels) {
+                fresh = b;
+            } else {
+                mach_vm_deallocate(mach_task_self(), addr, m.msg.size);
+                finish(AttachStatus::BadVersion);
+                continue;
             }
         }
-        if (complex && m.msg.memory.name != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), m.msg.memory.name);
+        if (hasMemory) mach_port_deallocate(mach_task_self(), m.msg.memory.name);
 
-        static mach_vm_size_t currentSize = 0;
         Block* old = gBlock.exchange(fresh, std::memory_order_acq_rel);
         mach_vm_size_t oldSize = currentSize;
         currentSize = fresh ? m.msg.size : 0;
         if (fresh) {
-            fresh->sampleRateBits.store(0, std::memory_order_relaxed);
-            double r = gRate;
+            gOwnerPid.store(senderPid);
+            gOwnerUid.store(senderUid);
+            gAttachTick.store(mach_absolute_time(), std::memory_order_release);
+            double r;
+            pthread_mutex_lock(&gMutex);
+            r = gRate;
+            pthread_mutex_unlock(&gMutex);
             uint64_t bits;
             std::memcpy(&bits, &r, sizeof bits);
             fresh->sampleRateBits.store(bits, std::memory_order_relaxed);
             fresh->appliedSafety.store(gSafety.load(), std::memory_order_relaxed);
+            fresh->driverPulseHost.store(mach_absolute_time(), std::memory_order_relaxed);
             publishVolume(fresh);
             fresh->driverAttached.store(1, std::memory_order_release);
+            os_log(gLog, "attached: pid %d, uid %u", int(senderPid), unsigned(senderUid));
+        } else {
+            gOwnerPid.store(0);
+            gOwnerUid.store(0);
+            gAttachTick.store(0, std::memory_order_release);
+            os_log(gLog, "detached by pid %d", int(senderPid));
         }
+        updateVisibility();
+        sendReply(m.msg.header, AttachStatus::Ok);
         if (old) {
             usleep(100'000);   // the IO thread may still be inside the old mapping
             mach_vm_deallocate(mach_task_self(), reinterpret_cast<mach_vm_address_t>(old), oldSize);
@@ -141,12 +304,15 @@ void* attachThread(void*) {
     return nullptr;
 }
 
-// Watches for the app asking for a different safety offset. Changing it needs a configuration change, which
-// the HAL performs with IO stopped, so it is requested only when the value really differs.
-void* safetyThread(void*) {
+// Watches over the block four times a second: shows or hides the device depending on whether a live app is attached,
+// lets the app know the driver still has its block, and applies a different safety offset when the app asks for one
+// (changing it needs a configuration change, which the HAL performs with IO stopped).
+void* watchThread(void*) {
     for (;;) {
         usleep(250'000);
         Block* b = gBlock.load(std::memory_order_acquire);
+        if (b) b->driverPulseHost.store(mach_absolute_time(), std::memory_order_release);
+        updateVisibility();
         if (!b || !gHost) continue;
         const UInt32 want = b->requestedSafety.load(std::memory_order_acquire);
         if (b->appliedSafety.load() == 0) b->appliedSafety.store(gSafety.load());
@@ -265,12 +431,18 @@ OSStatus getProperty(AudioObjectID obj, const AudioObjectPropertyAddress* a, UIn
             return out.value(r);
         }
         case kAudioDevicePropertyAvailableNominalSampleRates: {
-            AudioValueRange r[3];
-            for (int i = 0; i < 3; ++i) r[i] = {kRates[i], kRates[i]};
-            return out.array(r, 3);
+            AudioValueRange r[kRateCount];
+            for (UInt32 i = 0; i < kRateCount; ++i) r[i] = {kRates[i], kRates[i]};
+            return out.array(r, kRateCount);
         }
-        case kAudioDevicePropertyIsHidden: return out.value<UInt32>(0);
-        case kAudioDevicePropertyZeroTimeStampPeriod: return out.value<UInt32>(kZeroTimeStampPeriod);
+        // Hidden while no live app is attached, so macOS never keeps the system output on a device nobody is playing.
+        case kAudioDevicePropertyIsHidden: return out.value<UInt32>(gHidden.load() ? 1 : 0);
+        case kAudioDevicePropertyZeroTimeStampPeriod: {
+            pthread_mutex_lock(&gMutex);
+            UInt32 period = gZeroPeriod;
+            pthread_mutex_unlock(&gMutex);
+            return out.value(period);
+        }
         case kAudioDevicePropertyPreferredChannelsForStereo: {
             UInt32 ch[2] = {1, 2};
             return out.array(ch, 2);
@@ -333,9 +505,9 @@ OSStatus getProperty(AudioObjectID obj, const AudioObjectPropertyAddress* a, UIn
         }
         case kAudioStreamPropertyAvailableVirtualFormats:
         case kAudioStreamPropertyAvailablePhysicalFormats: {
-            AudioStreamRangedDescription f[3];
-            for (int i = 0; i < 3; ++i) f[i] = {streamFormat(kRates[i]), {kRates[i], kRates[i]}};
-            return out.array(f, 3);
+            AudioStreamRangedDescription f[kRateCount];
+            for (UInt32 i = 0; i < kRateCount; ++i) f[i] = {streamFormat(kRates[i]), {kRates[i], kRates[i]}};
+            return out.array(f, kRateCount);
         }
         }
         break;
@@ -360,6 +532,7 @@ ULONG Release(void*) { return gRefCount.fetch_sub(1) - 1; }
 
 OSStatus Initialize(AudioServerPlugInDriverRef, AudioServerPlugInHostRef host) {
     gHost = host;
+    loadRequirement();
     mach_timebase_info_data_t tb;
     mach_timebase_info(&tb);
     gTicksPerSecond = 1e9 * double(tb.denom) / double(tb.numer);
@@ -368,7 +541,7 @@ OSStatus Initialize(AudioServerPlugInDriverRef, AudioServerPlugInHostRef host) {
     pthread_attr_init(&attr);
     pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
     pthread_create(&t, &attr, attachThread, nullptr);
-    pthread_create(&t, &attr, safetyThread, nullptr);
+    pthread_create(&t, &attr, watchThread, nullptr);
     pthread_attr_destroy(&attr);
     return kAudioHardwareNoError;
 }
@@ -414,6 +587,7 @@ OSStatus PerformDeviceConfigurationChange(AudioServerPlugInDriverRef, AudioObjec
     pthread_mutex_lock(&gMutex);
     if (gPendingRate > 0) gRate = gPendingRate;
     gPendingRate = 0;
+    gZeroPeriod = zeroPeriodFor(gRate);
     gFreeAnchorHost = mach_absolute_time();
     gFreeZeroCount = 0;
     ++gSeed;
@@ -558,6 +732,7 @@ OSStatus GetZeroTimeStamp(AudioServerPlugInDriverRef, AudioObjectID dev, UInt32,
     UInt64 aHost = 0;
     UInt32 epoch = 0;
     if (b && now - b->heartbeatHost.load(std::memory_order_acquire) < UInt64(gTicksPerSecond)) {
+        const double nominal = hostTicksPerFrame(gRate);
         for (int tries = 0; tries < 4 && !slaved; ++tries) {
             uint32_t s1 = b->anchorSeq.load(std::memory_order_acquire);
             if (s1 & 1) continue;
@@ -566,7 +741,11 @@ OSStatus GetZeroTimeStamp(AudioServerPlugInDriverRef, AudioObjectID dev, UInt32,
             tpf = fromBits(b->ticksPerFrameBits.load(std::memory_order_relaxed));
             epoch = b->epoch.load(std::memory_order_relaxed);
             std::atomic_thread_fence(std::memory_order_acquire);
-            slaved = s1 == b->anchorSeq.load(std::memory_order_relaxed) && tpf > 0;
+            // The app writes these numbers and this code runs inside coreaudiod: anything that is not a plausible clock
+            // (not finite, a rate far from the nominal one, an anchor in the far future or past) is not used.
+            const bool sane = std::isfinite(aSample) && std::isfinite(tpf) && tpf > nominal * 0.9 && tpf < nominal * 1.1 &&
+                              aHost <= now + UInt64(gTicksPerSecond) && now - std::min(now, aHost) < UInt64(gTicksPerSecond) * 5;
+            slaved = s1 == b->anchorSeq.load(std::memory_order_relaxed) && sane;
         }
     }
     if (slaved != gWasSlaved || (slaved && epoch != gLastEpoch)) {
@@ -577,15 +756,21 @@ OSStatus GetZeroTimeStamp(AudioServerPlugInDriverRef, AudioObjectID dev, UInt32,
 
     if (slaved) {
         const double nowSample = aSample + (double(now) - double(aHost)) / tpf;
-        const double k = std::floor(nowSample / kZeroTimeStampPeriod);
-        const double zeroSample = k * kZeroTimeStampPeriod;
-        *outSample = zeroSample;
-        *outHost = UInt64(double(aHost) + (zeroSample - aSample) * tpf);
-    } else {
-        const double ticksPerPeriod = hostTicksPerFrame(gRate) * kZeroTimeStampPeriod;
+        const double k = std::floor(nowSample / gZeroPeriod);
+        const double zeroSample = k * gZeroPeriod;
+        const double hostD = double(aHost) + (zeroSample - aSample) * tpf;
+        if (std::isfinite(zeroSample) && std::isfinite(hostD) && hostD > 0 && hostD < 9.0e18) {
+            *outSample = zeroSample;
+            *outHost = UInt64(hostD);
+        } else {
+            slaved = false;
+        }
+    }
+    if (!slaved) {
+        const double ticksPerPeriod = hostTicksPerFrame(gRate) * gZeroPeriod;
         UInt64 count = UInt64(double(now - gFreeAnchorHost) / ticksPerPeriod);
         if (count > gFreeZeroCount) gFreeZeroCount = count;
-        *outSample = double(gFreeZeroCount * kZeroTimeStampPeriod);
+        *outSample = double(gFreeZeroCount * gZeroPeriod);
         *outHost = gFreeAnchorHost + UInt64(double(gFreeZeroCount) * ticksPerPeriod);
     }
     *outSeed = gSeed;
@@ -654,6 +839,7 @@ OSStatus DoIOOperation(AudioServerPlugInDriverRef, AudioObjectID, AudioObjectID,
     }
     if (op != kAudioServerPlugInIOOperationWriteMix) return kAudioHardwareNoError;
 
+    if (!std::isfinite(info->mOutputTime.mSampleTime)) return kAudioHardwareNoError;
     const float* in = static_cast<const float*>(main);
     int64_t start = int64_t(info->mOutputTime.mSampleTime);
     if (frames > kRingFrames) {

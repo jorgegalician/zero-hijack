@@ -1,5 +1,5 @@
 #include <juce_gui_extra/juce_gui_extra.h>
-#include <execinfo.h>
+#include <dispatch/dispatch.h>
 #include <fcntl.h>
 #include <signal.h>
 #include <unistd.h>
@@ -17,27 +17,52 @@ extern Core* gIntentCore;   // Shortcuts actions (intents/IntentsBridge.cpp)
 
 namespace {
 zh::app::Core* gCore = nullptr;
-char gCrashPath[1024] = {};   // filled at start-up: nothing may allocate inside the crash handler
+int gCrashFd = -1;   // opened at start-up: nothing may open or allocate inside the crash handler
 
-// If the app is terminated or crashes while Zero Hijack is the default output, the Mac would go silent.
-void restoreAndExit(int) {
-    if (gCore) gCore->emergencyRestore();
-    zh::app::Core::markerFile().deleteFile();   // a deliberate termination is not a crash
-    _exit(0);
-}
-void crashHandler(void* sig) {
-    // Our handler takes the crash, so macOS writes no report: leave the backtrace next to the app's data, with
-    // calls that are safe inside a signal handler, before anything else can fail.
-    const int fd = gCrashPath[0] ? ::open(gCrashPath, O_WRONLY | O_CREAT | O_TRUNC, 0644) : -1;
-    if (fd >= 0) {
-        char head[64];
-        const int n = snprintf(head, sizeof head, "signal %d\n", int(reinterpret_cast<intptr_t>(sig)));
-        ::write(fd, head, size_t(n));
-        void* frames[128];
-        backtrace_symbols_fd(frames, backtrace(frames, 128), fd);
-        ::close(fd);
+// A crash leaves a one-line flag next to the app's data and then takes its normal course. Only async-signal-safe calls
+// are made here (write, signal, raise): CoreAudio, allocation and file APIs inside a signal handler can deadlock. The
+// handler is installed with SA_RESETHAND, so raising the signal again reaches the system's default action and macOS
+// writes its crash report (~/Library/Logs/DiagnosticReports). Putting the system's output back is not done here any
+// more: the driver hides itself when the app is gone, which makes macOS move the output to a real device.
+void crashHandler(int sig, siginfo_t*, void*) {
+    if (gCrashFd >= 0) {
+        char msg[] = "signal 00\n";
+        msg[7] = char('0' + (sig / 10) % 10);
+        msg[8] = char('0' + sig % 10);
+        [[maybe_unused]] const ssize_t n = ::write(gCrashFd, msg, sizeof msg - 1);
+        ::fsync(gCrashFd);
     }
-    if (gCore) gCore->emergencyRestore();
+    ::signal(sig, SIG_DFL);
+    ::raise(sig);
+}
+
+void installCrashFlag(const juce::File& file) {
+    gCrashFd = ::open(file.getFullPathName().toRawUTF8(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    struct sigaction sa {};
+    sa.sa_sigaction = crashHandler;
+    sa.sa_flags = SA_SIGINFO | SA_RESETHAND | SA_NODEFER;
+    sigemptyset(&sa.sa_mask);
+    for (int sig : {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT, SIGTRAP}) ::sigaction(sig, &sa, nullptr);
+}
+
+// SIGTERM, SIGINT and SIGHUP are handled as ordinary events on a dispatch source instead of inside a signal handler:
+// they quit the app the normal way (which puts the system output back), with a hard exit if that takes too long.
+std::vector<dispatch_source_t> gSignalSources;
+void installTerminationHandlers() {
+    for (int sig : {SIGTERM, SIGINT, SIGHUP}) {
+        ::signal(sig, SIG_IGN);
+        dispatch_source_t src = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, uintptr_t(sig), 0, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0));
+        dispatch_source_set_event_handler(src, ^{
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (gCore) gCore->emergencyRestore();
+                zh::app::Core::markerFile().deleteFile();   // a deliberate termination is not a crash
+                if (auto* app = juce::JUCEApplicationBase::getInstance()) app->systemRequestedQuit();
+            });
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 4 * NSEC_PER_SEC), dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ _exit(0); });
+        });
+        dispatch_resume(src);
+        gSignalSources.push_back(src);
+    }
 }
 }  // namespace
 
@@ -65,11 +90,25 @@ public:
             return;
         }
 
+        zh::decimalSeparator() = zh::platform::decimalSeparator();
+        if (args.size() >= 2 && args[0] == "--set-login") {
+            // For scripts and tests: turn launch at login (and the relaunch-after-crash agent) on or off, then leave.
+            const auto e = zh::platform::setLaunchAtLogin(args[1] == "on");
+            std::fprintf(stderr, "%s\n", e ? ("error: " + e.detail).c_str() : (zh::platform::launchAtLogin() ? "launch at login: on" : "launch at login: off"));
+            setApplicationReturnValue(e ? 1 : 0);
+            quit();
+            return;
+        }
+
         look = std::make_unique<zh::ui::Look>();
         juce::LookAndFeel::setDefaultLookAndFeel(look.get());   // menu-bar menus and alerts use the same theme
 
         if (args.size() >= 2 && args[0] == "--preview") {
             // Offline rendering of the UI with demo data: no engine, no HTTP, no settings touched.
+            if (juce::SystemStats::getEnvironmentVariable("ZH_PREVIEW_THEME", {}) == "light") {
+                zh::ui::pal::setLight(true);
+                look->refreshColours();
+            }
             core = std::make_unique<zh::app::Core>();
             core->startPreview();
             window = std::make_unique<zh::ui::MainWindow>(*core);
@@ -91,30 +130,41 @@ public:
 
         core = std::make_unique<zh::app::Core>();
         gCore = core.get();
-        for (int sig : {SIGTERM, SIGINT, SIGHUP}) ::signal(sig, restoreAndExit);
-        zh::app::Core::markerFile().getSiblingFile("last-crash.txt").getFullPathName().copyToUTF8(gCrashPath, sizeof gCrashPath);
-        juce::SystemStats::setApplicationCrashHandler(crashHandler);
+        installTerminationHandlers();
+        zh::app::Core::markerFile().getParentDirectory().createDirectory();
+        installCrashFlag(zh::app::Core::markerFile().getSiblingFile("last-crash.txt"));
+        core->onTheme = [this](bool light) {
+            zh::ui::pal::setLight(light);
+            look->refreshColours();
+            for (int i = 0; i < juce::Desktop::getInstance().getNumComponents(); ++i) {
+                auto* c = juce::Desktop::getInstance().getComponent(i);
+                if (auto* peer = c->getPeer()) zh::platform::styleWindow(peer->getNativeHandle(), light, zh::ui::pal::bg.getARGB());
+                if (auto* dw = dynamic_cast<juce::DocumentWindow*>(c)) dw->setBackgroundColour(zh::ui::pal::bg);
+                c->sendLookAndFeelChange();
+                c->repaint();
+            }
+        };
         core->start();
         zh::app::gIntentCore = core.get();
         window = std::make_unique<zh::ui::MainWindow>(*core);
         tray = std::make_unique<zh::ui::Tray>(*core, [this] { window->show(); }, [this] { window->showAbout(); }, [this] { quit(); });
         core->trayDump = [this] { return tray ? tray->currentTitles() : std::vector<std::string>(); };
+        core->applyThemeNow();
         window->onVisible = [this](bool v) { core->windowVisible = v; };
         core->onWindowRequest = [this](bool show) { if (show) window->show(); else window->setVisible(false); };
         zh::platform::setReopenHandler([this] { if (window) window->show(); });   // clicking the app again brings the window back
         {
             juce::PopupMenu extra;
-            extra.addItem(zh::tr("Acerca de Zero Hijack", "About Zero Hijack"), [this] { window->showAbout(); });
+            extra.addItem(zh::tr("about_zero_hijack_d62a"), [this] { window->showAbout(); });
             extra.addSeparator();
-            juce::PopupMenu::Item settings(zh::tr("Ajustes…", "Settings…"));
+            juce::PopupMenu::Item settings(zh::tr("settings_fdaa"));
             settings.setAction([this] { window->showSettings(); });
             settings.shortcutKeyDescription = juce::String::fromUTF8("\xe2\x8c\x98,");
             extra.addItem(std::move(settings));
             juce::MenuBarModel::setMacMainMenu(&appMenu, &extra);
         }
-        // Started as a login item right after boot: stay in the menu bar. Started by hand: show the window.
-        const bool justBooted = juce::Time::getMillisecondCounter() < 150000;
-        if (!(justBooted && zh::platform::launchAtLogin())) window->show();
+        // Started by the system at login: stay in the menu bar. Started by hand: show the window. A first run always shows it.
+        if (!(zh::platform::launchedAtLogin() && !core->firstRun())) window->show();
     }
 
     void shutdown() override {

@@ -1,13 +1,36 @@
 #include "Core.h"
 
 #include "app/Text.h"
+#include "app/ChainFiles.h"
+#include "app/StateMigration.h"
+#include "common/Util.h"
 
-#include <random>
+#include <os/log.h>
+
+#include <thread>
 
 namespace zh::app {
 
 using engine::Chain;
 using engine::SlotPtr;
+
+namespace {
+os_log_t appLog() {
+    static os_log_t log = os_log_create("com.zerohijack.app", "app");
+    return log;
+}
+
+// Errors that the engine itself raises and clears: they go away when it starts again.
+bool isEngineError(Err c) {
+    switch (c) {
+    case Err::NoDevice: case Err::NoDriver: case Err::DriverNoReply: case Err::DriverOutdated: case Err::DriverBusy:
+    case Err::DriverRefused: case Err::DriverRate: case Err::StartFailed: case Err::IoProcFailed: case Err::NoOutputs: case Err::NoMemory:
+        return true;
+    default:
+        return false;
+    }
+}
+}  // namespace
 
 // A window around a plugin's own editor. Closing it saves the plugin state.
 class Core::EditorWindow : public juce::DocumentWindow {
@@ -24,7 +47,15 @@ public:
     void closeButtonPressed() override {
         core.stateDirty_ = true;
         const int id = slot->id;
-        juce::MessageManager::callAsync([c = &core, id] { c->editors_.erase(id); c->saveState(); });
+        juce::MessageManager::callAsync([c = &core, id, slot = slot] {
+            c->editors_.erase(id);
+            if (slot->plugin2 && slot->plugin) {   // a dual-mono plug-in: the right-hand instance takes the final state
+                juce::MemoryBlock state;
+                slot->plugin->getStateInformation(state);
+                if (state.getSize() > 0) slot->plugin2->setStateInformation(state.getData(), int(state.getSize()));
+            }
+            c->saveState();
+        });
     }
     Core& core;
     SlotPtr slot;
@@ -49,6 +80,7 @@ void Core::checkPreviousCrash() {
     if (!marker.existsAsFile()) return;
     const juce::int64 diedAt = marker.getLastModificationTime().toMilliseconds() / 1000;
     juce::StringArray blocked;
+    juce::String safeModePlugin;
     for (auto& line : juce::StringArray::fromLines(marker.loadFileAsString())) {
         const juce::int64 when = line.fromLastOccurrenceOf("|", false, false).getLargeIntValue();
         if (when >= diedAt - 45) blocked.add(line.upToLastOccurrenceOf("|", false, false));
@@ -61,7 +93,7 @@ void Core::checkPreviousCrash() {
             auto xml = juce::parseXML(it->descriptionXml);
             juce::PluginDescription d;
             if (xml && d.loadFromXml(*xml) && d.fileOrIdentifier == id) {
-                lastError_ = d.name;   // shown by the safe-mode banner
+                safeModePlugin = d.name;   // shown by the safe-mode banner
                 it = pending_.erase(it);
             } else {
                 ++it;
@@ -69,18 +101,13 @@ void Core::checkPreviousCrash() {
         }
     }
     host_->save();
-    if (lastError_.isEmpty()) lastError_ = tr("La app se cerró de forma inesperada: los plugins vuelven desactivados. Actívalos de uno en uno.",
-                                              "The app quit unexpectedly: plug-ins come back turned off. Turn them on one at a time.");
-    else lastError_ = tr("Modo seguro. Zero Hijack se cerró mientras usaba «", "Safe mode. Zero Hijack quit while using “") + lastError_ +
-                      tr("»; lo hemos bloqueado.", "”; it has been blocked.");
+    if (safeModePlugin.isEmpty()) setError(Err::CrashRecovered);
+    else setError(Err::SafeMode, safeModePlugin);
     for (auto& p : pending_) p.active = false;
     marker.deleteFile();
 }
 
-Core::Core() {
-    juce::Random r;
-    token_ = juce::String::toHexString(r.nextInt64()) + juce::String::toHexString(r.nextInt64());
-}
+Core::Core() { token_ = u8(platform::randomToken(16)); }
 
 Core::~Core() { stopTimer(); }
 
@@ -102,6 +129,7 @@ void Core::start() {
     engine_.onDeviceEvent = [this] {
         juce::MessageManager::callAsync([this] { reconcileDelay_ = 2; });   // debounce: act ~0.5 s after the last event
     };
+    platform::setPowerHandlers([this] { systemWillSleep(); }, [this] { systemDidWake(); });
     instantiateSaved();
     startHttp();
 
@@ -110,38 +138,40 @@ void Core::start() {
     startTimer(250);
     saveState();
     if (host_->known().getNumTypes() == 0) host_->quickListAudioUnits();   // instant; the deep scan is opt-in
+    if (autoUpdateCheck_ && juce::Time::currentTimeMillis() - lastUpdateCheck_ > 20LL * 3600 * 1000) checkForUpdate(true);
 }
 
 void Core::startPreview() {
     preview_ = true;
     host_ = std::make_unique<hosting::PluginHost>(dataDir());
     if (juce::SystemStats::getEnvironmentVariable("ZH_PREVIEW_LANG", {}) == "en") ui_.language = 2;
-    if (juce::SystemStats::getEnvironmentVariable("ZH_PREVIEW_LANG", {}) == "es") ui_.language = 1;
+    if (juce::SystemStats::getEnvironmentVariable("ZH_PREVIEW_LANG", {}) == "es") { ui_.language = 1; decimalSeparator() = ","; }
     applyLanguage();
     engine::Config cfg;
     engine_.setConfig(cfg);
-    demoSlots_ = {{1, "Corrección Sennheiser HD 650", "FabFilter Pro-Q 4", "FabFilter", "AudioUnit", true, 0, false},
+    demoSlots_ = {{1, "Headphone correction", "FabFilter Pro-Q 4", "FabFilter", "AudioUnit", true, 0, false},
                   {2, "Pro-L 2", "Pro-L 2", "FabFilter", "AudioUnit", true, 2880, false},
                   {3, "Sonarworks SoundID Reference", "Sonarworks SoundID Reference", "Sonarworks", "VST3", false, 256, false},
-                  {4, "Plugin que no carga", "Plugin que no carga", "Fabricante", "AudioUnit", false, 0, true}};
+                  {4, "Plug-in that fails to load", "Plug-in that fails to load", "Maker", "AudioUnit", false, 0, true}};
     platform::AudioApp a;
     a.name = "Spotify"; a.bundleID = "com.spotify.client"; a.viaDriver = true; demoApps_.push_back(a);
     a = {}; a.name = "Brave Browser"; a.bundleID = "com.brave.Browser"; a.viaDriver = true; demoApps_.push_back(a);
     a = {}; a.name = "Firefox"; a.bundleID = "org.mozilla.firefox"; a.viaDriver = true; demoApps_.push_back(a);
     a = {}; a.name = "Ableton Live"; a.bundleID = "com.ableton.live"; a.viaInterface = true; demoApps_.push_back(a);
     a = {}; a.name = "Zoom"; a.bundleID = "us.zoom.xos"; a.otherDevice = "MacBook Pro Speakers"; demoApps_.push_back(a);
-    appPrefs_["Spotify"] = {"com.spotify.client", true, -3.5f, false};
-    appPrefs_["Brave Browser"] = {"com.brave.Browser", true, 0.f, false};
-    appPrefs_[u8("Música")] = {"com.apple.Music", true, 0.f, false};
-    appPrefs_["Firefox"] = {"org.mozilla.firefox", false, -8.f, false};
-    chainName_ = u8("Auriculares DT 990");
+    appPrefs_["com.spotify.client"] = {"com.spotify.client", "Spotify", true, -3.5f, false};
+    appPrefs_["com.brave.Browser"] = {"com.brave.Browser", "Brave Browser", true, 0.f, false};
+    appPrefs_["com.apple.Music"] = {"com.apple.Music", "Music", true, 0.f, false};
+    appPrefs_["org.mozilla.firefox"] = {"org.mozilla.firefox", "Firefox", false, -8.f, false};
+    chainName_ = u8("Headphones");
     chainModified_ = true;
+    if (juce::SystemStats::getEnvironmentVariable("ZH_PREVIEW_FIRSTRUN", {}) == "1") onboarded_ = false;   // renders the first-run sheet
 }
 
 engine::DeviceInfo Core::deviceInfo() const {
     if (!preview_) return engine_.deviceInfo();
     engine::DeviceInfo i;
-    i.name = "Babyface Pro (73013074)";
+    i.name = "USB Audio Interface";
     i.sampleRate = 48000;
     i.bufferFrames = 64;
     i.outChannels = 14;
@@ -180,7 +210,9 @@ void Core::restartEngine() {
     pickDevice();
     const double rate = engine_.probeDevice();
     if (rate == 0) {
-        lastError_ = tr("No encuentro la interfaz de audio. Reintentando…", "Can't find the audio interface. Retrying…");
+        // No output at all (not even a fallback): the system output must not be left on Zero Hijack.
+        engine_.restoreDefaultOutput();
+        setError(Err::NoDevice);
         changed();
         return;
     }
@@ -196,23 +228,25 @@ void Core::restartEngine() {
         // time and makes some reset their state.
         if (s->maxBlock != 0 && std::abs(s->preparedRate - rate) < 0.5) continue;
         s->maxBlock = 0;
-        std::string err = s->prepare(rate, engine::Engine::kMaxBlock);
-        if (!err.empty()) s->maxBlock = 0;   // stays in the list, skipped by the audio thread
+        if (prepareSlot(*s, rate)) s->maxBlock = 0;   // stays in the list, skipped by the audio thread
     }
     {
-        auto it = learntSafety_.find(activeDevice());
+        auto it = learntSafety_.find(u8(engine_.config().deviceUID));
         engine_.setLearntSafety(it == learntSafety_.end() ? 0u : uint32_t(it->second));
     }
     engine_.publishChain(chain);
-    std::string err = engine_.start();
-    if (!err.empty()) {
-        lastError_ = u8(err);
+    const Error err = engine_.start();
+    if (err) {
+        lastError_ = err;
+        if (err.code == Err::DriverBusy) lastError_.detail = std::to_string(engine_.driverOwnerUid());
+        if (engine_.state() == engine::State::NoDriver || engine_.state() == engine::State::DriverBusy) engine_.restoreDefaultOutput();
     } else {
-        lastError_.clear();
-        if (takeDefault_) engine_.takeDefaultOutput();
+        if (isEngineError(lastError_.code)) lastError_ = {};
+        if (takeDefault_ && onboarded_) engine_.takeDefaultOutput();
     }
     lastCycles_ = 0;
     stalledTicks_ = 0;
+    tuner_.reset();
     changed();
 }
 
@@ -228,8 +262,44 @@ void Core::emergencyRestore() {
     if (takeDefault_) engine_.restoreDefaultOutput();
 }
 
+// The Mac is going to sleep: nothing to do (CoreAudio stops the devices), but remember it, so the first minutes after
+// waking are not mistaken for a stalled engine.
+void Core::systemWillSleep() {
+    sleeping_ = true;
+    os_log(appLog(), "system will sleep");
+}
+
+// Waking up: devices come back in their own time (USB interfaces, AirPods). Restart the engine cleanly once they have
+// had a moment, and again from the watchdog if they are still not there.
+void Core::systemDidWake() {
+    os_log(appLog(), "system did wake");
+    sleeping_ = false;
+    stalledTicks_ = 0;
+    juce::Timer::callAfterDelay(1500, [this] {
+        if (started_ && !sleeping_) restartEngine();
+    });
+}
+
+// The user (or macOS, for headphones just plugged in) moved the system output somewhere else. Zero Hijack plays through
+// that device from now on and takes the system output back, so the choice is honoured instead of fought.
+void Core::followSystemDefault() {
+    const auto def = engine::Engine::systemDefaultOutput();
+    if (!def || def.uid == engine_.config().deviceUID) {
+        engine_.takeDefaultOutput();
+        return;
+    }
+    os_log(appLog(), "following the system output to %{public}s", def.uid.c_str());
+    setOutputUID(def.uid);
+}
+
 void Core::reconcile() {
     using engine::State;
+    if (sleeping_) return;
+    // A device chosen in an older version is known by name only until it is first seen: then its UID is learnt.
+    if (preferredUID_.isEmpty() && preferredName_.isNotEmpty()) {
+        const auto uid = engine::Engine::uidForName(preferredName_.toStdString());
+        if (!uid.empty()) { preferredUID_ = u8(uid); stateDirty_ = true; }
+    }
     if (engine_.state() != State::Running) {
         restartEngine();
         return;
@@ -237,13 +307,16 @@ void Core::reconcile() {
     const double now = engine_.queryDeviceRate();
     if (now == 0 || now != engine_.runningRate() || !engine_.driverPresent()) restartEngine();
     // Playing on the fallback while the chosen device came back: go back to it.
-    else if (activeDevice() != preferredDevice_ && engine::Engine::deviceAvailable(preferredDevice_.toStdString())) restartEngine();
-    // macOS moves the system output to headphones when they connect: keep it on Zero Hijack if the user asked for that.
-    else if (takeDefault_ && !engine_.driverIsDefaultOutput()) engine_.takeDefaultOutput();
+    else if (engine_.config().deviceUID != preferredUID_.toStdString() && preferredUID_.isNotEmpty() && engine::Engine::deviceAvailable(preferredUID_.toStdString())) restartEngine();
+    // The system output left Zero Hijack: follow the user's choice, or take it back, as the setting says.
+    else if (takeDefault_ && onboarded_ && !engine_.driverIsDefaultOutput()) {
+        if (followSystemOutput_) followSystemDefault();
+        else engine_.takeDefaultOutput();
+    }
     // The copy's device came back (or left): reopen it.
     const auto cfg = engine_.config();
-    if (cfg.analyzerEnabled && !cfg.analyzerDevice.empty() &&
-        engine_.analyzerOnSideDevice() != engine::Engine::deviceAvailable(cfg.analyzerDevice))
+    if (cfg.analyzerEnabled && !cfg.analyzerDeviceUID.empty() &&
+        engine_.analyzerOnSideDevice() != engine::Engine::deviceAvailable(cfg.analyzerDeviceUID))
         engine_.startSide();
 }
 
@@ -256,8 +329,10 @@ void Core::timerCallback() {
     // Once a second: housekeeping.
     static int tick = 0;
     if (++tick % 4 != 0) return;
+    if (sleeping_) return;
 
-    // Watchdog: a running engine whose callback stopped advancing (sleep, a zombie device) is restarted.
+    // Watchdog: a running engine whose callback stopped advancing (sleep, a zombie device) is restarted. So is one whose
+    // driver let go of the shared block (coreaudiod restarted, another user's app took it).
     if (engine_.state() == State::Running) {
         const uint64_t cycles = engine_.health().cycles.load();
         if (cycles == lastCycles_) {
@@ -267,54 +342,38 @@ void Core::timerCallback() {
         }
         lastCycles_ = cycles;
         retryTicks_ = 0;
-    } else if (++retryTicks_ >= 2) {
+        if (!engine_.driverHolding()) {
+            if (++linkLostTicks_ >= 2) { linkLostTicks_ = 0; os_log(appLog(), "the driver lost the shared block: attaching again"); restartEngine(); }
+        } else {
+            linkLostTicks_ = 0;
+        }
+    } else if (++retryTicks_ >= (engine_.state() == State::DriverBusy ? 5 : 2)) {
         retryTicks_ = 0;
         restartEngine();
     }
 
+    if (ui_.theme == 0) applyTheme();   // follows macOS' appearance
     markerFile().setLastModificationTime(juce::Time::getCurrentTime());   // crash time reference
 
-    // Keep the driver's lead just above what the interface needs. The right value depends on how big the chunks are
-    // that the apps make the driver mix, which changes as apps come and go. Raise it only when frames keep arriving
-    // late (two readings in a row), in small steps and never beyond a bound; lower it in one step after a while of
-    // ample slack; never lower it for a minute after a raise. Each change makes the HAL pause audio for a few tens of
-    // milliseconds, so changes must be rare, and a reading taken while the driver restarts is never trusted.
+    // Keep the driver's lead just above what the interface needs (see SafetyTuner). A reading taken while the driver
+    // restarts is never trusted: the engine leaves those out.
     if (engine_.state() == State::Running) {
         const int64_t margin = engine_.health().tuneMargin.exchange(INT64_MAX);
-        const uint32_t applied = engine_.driverSafety(), requested = engine_.requestedDriverSafety();
-        const uint32_t base = std::max(engine_.estimatedSafety(), engine::Engine::safetyFor(std::max<uint32_t>(engine_.deviceInfo().bufferFrames, 32)));
-        if (tuneHold_ > 0) --tuneHold_;
-        if (applied == 0 || applied != requested) {
-            tuneQuiet_ = 0;   // a change is in flight
-            tuneBad_ = 0;
-        } else if (margin != INT64_MAX && ++tuneQuiet_ >= 3) {
-            constexpr int64_t kGuard = 24;
-            if (margin < kGuard / 2) {
-                if (++tuneBad_ >= 2) {
-                    const uint32_t step = uint32_t(std::clamp<int64_t>(kGuard - margin + 16, 16, 128));
-                    engine_.requestDriverSafety(std::min(applied + step, base + 192));
-                    tuneQuiet_ = 0;
-                    tuneBad_ = 0;
-                    tuneSlack_ = 0;
-                    tuneHold_ = 60;
-                }
-            } else if (margin > kGuard + 96) {
-                tuneBad_ = 0;
-                if (++tuneSlack_ >= 12 && tuneHold_ == 0) {
-                    const uint32_t cut = uint32_t(margin - kGuard - 40);
-                    engine_.requestDriverSafety(std::max<uint32_t>(48, applied > cut ? applied - cut : 48));
-                    tuneQuiet_ = 0;
-                    tuneSlack_ = 0;
-                }
-            } else {
-                tuneBad_ = 0;
-                tuneSlack_ = 0;
-            }
-            // Settled for a while: remember it, so coming back to this device starts right there, with no dropouts.
-            if (tuneQuiet_ >= 30 && tuneHold_ == 0 && applied == requested) {
-                auto& learnt = learntSafety_[activeDevice()];
-                if (learnt != int(applied)) { learnt = int(applied); stateDirty_ = true; }
-            }
+        const uint32_t buffer = std::max<uint32_t>(engine_.deviceInfo().bufferFrames, 32);
+        engine::latency::SafetyTuner::Input in;
+        in.margin = margin;
+        in.applied = engine_.driverSafety();
+        in.requested = engine_.requestedDriverSafety();
+        in.bound = engine_.tunerBound() ? engine_.tunerBound() : engine::latency::tunerBound(engine_.estimatedSafety(), buffer, engine_.deviceInfo().transport);
+        const auto d = tuner_.tick(in);
+        if (d.request) {
+            os_log(appLog(), "driver safety %u -> %u (margin %lld)", in.applied, *d.request, (long long) margin);
+            engine_.requestDriverSafety(*d.request);
+        }
+        // Settled for a while: remember it, so coming back to this device starts right there, with no dropouts.
+        if (d.settled) {
+            auto& learnt = learntSafety_[u8(engine_.config().deviceUID)];
+            if (learnt != int(in.applied)) { learnt = int(in.applied); stateDirty_ = true; }
         }
     }
 
@@ -326,18 +385,20 @@ void Core::timerCallback() {
     }
 
     {
-        auto apps = platform::runningAudioApps(engine_.config().deviceName);
+        auto apps = platform::runningAudioApps(engine_.config().deviceUID);
         auto conf = platform::conflictingApps();
         std::lock_guard<std::mutex> g(appsMutex_);
         apps_ = std::move(apps);
         conflicts_ = std::move(conf);
     }
+    adoptNameKeyedPrefs();
     pushAppGains();   // pids come and go with the apps
 
-    if (++saveTicks_ >= 30 || stateDirty_) {
-        saveTicks_ = 0;
-        saveState();
-    }
+    // Saving asks every plug-in for its state on the message thread, and some are megabytes (convolution, room
+    // correction): it happens when something changed, when an editor closes and at quit, not on a clock. While an editor
+    // is open the plug-in's knobs change without telling us, so then (and only then) it is saved once a minute.
+    if (!editors_.empty() && ++editorSaveTicks_ >= 60) { editorSaveTicks_ = 0; stateDirty_ = true; }
+    if (stateDirty_) saveState();
     changed();
 }
 
@@ -369,14 +430,45 @@ void Core::rebuildChainFrom(std::vector<SlotPtr> slots) {
     changed();
 }
 
+// Keeps a dual-mono plug-in's right-hand instance equal to the left-hand one: parameter moves are copied across.
+class Core::ParamMirror : public juce::AudioProcessorListener {
+public:
+    ParamMirror(juce::AudioPluginInstance& from, juce::AudioPluginInstance& to) : source(from), target(to) { source.addListener(this); }
+    ~ParamMirror() override { source.removeListener(this); }
+    void audioProcessorParameterChanged(juce::AudioProcessor*, int index, float value) override {
+        auto& params = target.getParameters();
+        if (index >= 0 && index < params.size()) params[index]->setValue(value);
+    }
+    void audioProcessorChanged(juce::AudioProcessor*, const ChangeDetails&) override {}
+    juce::AudioPluginInstance& source;
+    juce::AudioPluginInstance& target;
+};
+
+// Prepares a plug-in for the engine's rate, choosing its channel layout. A mono-only plug-in runs twice, once per side
+// (a second instance is made and starts from the first one's state); both are prepared here.
+Error Core::prepareSlot(engine::Slot& s, double rate) {
+    if (Error e = s.prepare(rate, engine::Engine::kMaxBlock)) return e;
+    if (s.layout != engine::Layout::DualMono) return {};
+    if (!s.plugin2) {
+        s.plugin2 = host_->instantiateNow(s.description, rate, engine::Engine::kMaxBlock);
+        if (!s.plugin2) return Error{Err::PluginLoad, s.name};
+        s.plugin2->setPlayHead(&engine_.playHead());
+        juce::MemoryBlock state;
+        s.plugin->getStateInformation(state);
+        if (state.getSize() > 0) s.plugin2->setStateInformation(state.getData(), int(state.getSize()));
+        s.mirror = std::make_unique<ParamMirror>(*s.plugin, *s.plugin2);
+    }
+    return s.preparePair(rate, engine::Engine::kMaxBlock);
+}
+
 void Core::addPlugin(const juce::PluginDescription& d, int afterId) {
     recents_.removeString(d.fileOrIdentifier);
     recents_.insert(0, d.fileOrIdentifier);
     while (recents_.size() > 12) recents_.remove(recents_.size() - 1);
     const double rate = engine_.deviceInfo().sampleRate > 0 ? engine_.deviceInfo().sampleRate : 48000.0;
-    host_->instantiate(d, rate, engine::Engine::kMaxBlock, [this, d, rate, afterId](std::unique_ptr<juce::AudioPluginInstance> p, const juce::String& err) {
+    host_->instantiate(d, rate, engine::Engine::kMaxBlock, [this, d, rate, afterId](std::unique_ptr<juce::AudioPluginInstance> p, const Error& err) {
         if (!p) {
-            lastError_ = tr("No se pudo cargar ", "Couldn't load ") + d.name + ": " + err;
+            lastError_ = err.code == Err::PluginIntelOnly ? Error{Err::PluginIntelOnly, d.name.toStdString()} : Error{Err::PluginLoad, (d.name + ": " + u8(err.detail)).toStdString()};
             changed();
             return;
         }
@@ -385,9 +477,8 @@ void Core::addPlugin(const juce::PluginDescription& d, int afterId) {
         slot->name = d.name.toStdString();
         slot->plugin = std::move(p);
         slot->plugin->setPlayHead(&engine_.playHead());
-        std::string perr = slot->prepare(rate, engine::Engine::kMaxBlock);
-        if (!perr.empty()) {
-            lastError_ = d.name + ": " + u8(perr);
+        if (Error perr = prepareSlot(*slot, rate)) {
+            setError(perr.code, d.name);
             changed();
             return;
         }
@@ -398,7 +489,7 @@ void Core::addPlugin(const juce::PluginDescription& d, int afterId) {
         auto slots = chainCopy()->slots;
         auto at = std::find_if(slots.begin(), slots.end(), [&](auto& s) { return s->id == afterId; });
         slots.insert(at == slots.end() ? slots.end() : at + 1, slot);
-        lastError_.clear();
+        clearError();
         noteRisk(slot);
         { juce::ScopedLock sl(lock_); chainModified_ = true; }
         rebuildChainFrom(std::move(slots));
@@ -410,9 +501,9 @@ void Core::retrySlot(int id) {
     if (!old) return;
     const double rate = engine_.deviceInfo().sampleRate > 0 ? engine_.deviceInfo().sampleRate : 48000.0;
     host_->known().removeFromBlacklist(old->description.fileOrIdentifier);
-    host_->instantiate(old->description, rate, engine::Engine::kMaxBlock, [this, old, rate](std::unique_ptr<juce::AudioPluginInstance> p, const juce::String& err) {
+    host_->instantiate(old->description, rate, engine::Engine::kMaxBlock, [this, old, rate](std::unique_ptr<juce::AudioPluginInstance> p, const Error& err) {
         if (!p) {
-            lastError_ = tr("No se pudo cargar ", "Couldn't load ") + old->description.name + ": " + err;
+            lastError_ = err.code == Err::PluginIntelOnly ? Error{Err::PluginIntelOnly, old->description.name.toStdString()} : Error{Err::PluginLoad, (old->description.name + ": " + u8(err.detail)).toStdString()};
             changed();
             return;
         }
@@ -424,11 +515,11 @@ void Core::retrySlot(int id) {
         slot->plugin = std::move(p);
         slot->plugin->setPlayHead(&engine_.playHead());
         slot->wantActive.store(old->wantActive.load());
-        if (!slot->prepare(rate, engine::Engine::kMaxBlock).empty()) slot->maxBlock = 0;
+        if (prepareSlot(*slot, rate)) slot->maxBlock = 0;
         auto slots = chainCopy()->slots;
         for (auto& s : slots)
             if (s->id == old->id) s = slot;
-        lastError_.clear();
+        clearError();
         rebuildChainFrom(std::move(slots));
     });
 }
@@ -444,7 +535,7 @@ void Core::unblockPlugins() {
     for (auto& id : blocked_) host_->known().removeFromBlacklist(id);
     blocked_.clear();
     host_->save();
-    lastError_.clear();
+    clearError();
     changed();
 }
 
@@ -582,11 +673,7 @@ int Core::totalLatencySamples() const {
 
 juce::File Core::chainsDir() const { return dataDir().getChildFile("chains"); }
 
-juce::File Core::chainFile(const juce::String& name) const {
-    auto legal = juce::File::createLegalFileName(name.trim());
-    if (legal.isEmpty()) legal = "cadena";
-    return chainsDir().getChildFile(legal + "-" + juce::String::toHexString(name.trim().hashCode()) + ".json");
-}
+juce::File Core::chainFile(const juce::String& name) const { return chainsDir().getChildFile(chainFileName(name)); }
 
 juce::String Core::currentChain() const { juce::ScopedLock sl(lock_); return chainName_; }
 bool Core::chainModified() const { juce::ScopedLock sl(lock_); return chainModified_; }
@@ -595,9 +682,9 @@ juce::String Core::chainLoadStatus() const { juce::ScopedLock sl(lock_); return 
 std::vector<ChainInfo> Core::chainInfos() const {
     std::vector<ChainInfo> out;
     if (preview_) {
-        out.push_back({u8("Auriculares DT 990"), u8("FabFilter Pro-Q 4, Sonarworks SoundID Reference"), 2});
-        out.push_back({u8("Monitores de estudio"), u8("Sonarworks SoundID Reference"), 1});
-        out.push_back({u8("Solo limitador"), "Pro-L 2", 1});
+        out.push_back({u8("Headphones"), u8("FabFilter Pro-Q 4, Sonarworks SoundID Reference"), 2});
+        out.push_back({u8("Studio monitors"), u8("Sonarworks SoundID Reference"), 1});
+        out.push_back({u8("Limiter only"), "Pro-L 2", 1});
         return out;
     }
     for (auto& f : chainsDir().findChildFiles(juce::File::findFiles, false, "*.json")) {
@@ -645,7 +732,7 @@ void Core::saveChain(const juce::String& rawName) {
     auto file = chainFile(name);
     auto tmp = file.withFileExtension("tmp");
     if (!tmp.replaceWithText(juce::JSON::toString(juce::var(root.get())))) {
-        lastError_ = tr("No se pudo guardar la cadena «", "Couldn't save the chain “") + name + tr("».", "”.");
+        setError(Err::ChainSave, name);
         changed();
         return;
     }
@@ -659,7 +746,7 @@ void Core::saveChain(const juce::String& rawName) {
     chainCache_[name] = chain->slots;   // these are the live instances, and they match the file exactly
     cacheOrder_.erase(std::remove(cacheOrder_.begin(), cacheOrder_.end(), name), cacheOrder_.end());
     cacheOrder_.push_back(name);
-    lastError_.clear();
+    clearError();
     stateDirty_ = true;
     changed();
 }
@@ -682,7 +769,7 @@ void Core::ensurePrepared(const SlotPtr& slot) {
     const double rate = engine_.deviceInfo().sampleRate > 0 ? engine_.deviceInfo().sampleRate : 48000.0;
     if (!slot->plugin || (slot->maxBlock != 0 && std::abs(slot->preparedRate - rate) < 0.5)) return;
     slot->plugin->setPlayHead(&engine_.playHead());
-    if (!slot->prepare(rate, engine::Engine::kMaxBlock).empty()) slot->maxBlock = 0;   // stays listed, skipped when processing
+    if (prepareSlot(*slot, rate)) slot->maxBlock = 0;   // stays listed, skipped when processing
 }
 
 // True when every plugin of `slots` is in exactly the state the saved chain has.
@@ -747,7 +834,7 @@ void Core::loadChain(const juce::String& rawName) {
     auto parsed = juce::JSON::parse(file);
     auto* obj = parsed.getDynamicObject();
     if (!obj) {
-        lastError_ = tr("No existe la cadena «", "There is no chain “") + name + tr("».", "”.");
+        setError(Err::ChainMissing, name);
         changed();
         return;
     }
@@ -787,7 +874,7 @@ void Core::loadChain(const juce::String& rawName) {
     auto result = std::make_shared<std::vector<SlotPtr>>(pending.size());
     auto remaining = std::make_shared<int>(int(pending.size()));
     auto errors = std::make_shared<juce::StringArray>();
-    { juce::ScopedLock sl(lock_); chainLoadStatus_ = tr("Cargando «", "Loading “") + name + tr("»…", "”…"); }
+    { juce::ScopedLock sl(lock_); chainLoadStatus_ = tr("loading_c451") + name + tr("text_98e5"); }
     changed();
 
     auto finish = [this, name, token, result, errors] {
@@ -797,7 +884,8 @@ void Core::loadChain(const juce::String& rawName) {
             if (s) slots.push_back(s);
         for (auto& s : slots) ensurePrepared(s);
         applyChain(name, slots);
-        lastError_ = errors->isEmpty() ? juce::String() : errors->joinIntoString("  ");
+        if (errors->isEmpty()) clearError();
+        else lastError_ = Error{Err::PluginLoad, errors->joinIntoString("  ").toStdString()};
         changed();
     };
 
@@ -806,12 +894,12 @@ void Core::loadChain(const juce::String& rawName) {
         juce::PluginDescription d;
         auto xml = juce::parseXML(pending[i].descriptionXml);
         if (!xml || !d.loadFromXml(*xml)) {
-            errors->add(tr("Un plugin de la cadena no se pudo leer.", "A plug-in in the chain couldn't be read."));
+            errors->add("?");
             if (--*remaining == 0) finish();
             continue;
         }
         host_->instantiate(d, rate, engine::Engine::kMaxBlock,
-            [this, token, i, d, state = pending[i].state, active = pending[i].active, alias = pending[i].alias, result, remaining, errors, finish, name](std::unique_ptr<juce::AudioPluginInstance> p, const juce::String& err) {
+            [this, token, i, d, state = pending[i].state, active = pending[i].active, alias = pending[i].alias, result, remaining, errors, finish, name](std::unique_ptr<juce::AudioPluginInstance> p, const Error& err) {
                 if (token != loadToken_) return;
                 if (p) {
                     auto slot = std::make_shared<engine::Slot>();
@@ -827,11 +915,11 @@ void Core::loadChain(const juce::String& rawName) {
                     slot->wantActive.store(active);
                     (*result)[i] = slot;
                 } else {
-                    errors->add(tr("No se pudo cargar ", "Couldn't load ") + d.name + ": " + err);
+                    errors->add(err.code == Err::PluginIntelOnly ? describe(err) : d.name + ": " + u8(err.detail));
                 }
                 {
                     juce::ScopedLock sl(lock_);
-                    chainLoadStatus_ = tr("Cargando «", "Loading “") + name + tr("» (", "” (") + juce::String(int(result->size()) - *remaining + 1) + "/" + juce::String(int(result->size())) + u8(")…");
+                    chainLoadStatus_ = tr("loading_c451") + name + tr("text_d97f") + juce::String(int(result->size()) - *remaining + 1) + "/" + juce::String(int(result->size())) + u8(")…");
                 }
                 if (--*remaining == 0) finish();
                 else changed();
@@ -908,8 +996,7 @@ bool Core::setMonitorEdges(const std::array<double, 4>& hz) {
 void Core::resetMonitorEdges() { setMonitorEdges({150.0, 600.0, 2500.0, 8000.0}); }
 
 void Core::regenerateToken() {
-    juce::Random r;
-    token_ = juce::String::toHexString(r.nextInt64()) + juce::String::toHexString(r.nextInt64());
+    token_ = u8(platform::randomToken(16));
     stateDirty_ = true;
     changed();
 }
@@ -917,17 +1004,26 @@ void Core::regenerateToken() {
 // ------------------------------------------------------------------ interface, bypass, apps
 
 void Core::applyLanguage() {
-    bool en = ui_.language == 2;
-    if (ui_.language == 0) en = !juce::SystemStats::getDisplayLanguage().startsWithIgnoreCase("es");
-    englishUI() = en;
+    // ui_.language: 0 like the system; n >= 1 is the (n-1)th entry of languages(), so Spanish stays 1 and English 2 as saved.
+    int count = 0;
+    languages(count);
+    languageIndex() = ui_.language >= 1 && ui_.language <= count ? ui_.language - 1 : systemLanguageIndex();
+}
+
+void Core::applyTheme(bool force) {
+    const bool light = ui_.theme == 2 || (ui_.theme == 0 && !platform::systemPrefersDark());
+    if (light == lightShown_ && !force) return;
+    lightShown_ = light;
+    if (onTheme) onTheme(light);
 }
 
 void Core::setUiPrefs(const UiPrefs& p) {
     const bool langChanged = p.language != ui_.language;
     ui_ = p;
     applyLanguage();
+    applyTheme();
     stateDirty_ = true;
-    if (langChanged && !lastError_.isEmpty()) lastError_.clear();   // written in the other language
+    (void) langChanged;   // errors are kept as codes and shown in the current language
     changed();
 }
 
@@ -949,28 +1045,51 @@ void Core::setHttpEnabled(bool on) {
     changed();
 }
 
+// Settings of an app live under its bundle id, so a different system language (Música / Music) or a renamed app keeps
+// its gain and pin. A pin made for an app that never played has only a name until it does; then it moves to the bundle id.
+void Core::adoptNameKeyedPrefs() {
+    for (auto& a : audioApps()) {
+        if (a.bundleID.empty()) continue;
+        const juce::String key = u8(a.bundleID), name = u8(a.name);
+        if (key == name || appPrefs_.count(key)) continue;
+        auto it = appPrefs_.find(name);
+        if (it == appPrefs_.end() || it->second.bundleID.isNotEmpty()) continue;
+        AppPref p = it->second;
+        p.bundleID = key;
+        appPrefs_.erase(it);
+        appPrefs_[key] = p;
+        stateDirty_ = true;
+    }
+}
+
 std::vector<AppRow> Core::appRows() const {
     std::vector<AppRow> pinned, loose;
-    std::map<juce::String, const platform::AudioApp*> playing;
+    std::map<juce::String, const platform::AudioApp*> playing;   // by key
     const auto apps = audioApps();
     for (auto& a : apps)
-        if (a.viaDriver) playing[u8(a.name)] = &a;
-    for (auto& [name, p] : appPrefs_) {
+        if (a.viaDriver) playing[prefKey(u8(a.bundleID), u8(a.name))] = &a;
+    for (auto& [key, p] : appPrefs_) {
         if (!p.pinned) continue;
         AppRow r;
-        r.name = name;
+        r.key = key;
+        r.name = p.name.isNotEmpty() ? p.name : key;
         r.bundleID = p.bundleID;
         r.pinned = true;
         r.gainDb = p.gainDb;
         r.muted = p.muted;
-        if (auto it = playing.find(name); it != playing.end()) { r.playing = r.viaDriver = true; if (r.bundleID.isEmpty()) r.bundleID = u8(it->second->bundleID); }
+        if (auto it = playing.find(key); it != playing.end()) {
+            r.playing = r.viaDriver = true;
+            r.name = u8(it->second->name);   // today's name, in today's language
+            if (r.bundleID.isEmpty()) r.bundleID = u8(it->second->bundleID);
+        }
         pinned.push_back(r);
     }
-    for (auto& [name, a] : playing) {
-        auto it = appPrefs_.find(name);
+    for (auto& [key, a] : playing) {
+        auto it = appPrefs_.find(key);
         if (it != appPrefs_.end() && it->second.pinned) continue;
         AppRow r;
-        r.name = name;
+        r.key = key;
+        r.name = u8(a->name);
         r.bundleID = u8(a->bundleID);
         r.playing = r.viaDriver = true;
         if (it != appPrefs_.end()) { r.gainDb = it->second.gainDb; r.muted = it->second.muted; }
@@ -987,23 +1106,24 @@ std::vector<platform::AudioApp> Core::outsideApps() const {
     return out;
 }
 
-void Core::setAppGain(const juce::String& name, float db) {
-    appPrefs_[name].gainDb = juce::jlimit(kAppMinDb, kAppMaxDb, db);
+void Core::setAppGain(const juce::String& key, float db) {
+    appPrefs_[key].gainDb = juce::jlimit(kAppMinDb, kAppMaxDb, db);
     pushAppGains();
     stateDirty_ = true;
     changed();
 }
 
-void Core::setAppMuted(const juce::String& name, bool muted) {
-    appPrefs_[name].muted = muted;
+void Core::setAppMuted(const juce::String& key, bool muted) {
+    appPrefs_[key].muted = muted;
     pushAppGains();
     stateDirty_ = true;
     changed();
 }
 
-void Core::setAppPinned(const juce::String& name, const juce::String& bundleID, bool pinned) {
-    auto& p = appPrefs_[name];
+void Core::setAppPinned(const juce::String& key, const juce::String& name, const juce::String& bundleID, bool pinned) {
+    auto& p = appPrefs_[key];
     p.pinned = pinned;
+    if (name.isNotEmpty()) p.name = name;
     if (bundleID.isNotEmpty()) p.bundleID = bundleID;
     stateDirty_ = true;
     changed();
@@ -1013,7 +1133,7 @@ void Core::pushAppGains() {
     if (preview_) return;
     std::vector<std::pair<int, float>> gains;
     for (auto& a : audioApps()) {
-        auto it = appPrefs_.find(u8(a.name));
+        auto it = appPrefs_.find(prefKey(u8(a.bundleID), u8(a.name)));
         if (it == appPrefs_.end()) continue;
         const auto& p = it->second;
         const float g = p.muted || p.gainDb <= kAppMinDb ? 0.f : juce::Decibels::decibelsToGain(p.gainDb);
@@ -1024,9 +1144,9 @@ void Core::pushAppGains() {
 }
 
 std::map<juce::String, float> Core::takeAppPeaks() {
-    std::map<juce::String, float> out;
+    std::map<juce::String, float> out;   // by key
     if (preview_) {
-        const std::pair<const char*, float> demo[] = {{"Spotify", 0.42f}, {"Brave Browser", 0.18f}, {"Firefox", 0.08f}};
+        const std::pair<const char*, float> demo[] = {{"com.spotify.client", 0.42f}, {"com.brave.Browser", 0.18f}, {"org.mozilla.firefox", 0.08f}};
         for (auto& [n, v] : demo) out[n] = v * (0.8f + 0.2f * juce::Random::getSystemRandom().nextFloat());
         return out;
     }
@@ -1036,7 +1156,7 @@ std::map<juce::String, float> Core::takeAppPeaks() {
     appPeakTime_ = now;
     std::map<int, juce::String> byPid;
     for (auto& a : audioApps())
-        for (int pid : a.pids) byPid[pid] = u8(a.name);
+        for (int pid : a.pids) byPid[pid] = prefKey(u8(a.bundleID), u8(a.name));
     for (auto& [pid, peak] : engine_.takeAppPeaks())
         if (auto it = byPid.find(pid); it != byPid.end()) out[it->second] = std::max(out[it->second], peak);
     appPeakCache_ = out;
@@ -1053,69 +1173,131 @@ bool Core::loadChainRelative(int delta) {
     return true;
 }
 
+// Two units of one model have the same name: the second one is shown with a number, so the menu can tell them apart.
+juce::String Core::displayNameOf(const engine::OutputDevice& d, const std::vector<engine::OutputDevice>& all) const {
+    int sameName = 0, index = 0;
+    for (auto& o : all) {
+        if (o.name != d.name) continue;
+        ++sameName;
+        if (o.uid == d.uid) index = sameName;
+    }
+    juce::String n = u8(d.name);
+    return sameName > 1 ? n + " (" + juce::String(index) + ")" : n;
+}
+
 std::vector<juce::String> Core::outputDevices() const {
     std::vector<juce::String> out;
-    if (preview_) return {u8("Babyface Pro (73013074)"), u8("AirPods Pro de Jorge"), u8("Altavoces del MacBook Pro")};
-    for (auto& n : engine::Engine::outputDevices()) out.push_back(u8(n));
+    if (preview_) return {u8("USB Audio Interface"), u8("Wireless Headphones"), u8("MacBook Pro Speakers")};
+    deviceCache_ = engine::Engine::outputDevices();
+    for (auto& d : deviceCache_) out.push_back(displayNameOf(d, deviceCache_));
     return out;
 }
 
+std::string Core::uidForDisplayName(const juce::String& name) const {
+    const auto all = engine::Engine::outputDevices();
+    for (auto& d : all)
+        if (displayNameOf(d, all) == name) return d.uid;
+    return {};
+}
+
+juce::String Core::preferredDevice() const {
+    if (preview_) return u8("USB Audio Interface");
+    if (preferredUID_.isEmpty()) return {};
+    if (auto d = engine::Engine::deviceForUID(preferredUID_.toStdString())) return u8(d.name);
+    return preferredName_;   // away: the name it had when it was last seen
+}
+
+// Remembers the names of the chosen and fallback devices while they are present, for showing them while they are away.
+void Core::refreshDeviceNames() {
+    if (auto d = engine::Engine::deviceForUID(preferredUID_.toStdString())) { if (u8(d.name) != preferredName_) { preferredName_ = u8(d.name); stateDirty_ = true; } }
+    if (auto d = engine::Engine::deviceForUID(fallbackUID_.toStdString())) { if (u8(d.name) != fallbackName_) { fallbackName_ = u8(d.name); stateDirty_ = true; } }
+}
+
+// Points the engine at the chosen device; at the fallback while that one is away; and, when neither is there, at whatever
+// the system plays through (never Zero Hijack itself), so an unplugged interface does not mean silence.
 void Core::pickDevice() {
     auto cfg = engine_.config();
-    std::string want = preferredDevice_.toStdString();
-    if (!engine::Engine::deviceAvailable(want) && fallbackDevice_.isNotEmpty() && engine::Engine::deviceAvailable(fallbackDevice_.toStdString()))
-        want = fallbackDevice_.toStdString();
-    if (cfg.deviceName == want) return;
-    cfg.deviceName = want;
-    // Another device may have fewer outputs: the pairs that do not exist fall back to the first ones.
+    // First run, or a state saved by an older version whose device was not on this Mac when it was migrated.
+    if (preferredUID_.isEmpty() && preferredName_.isNotEmpty()) preferredUID_ = u8(engine::Engine::uidForName(preferredName_.toStdString()));
+    if (preferredUID_.isEmpty() && onboarded_ == false) {
+        const auto def = engine::Engine::systemDefaultOutput();
+        const auto pre = def ? def : engine::Engine::fallbackOutput();
+        if (pre) { preferredUID_ = u8(pre.uid); preferredName_ = u8(pre.name); }
+    }
+    refreshDeviceNames();
+    std::string want = preferredUID_.toStdString();
+    if (!engine::Engine::deviceAvailable(want) && fallbackUID_.isNotEmpty() && engine::Engine::deviceAvailable(fallbackUID_.toStdString()))
+        want = fallbackUID_.toStdString();
+    if (!engine::Engine::deviceAvailable(want)) {
+        const auto def = engine::Engine::systemDefaultOutput();
+        const auto any = def ? def : engine::Engine::fallbackOutput();
+        if (any) want = any.uid;
+    }
+    if (cfg.deviceUID == want) return;
+    cfg.deviceUID = want;
+    // Another device may have fewer outputs: the pairs that do not exist fall back to the first ones (the engine checks).
     engine_.setConfig(cfg);
 }
 
-void Core::setAnalyzerDevice(const juce::String& name) {
+juce::String Core::analyzerDevice() const {
+    const auto uid = engine_.config().analyzerDeviceUID;
+    if (uid.empty()) return {};
+    if (auto d = engine::Engine::deviceForUID(uid)) return displayNameOf(d, engine::Engine::outputDevices());
+    return analyzerName_;
+}
+
+void Core::setAnalyzerDevice(const juce::String& displayName) {
     auto cfg = engine_.config();
-    const std::string n = name.toStdString();   // "" = follow the listening device
-    if (cfg.analyzerDevice == n) return;
-    cfg.analyzerDevice = n;
+    const std::string uid = displayName.isEmpty() ? std::string() : uidForDisplayName(displayName);   // "" = follow the listening device
+    if (cfg.analyzerDeviceUID == uid) return;
+    cfg.analyzerDeviceUID = uid;
+    analyzerName_ = displayName;
     // Keep the pair if the new device has it; otherwise the first one (a different device can use outputs 1/2).
-    const uint32_t ch = outputChannels(n.empty() ? activeDevice() : name);
+    const uint32_t ch = engine::Engine::outputChannels(uid.empty() ? cfg.deviceUID : uid);
     if (ch > 0 && uint32_t(cfg.analyzerOut) + 2 > ch) cfg.analyzerOut = 0;
-    if (n.empty() && cfg.analyzerOut == cfg.mainOut) cfg.analyzerOut = cfg.mainOut == 0 ? 2 : 0;
+    if (uid.empty() && cfg.analyzerOut == cfg.mainOut) cfg.analyzerOut = cfg.mainOut == 0 ? 2 : 0;
     engine_.setConfig(cfg);
     stateDirty_ = true;
     changed();
 }
 
-uint32_t Core::outputChannels(const juce::String& device) const {
-    if (preview_) return device.containsIgnoreCase("Babyface") ? 14 : 2;
-    return engine::Engine::outputChannels(device.toStdString());
+uint32_t Core::outputChannels(const juce::String& displayName) const {
+    if (preview_) return displayName.containsIgnoreCase("Interface") ? 14 : 2;
+    return engine::Engine::outputChannels(uidForDisplayName(displayName));
 }
 
 std::vector<double> Core::sampleRates() const {
     if (preview_) return {44100, 48000, 88200, 96000, 176400, 192000};
-    return engine::Engine::sampleRates(activeDevice().toStdString());
+    return engine::Engine::sampleRates(engine_.config().deviceUID);
 }
 
 void Core::setSampleRate(double rate) {
     if (preview_ || rate == deviceInfo().sampleRate) return;
-    engine::Engine::setSampleRate(activeDevice().toStdString(), rate);   // the rate listener restarts the engine
+    engine::Engine::setSampleRate(engine_.config().deviceUID, rate);   // the rate listener restarts the engine
 }
 
-void Core::setOutputDevice(const juce::String& name) {
-    if (name.isEmpty() || name == preferredDevice_) return;
+void Core::setOutputDevice(const juce::String& displayName) {
+    if (displayName.isEmpty()) return;
+    if (preview_) { stateDirty_ = true; changed(); return; }
+    const std::string uid = uidForDisplayName(displayName);
+    if (!uid.empty()) setOutputUID(uid);
+}
+
+void Core::setOutputUID(const std::string& uid) {
+    if (uid.empty() || u8(uid) == preferredUID_) return;
     // What was playing until now is where audio goes back to if the new device goes away.
-    if (activeDevice().isNotEmpty() && activeDevice() != name) fallbackDevice_ = activeDevice();
-    preferredDevice_ = name;
+    const std::string current = engine_.config().deviceUID;
+    if (!current.empty() && current != uid) { fallbackUID_ = u8(current); fallbackName_ = u8(engine_.deviceInfo().name); }
+    preferredUID_ = u8(uid);
+    if (auto d = engine::Engine::deviceForUID(uid)) preferredName_ = u8(d.name);
     auto cfg = engine_.config();
-    if (!preview_) {
-        // The copy stays where it was going: pin it to the device it was using before listening moves away.
-        if (cfg.analyzerDevice.empty()) cfg.analyzerDevice = activeDevice().toStdString();
-        cfg.mainOut = 0;
-        // Only when copy and listening end up on the same device can their pairs clash.
-        if (cfg.analyzerDevice == name.toStdString() && cfg.analyzerOut == cfg.mainOut) cfg.analyzerOut = 2;
-        engine_.setConfig(cfg);
-    }
+    // The copy stays where it was going: pin it to the device it was using before listening moves away.
+    if (cfg.analyzerDeviceUID.empty()) { cfg.analyzerDeviceUID = current; analyzerName_ = u8(engine_.deviceInfo().name); }
+    cfg.mainOut = 0;
+    // Only when copy and listening end up on the same device can their pairs clash.
+    if (cfg.analyzerDeviceUID == uid && cfg.analyzerOut == cfg.mainOut) cfg.analyzerOut = 2;
+    engine_.setConfig(cfg);
     stateDirty_ = true;
-    if (preview_) { changed(); return; }
     restartEngine();
     saveState();
 }
@@ -1140,9 +1322,10 @@ juce::String Core::statusLine() const {
         return name;
     }
     switch (engine_.state()) {
-    case State::NoDriver: return tr("El driver Zero Hijack no está disponible", "The Zero Hijack driver isn't available");
-    case State::NoDevice: return tr("Interfaz de audio desconectada", "Audio interface disconnected");
-    default: return tr("Parado", "Stopped");
+    case State::NoDriver: return tr("the_zero_hijack_driver_isn_186a");
+    case State::DriverBusy: return tr("another_user_is_using_zero_b793");
+    case State::NoDevice: return tr("audio_interface_disconnected_f8fd");
+    default: return tr("stopped_c2df");
     }
 }
 
@@ -1152,8 +1335,12 @@ void Core::saveState() {
     stateDirty_ = false;
     juce::DynamicObject::Ptr root = new juce::DynamicObject();
     auto cfg = engine_.config();
-    root->setProperty("deviceName", preferredDevice_);
-    root->setProperty("fallbackDevice", fallbackDevice_);
+    root->setProperty("schema", kStateSchema);
+    root->setProperty("onboarded", onboarded_);
+    root->setProperty("deviceUID", preferredUID_);
+    root->setProperty("deviceName", preferredName_);
+    root->setProperty("fallbackUID", fallbackUID_);
+    root->setProperty("fallbackName", fallbackName_);
     {
         juce::DynamicObject::Ptr l = new juce::DynamicObject();
         for (auto& [dev, frames] : learntSafety_) l->setProperty(dev, frames);
@@ -1162,9 +1349,13 @@ void Core::saveState() {
     root->setProperty("mainOut", cfg.mainOut);
     root->setProperty("analyzerEnabled", cfg.analyzerEnabled);
     root->setProperty("analyzerOut", cfg.analyzerOut);
-    root->setProperty("analyzerDevice", u8(cfg.analyzerDevice));
+    root->setProperty("analyzerDeviceUID", u8(cfg.analyzerDeviceUID));
+    root->setProperty("analyzerDeviceName", analyzerName_);
     root->setProperty("bufferFrames", int(cfg.bufferFrames));
     root->setProperty("takeDefault", takeDefault_);
+    root->setProperty("followSystemOutput", followSystemOutput_);
+    root->setProperty("updateCheck", autoUpdateCheck_);
+    root->setProperty("lastUpdateCheck", juce::String(lastUpdateCheck_));
     root->setProperty("httpPort", httpPort_);
     root->setProperty("readDelay", int(cfg.readDelay));
     root->setProperty("meterHold", meters_.holdSeconds);
@@ -1184,8 +1375,8 @@ void Core::saveState() {
     root->setProperty("recentPlugins", recents_.joinIntoString("\n"));
     {
         juce::DynamicObject::Ptr u = new juce::DynamicObject();
-        u->setProperty("level", 2);   // 2 = the switches below are the user's own (older versions had presets)
         u->setProperty("language", ui_.language);
+        u->setProperty("theme", ui_.theme);
         const std::pair<const char*, bool> flags[] = {
             {"latencyBreakdown", ui_.latencyBreakdown}, {"samples", ui_.samples}, {"delta", ui_.delta}, {"lufs", ui_.lufs},
             {"outsideRows", ui_.outsideRows}, {"appLevel", ui_.appLevel}, {"driverHealth", ui_.driverHealth},
@@ -1195,10 +1386,10 @@ void Core::saveState() {
     }
     {
         juce::Array<juce::var> apps;
-        for (auto& [name, p] : appPrefs_) {
+        for (auto& [key, p] : appPrefs_) {
             if (!p.pinned && p.gainDb == 0.f && !p.muted) continue;
             juce::DynamicObject::Ptr a = new juce::DynamicObject();
-            a->setProperty("name", name);
+            a->setProperty("name", p.name);
             a->setProperty("bundleID", p.bundleID);
             a->setProperty("pinned", p.pinned);
             a->setProperty("gainDb", p.gainDb);
@@ -1244,21 +1435,43 @@ void Core::saveState() {
 }
 
 void Core::loadState() {
-    auto parsed = juce::JSON::parse(dataDir().getChildFile("state.json"));
+    auto file = dataDir().getChildFile("state.json");
+    auto parsed = juce::JSON::parse(file);
     auto* o = parsed.getDynamicObject();
-    if (!o) return;
+    if (!o) {
+        // No state at all: the first run on this Mac. Nothing touches the system's sound output until the user says so.
+        onboarded_ = false;
+        engine::Config cfg;
+        engine_.setConfig(cfg);
+        return;
+    }
+
+    // A state from an older version is migrated to the current schema, keeping a copy of the file as it was.
+    const bool legacy = !o->hasProperty("schema") || int(o->getProperty("schema")) < kStateSchema;
+    if (legacy) {
+        auto backup = dataDir().getChildFile("state.pre-schema" + juce::String(o->hasProperty("schema") ? int(o->getProperty("schema")) : 0) + ".json");
+        if (!backup.existsAsFile()) file.copyFileTo(backup);
+        MigrationEnv env;
+        env.uidForName = [](const std::string& name) { return engine::Engine::uidForName(name); };
+        migrateState(*o, env);
+        stateDirty_ = true;
+    }
+
     engine::Config cfg;
-    cfg.deviceName = o->getProperty("deviceName").toString().toStdString();
-    if (cfg.deviceName.empty()) cfg.deviceName = "Babyface";
-    preferredDevice_ = u8(cfg.deviceName);
-    fallbackDevice_ = o->getProperty("fallbackDevice").toString();
+    onboarded_ = !o->hasProperty("onboarded") || bool(o->getProperty("onboarded"));
+    preferredUID_ = o->getProperty("deviceUID").toString();
+    preferredName_ = o->getProperty("deviceName").toString();
+    fallbackUID_ = o->getProperty("fallbackUID").toString();
+    fallbackName_ = o->getProperty("fallbackName").toString();
+    cfg.deviceUID = preferredUID_.toStdString();
     if (auto* l = o->getProperty("learntSafety").getDynamicObject())
         for (auto& p : l->getProperties()) learntSafety_[p.name.toString()] = int(p.value);
     cfg.mainOut = int(o->getProperty("mainOut"));
-    cfg.analyzerEnabled = o->hasProperty("analyzerEnabled") ? bool(o->getProperty("analyzerEnabled")) : true;
-    cfg.analyzerOut = o->hasProperty("analyzerOut") ? int(o->getProperty("analyzerOut")) : 4;
-    cfg.analyzerDevice = o->getProperty("analyzerDevice").toString().toStdString();
-    if (o->hasProperty("bufferFrames")) cfg.bufferFrames = uint32_t(int(o->getProperty("bufferFrames")));
+    if (o->hasProperty("analyzerEnabled")) cfg.analyzerEnabled = bool(o->getProperty("analyzerEnabled"));
+    if (o->hasProperty("analyzerOut")) cfg.analyzerOut = int(o->getProperty("analyzerOut"));
+    cfg.analyzerDeviceUID = o->getProperty("analyzerDeviceUID").toString().toStdString();
+    analyzerName_ = o->getProperty("analyzerDeviceName").toString();
+    if (o->hasProperty("bufferFrames")) cfg.bufferFrames = uint32_t(std::max(0, int(o->getProperty("bufferFrames"))));
     if (o->hasProperty("readDelay")) cfg.readDelay = uint32_t(std::max(0, int(o->getProperty("readDelay"))));
     engine_.setConfig(cfg);
     if (o->hasProperty("meterHold")) meters_.holdSeconds = double(o->getProperty("meterHold"));
@@ -1267,6 +1480,9 @@ void Core::loadState() {
     if (auto* arr = o->getProperty("monitorEdges").getArray(); arr && arr->size() == 4)
         setMonitorEdges({double((*arr)[0]), double((*arr)[1]), double((*arr)[2]), double((*arr)[3])});
     if (o->hasProperty("takeDefault")) takeDefault_ = bool(o->getProperty("takeDefault"));
+    if (o->hasProperty("followSystemOutput")) followSystemOutput_ = bool(o->getProperty("followSystemOutput"));
+    if (o->hasProperty("updateCheck")) autoUpdateCheck_ = bool(o->getProperty("updateCheck"));
+    lastUpdateCheck_ = o->getProperty("lastUpdateCheck").toString().getLargeIntValue();
     if (o->hasProperty("httpPort")) httpPort_ = int(o->getProperty("httpPort"));
     if (o->getProperty("token").toString().isNotEmpty()) token_ = o->getProperty("token").toString();
     nextId_ = std::max(1, int(o->getProperty("nextId")));
@@ -1280,9 +1496,8 @@ void Core::loadState() {
     recents_.removeEmptyStrings();
     if (auto* u = o->getProperty("ui").getDynamicObject()) {
         ui_.language = int(u->getProperty("language"));
-        // Saved under the old Essential / Expert presets the switches were not chosen: start from everything shown.
-        const bool chosen = int(u->getProperty("level")) == 2;
-        auto flag = [&](const char* k, bool& v) { if (chosen && u->hasProperty(k)) v = bool(u->getProperty(k)); };
+        if (u->hasProperty("theme")) ui_.theme = int(u->getProperty("theme"));
+        auto flag = [&](const char* k, bool& v) { if (u->hasProperty(k)) v = bool(u->getProperty(k)); };
         flag("latencyBreakdown", ui_.latencyBreakdown); flag("samples", ui_.samples); flag("delta", ui_.delta); flag("lufs", ui_.lufs);
         flag("outsideRows", ui_.outsideRows); flag("appLevel", ui_.appLevel); flag("driverHealth", ui_.driverHealth);
         flag("rawCopyInChain", ui_.rawCopyInChain); flag("crossovers", ui_.crossovers); flag("formatMaker", ui_.formatMaker); flag("trayFull", ui_.trayFull); flag("trayMeter", ui_.trayMeter); flag("trayLatency", ui_.trayLatency);
@@ -1290,9 +1505,10 @@ void Core::loadState() {
     applyLanguage();
     if (auto* arr = o->getProperty("apps").getArray())
         for (auto& a : *arr) {
-            const juce::String name = a["name"].toString();
-            if (name.isEmpty()) continue;
-            appPrefs_[name] = {a["bundleID"].toString(), bool(a["pinned"]), float(double(a["gainDb"])), bool(a["muted"])};
+            const juce::String name = a["name"].toString(), bundle = a["bundleID"].toString();
+            const juce::String key = prefKey(bundle, name);
+            if (key.isEmpty()) continue;
+            appPrefs_[key] = {bundle, name, bool(a["pinned"]), float(double(a["gainDb"])), bool(a["muted"])};
         }
 
     if (auto* arr = o->getProperty("slots").getArray())
@@ -1332,8 +1548,8 @@ void Core::instantiateSaved() {
             if (--*counter == 0) finish();
             continue;
         }
-        const double rate = 48000.0;
-        host_->instantiate(d, rate, engine::Engine::kMaxBlock, [this, saved, d, loaded, counter, finish](std::unique_ptr<juce::AudioPluginInstance> p, const juce::String& err) {
+        const double rate = engine::Engine::deviceForUID(engine_.config().deviceUID) ? engine::Engine::currentRate(engine_.config().deviceUID) : 48000.0;
+        host_->instantiate(d, rate, engine::Engine::kMaxBlock, [this, saved, d, loaded, counter, finish](std::unique_ptr<juce::AudioPluginInstance> p, const Error& err) {
             if (p) {
                 auto slot = std::make_shared<engine::Slot>();
                 slot->id = saved.id;
@@ -1346,16 +1562,248 @@ void Core::instantiateSaved() {
                 slot->wet = saved.active ? 1.f : 0.f;
                 (*loaded)[saved.id] = slot;
             } else {
-                lastError_ = tr("No se pudo recuperar ", "Couldn't restore ") + d.name + ": " + err;
+                setError(Err::PluginRestore, d.name + ": " + (err.code == Err::PluginIntelOnly ? describe(err) : u8(err.detail)));
             }
             if (--*counter == 0) finish();
         });
     }
 }
 
+// ------------------------------------------------------------------ errors
+
+void Core::setError(Err code, const juce::String& detail) { lastError_ = Error{code, detail.toStdString()}; }
+
+juce::String Core::lastError() const { return lastError_.ok() ? juce::String() : describe(lastError_); }
+
+// The message for an error code, in the interface language. The engine, the driver link, the chain, the plug-in host,
+// the HTTP server and the platform layer only report codes; this is the one place that turns them into text.
+juce::String Core::describe(const Error& e) const {
+    const juce::String d = u8(e.detail);
+    switch (e.code) {
+    case Err::None: return {};
+    case Err::NoDriver: return tr("the_zero_hijack_driver_isn_41cf");
+    case Err::DriverNoReply: return tr("the_installed_driver_isn_t_81e3");
+    case Err::DriverOutdated: return tr("the_installed_driver_is_a_b886") + d + tr("reinstall_it_from_settings_advan_44bd");
+    case Err::DriverBusy: return driverOwnerNote();
+    case Err::DriverRefused: return tr("the_driver_didn_t_accept_ab05");
+    case Err::DriverRate: return tr("the_driver_can_t_follow_df7b") + d + " Hz).";
+    case Err::NoMemory: return tr("couldn_t_allocate_shared_memory_68c8");
+    case Err::NoDevice: return tr("can_t_find_the_audio_0809");
+    case Err::NoOutputs: return tr("the_chosen_output_has_no_393f");
+    case Err::IoProcFailed: return tr("couldn_t_open_the_audio_abbd") + d + ").";
+    case Err::StartFailed: return tr("couldn_t_start_the_audio_8c03") + d + ").";
+    case Err::SideRate: return tr("the_unprocessed_copy_s_output_b623");
+    case Err::SideNoPair: return tr("the_unprocessed_copy_s_output_ccbc");
+    case Err::SideOpen: return tr("couldn_t_open_the_unprocessed_47df");
+    case Err::PluginNotLoaded: return d + tr("the_plug_in_isn_t_77d2");
+    case Err::PluginNoLayout: return d + tr("it_supports_neither_stereo_nor_e90a");
+    case Err::PluginIntelOnly: return d + tr("it_s_an_intel_only_938d");
+    case Err::PluginLoad: return tr("couldn_t_load_9e39") + d;
+    case Err::PluginRestore: return tr("couldn_t_restore_8432") + d;
+    case Err::PluginUnreadable: return tr("a_plug_in_in_the_1d8e");
+    case Err::ChainMissing: return tr("there_is_no_chain_60c8") + d + tr("text_11ad");
+    case Err::ChainSave: return tr("couldn_t_save_the_chain_12ed") + d + tr("text_11ad");
+    case Err::PortOpen: return tr("couldn_t_open_the_control_0ab7") + d + ").";
+    case Err::SocketCreate: return tr("couldn_t_create_the_control_a08a");
+    case Err::LoginItem: return tr("couldn_t_change_launch_at_150d") + d;
+    case Err::CrashRecovered: return tr("the_app_quit_unexpectedly_plug_8a4a");
+    case Err::SafeMode: return tr("safe_mode_zero_hijack_quit_233e") + d + tr("it_has_been_blocked_4519");
+    case Err::InstallFailed: return tr("couldn_t_finish_installing_or_6404") + d;
+    case Err::UnsupportedOS: return tr("zero_hijack_needs_macos_15_226e");
+    }
+    return d;
+}
+
+juce::String Core::driverOwnerNote() const {
+    return tr("another_user_on_this_mac_1588");
+}
+
+// ------------------------------------------------------------------ first run, driver, updates
+
+void Core::setFollowSystemOutput(bool on) {
+    followSystemOutput_ = on;
+    stateDirty_ = true;
+    changed();
+}
+
+void Core::completeSetup(const Setup& su) {
+    if (su.device.isNotEmpty()) {
+        const std::string uid = uidForDisplayName(su.device);
+        if (!uid.empty()) {
+            preferredUID_ = u8(uid);
+            if (auto d = engine::Engine::deviceForUID(uid)) preferredName_ = u8(d.name);
+        }
+    }
+    auto cfg = engine_.config();
+    cfg.deviceUID = preferredUID_.toStdString();
+    cfg.analyzerEnabled = su.rawCopy;
+    cfg.bufferFrames = su.bufferFrames;
+    if (su.rawCopy && engine::Engine::outputChannels(cfg.deviceUID) >= 4) { cfg.mainOut = 0; cfg.analyzerOut = 2; }
+    else cfg.analyzerEnabled = false;
+    engine_.setConfig(cfg);
+    takeDefault_ = su.takeSystemOutput;
+    onboarded_ = true;
+    stateDirty_ = true;
+    saveState();
+    restartEngine();
+}
+
+void Core::skipSetup() {
+    Setup su;
+    su.takeSystemOutput = false;
+    completeSetup(su);
+}
+
+bool Core::bundledDriverAvailable() const { return !platform::bundledDriverPath().empty(); }
+
+bool Core::driverNeedsInstall() const {
+    if (preview_) return false;
+    const auto st = engine_.state();
+    return st == engine::State::NoDriver && (lastError_.code == Err::NoDriver || lastError_.code == Err::DriverNoReply || lastError_.code == Err::DriverOutdated || lastError_.code == Err::DriverRefused);
+}
+
+namespace {
+std::string shellQuote(const std::string& s) {
+    std::string out = "'";
+    for (char c : s) out += c == '\'' ? std::string("'\\''") : std::string(1, c);
+    return out + "'";
+}
+}  // namespace
+
+// Copies the driver that travels inside the app to the system folder and restarts coreaudiod (audio on the whole Mac
+// stops for a moment). Runs as root through the system's administrator prompt. The bundle is first copied somewhere only
+// root can write, so what gets verified is what gets installed.
+Error Core::installDriver() {
+    const std::string src = platform::bundledDriverPath();
+    if (src.empty()) return Error{Err::InstallFailed, "driver not found in the app"};
+    const std::string script =
+        "set -e; T=$(/usr/bin/mktemp -d /private/var/tmp/zerohijack.XXXXXX); "
+        "/usr/bin/ditto " + shellQuote(src) + " \"$T/ZeroHijack.driver\"; "
+        "/usr/bin/codesign --verify --strict \"$T/ZeroHijack.driver\"; "
+        "/bin/rm -rf /Library/Audio/Plug-Ins/HAL/ZeroHijack.driver; "
+        "/bin/mv \"$T/ZeroHijack.driver\" /Library/Audio/Plug-Ins/HAL/ZeroHijack.driver; /bin/rmdir \"$T\"; "
+        "/usr/sbin/chown -R root:wheel /Library/Audio/Plug-Ins/HAL/ZeroHijack.driver; "
+        "/bin/chmod -R go-w /Library/Audio/Plug-Ins/HAL/ZeroHijack.driver; "
+        "/usr/bin/killall coreaudiod || true; /bin/sleep 3; "
+        "/bin/launchctl print system 2>/dev/null | /usr/bin/grep -q com.zerohijack.driver || { /usr/bin/killall coreaudiod || true; /bin/sleep 3; }";
+    const Error e = platform::runAsAdministrator(script);
+    if (!e) {
+        os_log(appLog(), "driver installed");
+        clearError();
+        juce::Timer::callAfterDelay(500, [this] { if (started_) restartEngine(); });
+    }
+    return e;
+}
+
+Error Core::uninstallEverything() {
+    // The driver first, behind the administrator prompt: if that is cancelled nothing else has been touched.
+    const Error e = platform::runAsAdministrator(
+        "/bin/rm -rf /Library/Audio/Plug-Ins/HAL/ZeroHijack.driver; /usr/bin/killall coreaudiod || true");
+    if (e) return e;
+    stopTimer();
+    started_ = false;
+    engine_.stop();
+    engine_.restoreDefaultOutput();
+    platform::setLaunchAtLogin(false);
+    http_.stop();
+    editors_.clear();
+    markerFile().deleteFile();
+    dataDir().deleteRecursively();
+    platform::moveAppToTrash();
+    juce::MessageManager::callAsync([] { juce::JUCEApplicationBase::quit(); });
+    return {};
+}
+
+namespace {
+bool newerVersion(const juce::String& candidate, const juce::String& current) {
+    auto a = juce::StringArray::fromTokens(candidate, ".", ""), b = juce::StringArray::fromTokens(current, ".", "");
+    for (int i = 0; i < std::max(a.size(), b.size()); ++i) {
+        const int x = i < a.size() ? a[i].getIntValue() : 0, y = i < b.size() ? b[i].getIntValue() : 0;
+        if (x != y) return x > y;
+    }
+    return false;
+}
+}  // namespace
+
+void Core::checkForUpdate(bool silent) {
+    (void) silent;
+    const std::string url = platform::updateManifestURL();
+    if (url.empty() || preview_) return;
+    platform::fetchText(url, [this](bool ok, const std::string& body) {
+        juce::MessageManager::callAsync([this, ok, body] {
+            lastUpdateCheck_ = juce::Time::currentTimeMillis();
+            stateDirty_ = true;
+            if (!ok) return;
+            auto parsed = juce::JSON::parse(u8(body));
+            if (!parsed.isObject()) return;
+            UpdateInfo u;
+            u.version = parsed["version"].toString();
+            u.url = parsed["url"].toString();
+            u.sha256 = parsed["sha256"].toString();
+            u.notes = parsed["notes"].toString();
+            u.available = u.version.isNotEmpty() && u.url.startsWithIgnoreCase("https://") && newerVersion(u.version, JUCE_APPLICATION_VERSION_STRING);
+            update_ = u;
+            changed();
+        });
+    });
+}
+
+// What support needs to see. The log part is gathered by the caller (it takes a second or two).
+juce::String Core::diagnostics() const {
+    using engine::State;
+    juce::String t;
+    t << "Zero Hijack " << JUCE_APPLICATION_VERSION_STRING << " (driver protocol " << int(shared::kVersion) << ")\n";
+    t << "macOS " << juce::SystemStats::getOperatingSystemName() << ", " << juce::SystemStats::getDeviceDescription() << "\n";
+    { int n = 0; const auto* l = languages(n); t << "Language: " << l[languageIndex().load()].code << "\n"; }
+    const char* st = engine_.state() == State::Running ? "running" : engine_.state() == State::NoDevice ? "no-device" : engine_.state() == State::NoDriver ? "no-driver" : engine_.state() == State::DriverBusy ? "driver-busy" : "stopped";
+    t << "Engine: " << st << ", error: " << (lastError_.ok() ? juce::String("none") : juce::String(int(lastError_.code)) + " " + u8(lastError_.detail)) << "\n";
+    t << "Driver installed: " << platform::installedDriverVersion() << ", bundled: " << (bundledDriverAvailable() ? "yes" : "no") << "\n";
+    t << "System output is Zero Hijack: " << (engine_.driverIsDefaultOutput() ? "yes" : "no") << ", take: " << int(takeDefault_) << ", follow: " << int(followSystemOutput_) << "\n";
+    const auto i = engine_.deviceInfo();
+    t << "\nOutput in use: " << u8(i.name) << "  [" << u8(i.uid) << "]\n";
+    t << "  rate " << i.sampleRate << ", buffer " << int(i.bufferFrames) << ", channels " << int(i.outChannels) << ", transport "
+      << juce::String::toHexString(int(i.transport)) << ", device safety offset " << int(i.safetyOffset) << ", latency " << int(i.latency)
+      << ", stream latency " << int(i.streamLatency) << "\n";
+    t << "  driver safety applied " << int(engine_.driverSafety()) << ", requested " << int(engine_.requestedDriverSafety())
+      << ", estimate " << int(engine_.estimatedSafety()) << ", tuner bound " << int(engine_.tunerBound()) << ", cycle " << int(engine_.driverCycleFrames()) << "\n";
+    auto& h = engine_.health();
+    t << "  cycles " << juce::String(h.cycles.load()) << ", late " << juce::String(h.late.load()) << ", silent frames " << juce::String(h.silent.load())
+      << ", min margin " << juce::String(h.minMargin.load() == INT64_MAX ? 0 : h.minMargin.load()) << ", max callback " << double(h.maxCallbackNs.load()) / 1000.0 << " us\n";
+    t << "\nOutput devices:\n";
+    for (auto& d : engine::Engine::outputDevices()) {
+        t << "  " << u8(d.name) << "  [" << u8(d.uid) << "]  " << int(d.channels) << " ch";
+        const auto rates = engine::Engine::sampleRates(d.uid);
+        if (!rates.empty()) { t << ", rates"; for (double r : rates) t << " " << int(r); }
+        t << (d.uid == engine_.config().deviceUID ? "  <- in use" : "") << "\n";
+    }
+    t << "\nChain:\n";
+    for (auto& sl : slots()) t << "  " << u8(sl.name) << " (" << u8(sl.format) << ", " << u8(sl.maker) << ")" << (sl.active ? " on" : " off") << (sl.failed ? " FAILED" : "") << ", latency " << sl.latency << "\n";
+    t << "\n/status:\n" << statusJson(false) << "\n";
+    return t;
+}
+
+void Core::collectDiagnostics(std::function<void(juce::String)> done) {
+    const juce::String head = diagnostics();
+    const juce::File crash = markerFile().getSiblingFile("last-crash.txt");
+    std::thread([head, crash, done = std::move(done)] {
+        juce::String log;
+        juce::ChildProcess p;
+        if (p.start(juce::StringArray{"/usr/bin/log", "show", "--last", "5m", "--style", "compact", "--predicate", "subsystem BEGINSWITH \"com.zerohijack\""}))
+            log = p.readAllProcessOutput();
+        juce::String out = head;
+        out << "\nLast 5 minutes of log (com.zerohijack.*):\n" << (log.isEmpty() ? "(none)\n" : log);
+        out << "\nlast-crash.txt:\n" << (crash.existsAsFile() ? crash.loadFileAsString() : juce::String("(none)\n"));
+        const auto reports = juce::File::getSpecialLocation(juce::File::userHomeDirectory).getChildFile("Library/Logs/DiagnosticReports");
+        out << "\nCrash reports:\n";
+        for (auto& f : reports.findChildFiles(juce::File::findFiles, false, "Zero Hijack*"))
+            out << "  " << f.getFileName() << "  " << f.getLastModificationTime().toString(true, true) << "\n";
+        juce::MessageManager::callAsync([out, done] { done(out); });
+    }).detach();
+}
+
 // ------------------------------------------------------------------ HTTP control
 
-juce::String Core::statusJson() const {
+juce::String Core::statusJson(bool resetMargin) const {
     juce::DynamicObject::Ptr o = new juce::DynamicObject();
     auto info = engine_.deviceInfo();
     const char* st = engine_.state() == engine::State::Running ? "running" : engine_.state() == engine::State::NoDevice ? "no-device" : engine_.state() == engine::State::NoDriver ? "no-driver" : "stopped";
@@ -1367,7 +1815,11 @@ juce::String Core::statusJson() const {
     o->setProperty("chainLatencyMs", info.sampleRate > 0 ? 1000.0 * totalLatencySamples() / info.sampleRate : 0.0);
     o->setProperty("driverAddedSamples", int(engine_.driverAddedFrames()));
     o->setProperty("windowVisible", windowVisible.load());
-    o->setProperty("error", lastError_);
+    o->setProperty("error", lastError());
+    o->setProperty("errorCode", int(lastError_.code));
+    o->setProperty("driverHolding", engine_.driverHolding());
+    o->setProperty("driverIsDefault", engine_.driverIsDefaultOutput());
+    o->setProperty("deviceUID", u8(info.uid));
     if (trayDump) {
         juce::Array<juce::var> items;
         for (auto& t : trayDump()) items.add(u8(t));
@@ -1381,7 +1833,8 @@ juce::String Core::statusJson() const {
     o->setProperty("driverCycleFrames", int(engine_.driverCycleFrames()));
     o->setProperty("driverSafety", int(engine_.driverSafety()));
     {
-        const int64_t m = const_cast<engine::Health&>(h).minMargin.exchange(INT64_MAX);
+        auto& minMargin = const_cast<engine::Health&>(h).minMargin;
+        const int64_t m = resetMargin ? minMargin.exchange(INT64_MAX) : minMargin.load();
         o->setProperty("minMarginFrames", juce::String(m == INT64_MAX ? 0 : m));   // since the previous /status
     }
     o->setProperty("callbackMaxMicros", double(h.maxCallbackNs.load()) / 1000.0);
@@ -1430,7 +1883,7 @@ juce::String Core::statusJson() const {
 control::HttpResponse Core::handleHttp(const control::HttpRequest& r) {
     control::HttpResponse res;
     auto tok = r.query.find("token");
-    if (tok == r.query.end() || juce::String(tok->second) != token_) {
+    if (tok == r.query.end() || !zh::constantTimeEquals(tok->second, token_.toStdString())) {
         res.status = 403;
         res.body = "{\"error\":\"token\"}";
         return res;
