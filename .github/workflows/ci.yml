@@ -1,7 +1,9 @@
 name: CI
+# macOS runners use 10 included minutes per minute on a private repository, so this runs on pull requests and by hand
+# (Actions tab > CI > Run workflow), not on every push.
 on:
-  push:
   pull_request:
+  workflow_dispatch:
 jobs:
   build-and-test:
     runs-on: macos-15          # arm64 runner
