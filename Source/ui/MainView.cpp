@@ -223,7 +223,7 @@ public:
             g.drawText(detail, t.withTrimmedTop(t.getHeight() / 2 + 2), juce::Justification::topLeft, true);
         }
 
-        const double added = chainSamples + driverSamples, total = added + bufferSamples + outputSamples;
+        const double added = chainSamples + driverSamples, total = core.totalFrames();
         if (prefs.latencyBreakdown) {
             int x = statsArea.getX();
             auto stat = [&](const String& cap, const String& v, const String& unit, juce::Colour c, bool big) {

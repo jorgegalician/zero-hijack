@@ -34,6 +34,7 @@ struct UiPrefs {
     bool latencyBreakdown = true, samples = true, delta = true, lufs = true, outsideRows = true, appLevel = true;
     bool driverHealth = false, rawCopyInChain = true, crossovers = false, formatMaker = true, trayFull = true;
     bool trayMeter = true;   // the menu-bar icon's bars follow the output level
+    bool trayLatency = true;   // the total latency as the menu-bar item's title
 };
 
 // An app in the volume list: pinned ones stay listed while silent; others show while they play.
@@ -181,6 +182,8 @@ public:
     juce::String lastError() const { return lastError_; }
     engine::DeviceInfo deviceInfo() const;
     uint32_t driverAddedFrames() const;
+    // Chain + driver + the interface's buffer and declared output latency: the header's and menu bar's Total.
+    double totalFrames() const;
     bool running() const;
     bool isPreview() const { return preview_; }
     std::vector<platform::AudioApp> audioApps() const;

@@ -151,6 +151,15 @@ engine::DeviceInfo Core::deviceInfo() const {
 }
 
 uint32_t Core::driverAddedFrames() const { return preview_ ? 72 : engine_.driverAddedFrames(); }
+double Core::totalFrames() const {
+    double t = totalLatencySamples() + driverAddedFrames();
+    if (running()) {
+        const auto i = deviceInfo();
+        t += i.bufferFrames + i.safetyOffset + i.latency + i.streamLatency;
+    }
+    return t;
+}
+
 bool Core::running() const { return preview_ || engine_.state() == engine::State::Running; }
 
 void Core::shutdown() {
@@ -1180,7 +1189,7 @@ void Core::saveState() {
         const std::pair<const char*, bool> flags[] = {
             {"latencyBreakdown", ui_.latencyBreakdown}, {"samples", ui_.samples}, {"delta", ui_.delta}, {"lufs", ui_.lufs},
             {"outsideRows", ui_.outsideRows}, {"appLevel", ui_.appLevel}, {"driverHealth", ui_.driverHealth},
-            {"rawCopyInChain", ui_.rawCopyInChain}, {"crossovers", ui_.crossovers}, {"formatMaker", ui_.formatMaker}, {"trayFull", ui_.trayFull}, {"trayMeter", ui_.trayMeter}};
+            {"rawCopyInChain", ui_.rawCopyInChain}, {"crossovers", ui_.crossovers}, {"formatMaker", ui_.formatMaker}, {"trayFull", ui_.trayFull}, {"trayMeter", ui_.trayMeter}, {"trayLatency", ui_.trayLatency}};
         for (auto& [k, v] : flags) u->setProperty(k, v);
         root->setProperty("ui", juce::var(u.get()));
     }
@@ -1276,7 +1285,7 @@ void Core::loadState() {
         auto flag = [&](const char* k, bool& v) { if (chosen && u->hasProperty(k)) v = bool(u->getProperty(k)); };
         flag("latencyBreakdown", ui_.latencyBreakdown); flag("samples", ui_.samples); flag("delta", ui_.delta); flag("lufs", ui_.lufs);
         flag("outsideRows", ui_.outsideRows); flag("appLevel", ui_.appLevel); flag("driverHealth", ui_.driverHealth);
-        flag("rawCopyInChain", ui_.rawCopyInChain); flag("crossovers", ui_.crossovers); flag("formatMaker", ui_.formatMaker); flag("trayFull", ui_.trayFull); flag("trayMeter", ui_.trayMeter);
+        flag("rawCopyInChain", ui_.rawCopyInChain); flag("crossovers", ui_.crossovers); flag("formatMaker", ui_.formatMaker); flag("trayFull", ui_.trayFull); flag("trayMeter", ui_.trayMeter); flag("trayLatency", ui_.trayLatency);
     }
     applyLanguage();
     if (auto* arr = o->getProperty("apps").getArray())

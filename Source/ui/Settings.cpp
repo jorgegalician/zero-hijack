@@ -672,15 +672,15 @@ public:
     }
 
 private:
-    static constexpr int kSwitches = 12;
+    static constexpr int kSwitches = 13;
     static bool* flag(app::UiPrefs& p, int i) {
         bool* f[kSwitches] = {&p.latencyBreakdown, &p.samples, &p.delta, &p.lufs, &p.outsideRows, &p.appLevel,
-                              &p.driverHealth, &p.rawCopyInChain, &p.crossovers, &p.formatMaker, &p.trayFull, &p.trayMeter};
+                              &p.driverHealth, &p.rawCopyInChain, &p.crossovers, &p.formatMaker, &p.trayFull, &p.trayMeter, &p.trayLatency};
         return f[i];
     }
     std::pair<String, String> switchText(int i) const {
         switch (i) {
-        case 0: return {tr("Desglose de latencia", "Latency breakdown"), tr("Cadena, driver y cortes por separado, no solo el total", "Chain, driver and dropouts separately, not just the total")};
+        case 0: return {tr("Desglose de latencia", "Latency breakdown"), tr("Cadena, driver, buffer, salida y cortes por separado, no solo el total", "Chain, driver, buffer, output and dropouts separately, not just the total")};
         case 1: return {tr("Latencia en muestras", "Latency in samples"), tr("Además de en milisegundos, en cada plugin", "As well as milliseconds, for each plug-in")};
         case 2: return {tr("Medidor de diferencia (Δ)", "Difference meter (Δ)"), tr("Cuánto sube o baja la cadena el pico y la sonoridad", "How much the chain raises or lowers peak and loudness")};
         case 3: return {tr("Sonoridad LUFS-S", "LUFS-S loudness"), tr("Junto a los picos de entrada y salida", "Next to the input and output peaks")};
@@ -691,7 +691,8 @@ private:
         case 8: return {tr("Frecuencias de corte", "Crossover frequencies"), tr("Editables en la barra de escucha", "Editable in the monitor bar")};
         case 9: return {tr("Formato y fabricante", "Format and maker"), tr("AU / VST3 y marca bajo cada plugin", "AU / VST3 and brand under each plug-in")};
         case 10: return {tr("Plugins, apps y escucha en el menú de la barra", "Plug-ins, apps and monitoring in the menu bar"), tr("Si no, el menú solo enseña estado y cadenas", "Otherwise the menu only shows status and chains")};
-        default: return {tr("Barras animadas en el icono", "Animated icon bars"), tr("Las barras del menú de la barra siguen el nivel de salida", "The menu-bar bars follow the output level")};
+        case 11: return {tr("Barras animadas en el icono", "Animated icon bars"), tr("Las barras del menú de la barra siguen el nivel de salida", "The menu-bar bars follow the output level")};
+        default: return {tr("Latencia total en la barra de menús", "Total latency in the menu bar"), tr("Junto al icono; el bypass se sigue mostrando", "Next to the icon; bypass is still shown")};
         }
     }
     Seg language;

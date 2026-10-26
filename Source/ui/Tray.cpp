@@ -305,13 +305,13 @@ public:
     String latencyText() const {
         const auto info = core.deviceInfo();
         const double rt = info.sampleRate > 0 ? info.sampleRate : 48000.0;
-        return fmtMs(core.totalLatencySamples() + core.driverAddedFrames(), rt).upToLastOccurrenceOf(" ", false, false);
+        return fmtMs(core.totalFrames(), rt).upToLastOccurrenceOf(" ", false, false);
     }
 
     std::vector<std::string> titles() const {
         std::vector<std::string> out;
         out.push_back(core.statusLine().toStdString());
-        out.push_back((tr("Latencia añadida: ", "Added latency: ") + latencyText() + " ms").toStdString());
+        out.push_back((tr("Latencia total: ", "Total latency: ") + latencyText() + " ms").toStdString());
         out.push_back(std::string(core.bypass() ? "[x] " : "[ ] ") + "BYPASS");
         for (auto& c : chains) out.push_back((c.name == current ? "(o) " : "( ) ") + c.name.toStdString());
         for (auto& s : slots) out.push_back((s.active ? "[x] " : "[ ] ") + s.name);
@@ -382,14 +382,13 @@ private:
         g.setColour(running ? green : warn);
         g.fillEllipse(juce::Rectangle<float>(float(head.getX()), float(head.getCentreY()) - 4.f, 8.f, 8.f));
         auto lat = head.removeFromRight(110);
-        const double total = core.totalLatencySamples() + core.driverAddedFrames();
-        const bool high = total * 1000.0 / rate >= 3.0;
-        g.setColour(high ? warn : text);
+        const double total = core.totalFrames();
+        g.setColour(text);
         g.setFont(fonts::mono(20.f, 600));
         g.drawText(fmtMs(total, rate), lat.removeFromTop(24), juce::Justification::bottomRight);
         g.setColour(muted);
         g.setFont(fonts::sans(11.f));
-        g.drawText(tr("latencia añadida", "added latency"), lat, juce::Justification::topRight);
+        g.drawText(tr("latencia total", "total latency"), lat, juce::Justification::topRight);
         auto t = head.withTrimmedLeft(18);
         const String dev = core.statusLine();
         auto nameRow = t.removeFromTop(21);
@@ -515,7 +514,7 @@ Tray::Tray(app::Core& c, std::function<void()> show, std::function<void()> ab, s
     item = std::make_unique<platform::StatusItem>([this](int x, int y, int w, int h) { toggle(x, y, w, h); });
     panel = std::make_unique<Panel>(core, this);
     titleTimer = std::make_unique<TitleTimer>([this] {
-        if (panel) item->setTitle(core.bypass() ? std::string("BYPASS") : panel->latencyText().toStdString());
+        if (panel) item->setTitle(core.bypass() ? std::string("BYPASS") : core.uiPrefs().trayLatency ? panel->latencyText().toStdString() : std::string());
         if (core.activeDevice() != shownDevice) { shownDevice = core.activeDevice(); item->setDevice(shownDevice.toStdString()); }
     });
     shownDevice = core.activeDevice();
