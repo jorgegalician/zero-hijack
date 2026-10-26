@@ -34,7 +34,8 @@ struct DeviceInfo {
     double sampleRate = 48000;
     uint32_t bufferFrames = 0;
     uint32_t outChannels = 0;
-    uint32_t latency = 0, safetyOffset = 0;
+    uint32_t latency = 0, safetyOffset = 0, streamLatency = 0;   // output scope, as the device declares them
+    bool bluetooth = false;
 };
 
 struct Meters {

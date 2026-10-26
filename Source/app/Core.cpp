@@ -146,6 +146,7 @@ engine::DeviceInfo Core::deviceInfo() const {
     i.bufferFrames = 64;
     i.outChannels = 14;
     i.safetyOffset = 24;
+    i.latency = 17;
     return i;
 }
 

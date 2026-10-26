@@ -274,6 +274,17 @@ double Engine::probeDevice() {
     v = 0;
     getProp(dev, kAudioDevicePropertySafetyOffset, v, kAudioObjectPropertyScopeOutput);
     info_.safetyOffset = v;
+    info_.streamLatency = 0;
+    {
+        AudioObjectPropertyAddress a{kAudioDevicePropertyStreams, kAudioObjectPropertyScopeOutput, kAudioObjectPropertyElementMain};
+        AudioObjectID stream = kAudioObjectUnknown;
+        UInt32 size = sizeof stream;   // the first output stream is enough: they all share one latency on the devices seen
+        if (AudioObjectGetPropertyData(dev, &a, 0, nullptr, &size, &stream) == noErr && size >= sizeof stream && getProp(stream, kAudioStreamPropertyLatency, v))
+            info_.streamLatency = v;
+    }
+    UInt32 transport = 0;
+    getProp(dev, kAudioDevicePropertyTransportType, transport);
+    info_.bluetooth = transport == kAudioDeviceTransportTypeBluetooth || transport == kAudioDeviceTransportTypeBluetoothLE;
     uint32_t ch = 0;
     for (uint32_t n : outputBuffers(dev)) ch += n;
     info_.outChannels = ch;
