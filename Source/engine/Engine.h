@@ -150,6 +150,10 @@ public:
     static std::vector<std::string> outputDevices();
     static bool deviceAvailable(const std::string& name);
     static uint32_t outputChannels(const std::string& name);   // 0 if there is no such device
+    // Common rates the device accepts, ascending; empty if there is no such device.
+    static std::vector<double> sampleRates(const std::string& name);
+    // Asks the device to run at `rate`. The rate listener then restarts the engine at it.
+    static bool setSampleRate(const std::string& name, double rate);
 
     // The unprocessed copy is going out on its own device right now.
     bool analyzerOnSideDevice() const { return sideOn_.load(); }

@@ -192,7 +192,7 @@ public:
         cutsHit.setTooltip(tr("Cortes: veces que el audio llegó tarde a la interfaz. Pulsa para ponerlo a cero.",
                               "Dropouts: times audio reached the interface late. Click to reset."));
         bypass.setTooltip(tr("El audio pasa sin plugins y sin su latencia", "Audio passes without plug-ins and without their latency"));
-        deviceHit.setTooltip(tr("Salida de audio: elige por dónde suena la cadena", "Audio output: choose where the chain plays"));
+        deviceHit.setTooltip(tr("Salida de audio y frecuencia de muestreo", "Audio output and sample rate"));
         preferred = core.preferredDevice();
         onFallback = running && !core.activeDevice().startsWith(preferred) && preferred.isNotEmpty();
         if (onFallback) detail = shortName(preferred) + tr(" no está · suena aquí", " isn't there · playing here");
@@ -309,6 +309,7 @@ public:
 
     app::Core& core;
     app::UiPrefs prefs;
+    static constexpr int kRateBase = 1000;
     void deviceMenu() {
         juce::PopupMenu m;
         m.addSectionHeader(tr("Salida", "Output"));
@@ -316,8 +317,14 @@ public:
         const String active = core.activeDevice();
         for (size_t i = 0; i < devices.size(); ++i)
             m.addItem(int(i) + 1, devices[i], true, devices[i] == active || (active.isNotEmpty() && devices[i].startsWith(active)));
-        m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&deviceHit), [this, devices](int r) {
+        const auto rates = running ? core.sampleRates() : std::vector<double>{};
+        if (!rates.empty()) {
+            m.addSectionHeader(tr("Frecuencia de muestreo", "Sample rate"));
+            for (size_t i = 0; i < rates.size(); ++i) m.addItem(kRateBase + int(i), fmtRate(rates[i]), true, rates[i] == rate);
+        }
+        m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&deviceHit), [this, devices, rates](int r) {
             if (r > 0 && r <= int(devices.size())) core.setOutputDevice(devices[size_t(r - 1)]);
+            else if (r >= kRateBase && r - kRateBase < int(rates.size())) core.setSampleRate(rates[size_t(r - kRateBase)]);
         });
     }
     static String shortName(String n) { return n.contains(" (") ? n.upToFirstOccurrenceOf(" (", false, false) : n; }

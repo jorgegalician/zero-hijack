@@ -144,6 +144,30 @@ uint32_t Engine::outputChannels(const std::string& name) {
     return n;
 }
 
+std::vector<double> Engine::sampleRates(const std::string& name) {
+    const AudioObjectID dev = findDevice(name, false);
+    if (dev == kAudioObjectUnknown) return {};
+    AudioObjectPropertyAddress a{kAudioDevicePropertyAvailableNominalSampleRates, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+    UInt32 size = 0;
+    if (AudioObjectGetPropertyDataSize(dev, &a, 0, nullptr, &size) != noErr) return {};
+    std::vector<AudioValueRange> ranges(size / sizeof(AudioValueRange));
+    if (AudioObjectGetPropertyData(dev, &a, 0, nullptr, &size, ranges.data()) != noErr) return {};
+    // Devices may report continuous ranges: offer only the usual rates that fall inside them.
+    std::vector<double> out;
+    for (double r : {44100.0, 48000.0, 88200.0, 96000.0, 176400.0, 192000.0})
+        for (auto& v : ranges)
+            if (r >= v.mMinimum && r <= v.mMaximum) { out.push_back(r); break; }
+    return out;
+}
+
+bool Engine::setSampleRate(const std::string& name, double rate) {
+    const AudioObjectID dev = findDevice(name, false);
+    if (dev == kAudioObjectUnknown) return false;
+    AudioObjectPropertyAddress a{kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+    Float64 want = rate;
+    return AudioObjectSetPropertyData(dev, &a, 0, nullptr, sizeof want, &want) == noErr;
+}
+
 std::string SideOutput::start(AudioObjectID device, int firstChannel, double sourceRate) {
     stop();
     // Run at the source's rate when the device can; the resampler covers what is left.

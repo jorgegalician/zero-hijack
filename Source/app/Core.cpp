@@ -1081,6 +1081,16 @@ uint32_t Core::outputChannels(const juce::String& device) const {
     return engine::Engine::outputChannels(device.toStdString());
 }
 
+std::vector<double> Core::sampleRates() const {
+    if (preview_) return {44100, 48000, 88200, 96000, 176400, 192000};
+    return engine::Engine::sampleRates(activeDevice().toStdString());
+}
+
+void Core::setSampleRate(double rate) {
+    if (preview_ || rate == deviceInfo().sampleRate) return;
+    engine::Engine::setSampleRate(activeDevice().toStdString(), rate);   // the rate listener restarts the engine
+}
+
 void Core::setOutputDevice(const juce::String& name) {
     if (name.isEmpty() || name == preferredDevice_) return;
     // What was playing until now is where audio goes back to if the new device goes away.

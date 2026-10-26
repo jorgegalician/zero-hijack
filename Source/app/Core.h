@@ -148,6 +148,8 @@ public:
     juce::String preferredDevice() const { return preferredDevice_; }
     juce::String activeDevice() const { return juce::String::fromUTF8(engine_.config().deviceName.c_str()); }   // what is playing now
     void setOutputDevice(const juce::String& name);
+    std::vector<double> sampleRates() const;   // what the active device accepts
+    void setSampleRate(double rate);
     // Device for the unprocessed copy: "" sends it out of the listening device, as before.
     juce::String analyzerDevice() const { return juce::String::fromUTF8(engine_.config().analyzerDevice.c_str()); }
     void setAnalyzerDevice(const juce::String& name);
