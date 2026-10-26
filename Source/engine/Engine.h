@@ -40,6 +40,7 @@ struct DeviceInfo {
 struct Meters {
     std::atomic<float> inL{0.f}, inR{0.f}, outL{0.f}, outR{0.f};   // sample peak since last read (linear)
     std::atomic<float> lufsIn{-200.f}, lufsOut{-200.f};            // short-term loudness, -200 = silence
+    std::atomic<float> panelOut{0.f}, iconL{0.f}, iconR{0.f};                              // same output peak, read separately by the menu-bar panel
 };
 
 struct Health {
@@ -99,6 +100,14 @@ public:
     Health& health() { return health_; }
     const Health& health() const { return health_; }
 
+    // Master volume and mute: the driver's volume control (volume keys, macOS' slider), applied after the chain.
+    // The value lives in the driver; reading comes from the shared block, writing goes through the HAL so every
+    // client (and the volume keys' on-screen display) sees the same thing. Message thread for the setters.
+    float masterVolume() const;   // 0..1 scalar, as the slider shows it
+    bool masterMuted() const;
+    void setMasterVolume(float scalar);
+    void setMasterMuted(bool muted);
+
     // Global bypass: every plugin is skipped (with its latency) without touching which ones are active. Any thread.
     void setBypass(bool on) { bypass_.store(on, std::memory_order_relaxed); }
     bool bypass() const { return bypass_.load(std::memory_order_relaxed); }
@@ -115,6 +124,10 @@ public:
     // The driver's safety offset is the lead it needs over the interface so frames arrive in time. It grows with the
     // interface buffer (the interface reads a whole buffer at once, well ahead of when it plays it).
     static uint32_t safetyFor(uint32_t interfaceBuffer);
+    // Safety offset to start with on the next start(): a value learnt for that device (0 = estimate it).
+    void setLearntSafety(uint32_t frames) { learntSafety_ = frames; }
+    // The estimate for the running device: what start() used when nothing was learnt, and the base for the tuner.
+    uint32_t estimatedSafety() const { return estimate_; }
     uint32_t driverSafety() const { auto* b = link_.block(); return b ? b->appliedSafety.load() : 0; }
     uint32_t requestedDriverSafety() const { auto* b = link_.block(); return b ? b->requestedSafety.load() : 0; }
     void requestDriverSafety(uint32_t frames) { if (auto* b = link_.block()) b->requestedSafety.store(frames, std::memory_order_release); }
@@ -192,7 +205,11 @@ private:
     std::atomic<bool> bypass_{false};
     SideOutput side_;
     std::atomic<bool> sideOn_{false};
-    std::atomic<bool> copyHere_{true};   // the copy's device is the main one: it goes out of a pair of this IOProc
+    std::atomic<bool> copyHere_{true};
+    float masterGain_ = 1.f;
+    AudioObjectID linkedDriver_ = kAudioObjectUnknown;   // driver device the shared block was handed to
+    uint32_t learntSafety_ = 0, estimate_ = 0;   // audio thread: current gain, ramped towards the driver's
+    bool setControl(AudioClassID cls, AudioObjectPropertySelector sel, const void* data, UInt32 size);   // the copy's device is the main one: it goes out of a pair of this IOProc
     std::vector<std::pair<int, float>> appGains_;   // message thread; re-sent to every new driver block
     std::atomic<double> edgeHz_[4] = {{kMonitorEdges[0]}, {kMonitorEdges[1]}, {kMonitorEdges[2]}, {kMonitorEdges[3]}};
     std::atomic<uint32_t> edgeVersion_{1};   // starts at 1 so the first block always loads the stored edges

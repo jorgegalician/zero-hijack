@@ -1,6 +1,11 @@
 #include "StatusItem.h"
 
 #import <AppKit/AppKit.h>
+#include <CoreAudio/CoreAudio.h>
+
+#include <algorithm>
+#include <array>
+#include <vector>
 
 // Receives the item's clicks.
 @interface ZHStatusTarget : NSObject
@@ -26,23 +31,87 @@ struct StatusItem::Impl {
     ZHStatusTarget* target = nil;
     id monitor = nil;
     std::function<void()> onOutside;
+    std::string symbol = "-";
+    float levels[2] = {};
+    bool hasLevels = false;
 };
 
 namespace {
-// Five level bars, drawn as a template image so macOS tints it for light and dark menu bars.
-NSImage* makeIcon() {
-    NSImage* image = [NSImage imageWithSize:NSMakeSize(18, 18) flipped:NO drawingHandler:^BOOL(NSRect) {
-        const CGFloat heights[5] = {5, 11, 15, 10, 6};
+// Two level-meter bars (left, right) standing on a common baseline (not a centred waveform).
+void drawBars(CGFloat x, const CGFloat* heights) {
+    for (int i = 0; i < 2; ++i) {
+        // The full-height track, faint (the image is a template: alpha becomes a lighter shade of the menu-bar tint).
+        [[NSColor colorWithWhite:0 alpha:0.28] setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(x + 2 + i * 6, 2, 4, 14) xRadius:1 yRadius:1] fill];
         [[NSColor blackColor] setFill];
-        for (int i = 0; i < 5; ++i) {
-            NSBezierPath* bar = [NSBezierPath bezierPathWithRoundedRect:NSMakeRect(1.5 + i * 3.4, 9 - heights[i] / 2, 2.2, heights[i])
-                                                                xRadius:1.1 yRadius:1.1];
-            [bar fill];
-        }
+        [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(x + 2 + i * 6, 2, 4, heights[i]) xRadius:1 yRadius:1] fill];
+    }
+}
+
+// Level bars and, when known, the device's symbol, drawn as a template image so macOS tints it for light and
+// dark menu bars.
+NSImage* makeIcon(const std::string& symbolName, const float* levels) {
+    std::array<CGFloat, 2> heights{10, 14};
+    if (levels)
+        for (size_t i = 0; i < 2; ++i) heights[i] = 3 + 11 * std::clamp(CGFloat(levels[int(i)]), CGFloat(0), CGFloat(1));
+    NSImage* sym = nil;
+    if (!symbolName.empty()) {
+        sym = [NSImage imageWithSystemSymbolName:[NSString stringWithUTF8String:symbolName.c_str()] accessibilityDescription:nil];
+        sym = [sym imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:13 weight:NSFontWeightMedium]];
+    }
+    const CGFloat symW = sym ? sym.size.width : 0, symH = sym ? sym.size.height : 0;
+    const CGFloat w = 14 + (sym ? symW + 3 : 0);
+    NSImage* image = [NSImage imageWithSize:NSMakeSize(w, 18) flipped:NO drawingHandler:^BOOL(NSRect) {
+        drawBars(0, heights.data());
+        if (sym) [sym drawInRect:NSMakeRect(17, (18 - symH) / 2, symW, symH)];
         return YES;
     }];
     [image setTemplate:YES];
     return image;
+}
+
+std::string lower(std::string s) {
+    for (auto& c : s) c = char(std::tolower((unsigned char)c));
+    return s;
+}
+
+// SF Symbol for an output device, from its name and how it is connected. Anything unrecognised gets speakers.
+std::string symbolFor(const std::string& name) {
+    UInt32 transport = 0;
+    AudioObjectPropertyAddress a{kAudioHardwarePropertyDevices, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+    UInt32 size = 0;
+    if (AudioObjectGetPropertyDataSize(kAudioObjectSystemObject, &a, 0, nullptr, &size) == noErr) {
+        std::vector<AudioObjectID> ids(size / sizeof(AudioObjectID));
+        AudioObjectGetPropertyData(kAudioObjectSystemObject, &a, 0, nullptr, &size, ids.data());
+        for (auto id : ids) {
+            CFStringRef cf = nullptr;
+            UInt32 s = sizeof cf;
+            AudioObjectPropertyAddress n{kAudioObjectPropertyName, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+            if (AudioObjectGetPropertyData(id, &n, 0, nullptr, &s, &cf) != noErr || !cf) continue;
+            const bool match = name == [(__bridge NSString*)cf UTF8String];
+            CFRelease(cf);
+            if (!match) continue;
+            AudioObjectPropertyAddress t{kAudioDevicePropertyTransportType, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+            s = sizeof transport;
+            AudioObjectGetPropertyData(id, &t, 0, nullptr, &s, &transport);
+            break;
+        }
+    }
+    const std::string n = lower(name);
+    auto has = [&](const char* k) { return n.find(k) != std::string::npos; };
+    if (has("airpods max")) return "airpodsmax";
+    if (has("airpods pro")) return "airpodspro";
+    if (has("airpods")) return "airpods";
+    if (has("beats")) return "beats.headphones";
+    if (has("homepod")) return "homepod";
+    if (transport == kAudioDeviceTransportTypeAirPlay) return "airplayaudio";
+    if (transport == kAudioDeviceTransportTypeHDMI || transport == kAudioDeviceTransportTypeDisplayPort || has("display") || has("monitor"))
+        return "display";
+    if (transport == kAudioDeviceTransportTypeBluetooth || transport == kAudioDeviceTransportTypeBluetoothLE || has("headphones") ||
+        has("auriculares") || has("headset"))
+        return "headphones";
+    if (transport == kAudioDeviceTransportTypeBuiltIn) return "laptopcomputer";
+    return "hifispeaker.2";
 }
 }  // namespace
 
@@ -52,7 +121,7 @@ StatusItem::StatusItem(ClickHandler onClick) : impl(std::make_unique<Impl>()) {
     impl->target.handler = &impl->handler;
 
     impl->item = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
-    impl->item.button.image = makeIcon();
+    impl->item.button.image = makeIcon({}, nullptr);
     impl->item.button.imagePosition = NSImageLeading;
     impl->item.button.toolTip = @"Zero Hijack";
     impl->item.button.target = impl->target;
@@ -73,6 +142,21 @@ void StatusItem::setTitle(const std::string& title) {
     NSFont* f = [NSFont monospacedDigitSystemFontOfSize:12 weight:NSFontWeightSemibold];
     impl->item.button.attributedTitle = [[NSAttributedString alloc] initWithString:t.length ? [@" " stringByAppendingString:t] : @""
                                                                         attributes:@{NSFontAttributeName : f}];
+}
+
+void StatusItem::setDevice(const std::string& name) {
+    const std::string sym = name.empty() ? std::string() : symbolFor(name);
+    if (sym == impl->symbol) return;
+    impl->symbol = sym;
+    impl->item.button.image = makeIcon(sym, impl->hasLevels ? impl->levels : nullptr);
+}
+
+void StatusItem::setLevels(const float* levels) {
+    if (!levels && !impl->hasLevels) return;
+    if (levels && impl->hasLevels && std::equal(levels, levels + 2, impl->levels)) return;
+    impl->hasLevels = levels != nullptr;
+    if (levels) std::copy(levels, levels + 2, impl->levels);
+    impl->item.button.image = makeIcon(impl->symbol == "-" ? std::string() : impl->symbol, levels);
 }
 
 void StatusItem::watchOutsideClicks(std::function<void()> onOutside) {

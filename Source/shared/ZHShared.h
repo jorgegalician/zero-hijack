@@ -12,7 +12,7 @@ namespace zh::shared {
 
 inline constexpr const char* kServiceName = "com.zerohijack.driver";
 inline constexpr uint32_t kMagic = 0x5A485342;          // 'ZHSB'
-inline constexpr uint32_t kVersion = 4;
+inline constexpr uint32_t kVersion = 5;
 inline constexpr uint32_t kRingFrames = 1u << 15;       // power of two
 inline constexpr uint32_t kChannels = 2;
 inline constexpr uint32_t kMaxClients = 64;             // per-process gain and level tables
@@ -53,6 +53,11 @@ struct alignas(128) Block {
     std::atomic<uint64_t> cyclesWritten;
     std::atomic<uint32_t> lastCycleFrames;              // size of the last WriteMix chunk
     std::atomic<uint32_t> appliedSafety;                // safety offset the device currently declares
+
+    // --- written by the driver: the device's volume control (what the volume keys move)
+    alignas(128) std::atomic<uint32_t> volumeScalarBits;  // bit pattern of a float, 0..1 (the slider position)
+    std::atomic<uint32_t> volumeGainBits;               // bit pattern of a float, linear gain to apply
+    std::atomic<uint32_t> muted;
 
     // --- per-app volume: the driver scales each client before mixing and measures it
     alignas(128) AppGain gains[kMaxClients];            // written by the app

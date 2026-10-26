@@ -4,6 +4,7 @@
 #include <cmath>
 
 #include "platform/Platform.h"
+#include "ui/MasterVolume.h"
 
 namespace zh::ui {
 
@@ -86,7 +87,8 @@ void routingHelp(const String& app) {
 
 class Header : public juce::Component {
 public:
-    explicit Header(app::Core& c) : core(c) {
+    explicit Header(app::Core& c) : core(c), volume(c) {
+        addAndMakeVisible(volume);
         for (auto* b : {&bypass, &settings, &deviceHit}) addAndMakeVisible(*b);
         deviceHit.setAlpha(0.f);   // the device name and chevron are painted by the header
         deviceHit.setMouseCursor(juce::MouseCursor::PointingHandCursor);
@@ -216,6 +218,12 @@ public:
         } else {
             latencyArea = r.removeFromRight(170).withSizeKeepingCentre(170, 48);
         }
+        // Master volume in the space left between the device and the figures.
+        r.removeFromLeft(28);
+        r.removeFromRight(28);
+        const int vw = juce::jlimit(0, 300, r.getWidth());
+        volume.setVisible(vw >= 160);
+        volume.setBounds(r.removeFromLeft(vw).withSizeKeepingCentre(vw, 46));
     }
 
     juce::TextButton settings;
@@ -235,6 +243,7 @@ public:
     }
     static String shortName(String n) { return n.contains(" (") ? n.upToFirstOccurrenceOf(" (", false, false) : n; }
 
+    MasterVolume volume;
     juce::TextButton bypass, cutsHit, deviceHit;
     String preferred;
     bool onFallback = false;

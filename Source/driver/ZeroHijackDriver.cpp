@@ -21,7 +21,16 @@ using namespace zh::shared;
 
 namespace {
 
-enum : AudioObjectID { kObjPlugIn = kAudioObjectPlugInObject, kObjDevice = 2, kObjStream = 3 };
+enum : AudioObjectID { kObjPlugIn = kAudioObjectPlugInObject, kObjDevice = 2, kObjStream = 3, kObjVolume = 4, kObjMute = 5 };
+
+// Output volume and mute, so macOS' volume keys and menu-bar slider work while Zero Hijack is the system output.
+// The driver only stores them; the app applies the gain after the plugin chain.
+constexpr Float32 kMinDb = -64.f, kMaxDb = 0.f;
+std::atomic<Float32> gVolume{1.f};   // scalar 0..1
+std::atomic<UInt32> gMute{0};
+Float32 scalarToDb(Float32 s) { return s <= 0.f ? kMinDb : kMinDb + (kMaxDb - kMinDb) * std::sqrt(std::clamp(s, 0.f, 1.f)); }
+Float32 dbToScalar(Float32 db) { const Float32 t = (std::clamp(db, kMinDb, kMaxDb) - kMinDb) / (kMaxDb - kMinDb); return t * t; }
+Float32 scalarToGain(Float32 s) { return s <= 0.f ? 0.f : std::pow(10.f, scalarToDb(s) / 20.f); }
 
 constexpr UInt32 kZeroTimeStampPeriod = 4096;
 // Frames the HAL must stay ahead of the physical interface's own lead so the ring is full when the app reads.
@@ -64,6 +73,14 @@ uint32_t bitsFromFloat(float f) {
     uint32_t b;
     std::memcpy(&b, &f, sizeof b);
     return b;
+}
+
+void publishVolume(Block* b) {
+    if (!b) return;
+    const Float32 v = gVolume.load();
+    b->volumeScalarBits.store(bitsFromFloat(v), std::memory_order_relaxed);
+    b->volumeGainBits.store(bitsFromFloat(scalarToGain(v)), std::memory_order_relaxed);
+    b->muted.store(gMute.load(), std::memory_order_release);
 }
 
 double hostTicksPerFrame(double rate) { return gTicksPerSecond / rate; }
@@ -113,6 +130,7 @@ void* attachThread(void*) {
             std::memcpy(&bits, &r, sizeof bits);
             fresh->sampleRateBits.store(bits, std::memory_order_relaxed);
             fresh->appliedSafety.store(gSafety.load(), std::memory_order_relaxed);
+            publishVolume(fresh);
             fresh->driverAttached.store(1, std::memory_order_release);
         }
         if (old) {
@@ -209,8 +227,8 @@ OSStatus getProperty(AudioObjectID obj, const AudioObjectPropertyAddress* a, UIn
         case kAudioObjectPropertyManufacturer: return out.string(CFSTR("Zero Hijack"));
         case kAudioObjectPropertyOwnedObjects: {
             if (a->mScope == kAudioObjectPropertyScopeInput) return out.array<AudioObjectID>(nullptr, 0);
-            AudioObjectID s = kObjStream;
-            return out.array(&s, 1);
+            AudioObjectID owned[3] = {kObjStream, kObjVolume, kObjMute};
+            return out.array(owned, 3);
         }
         case kAudioDevicePropertyDeviceUID: return out.string(CFSTR("com.zerohijack.device"));
         case kAudioDevicePropertyModelUID: return out.string(CFSTR("com.zerohijack.device.model"));
@@ -235,7 +253,10 @@ OSStatus getProperty(AudioObjectID obj, const AudioObjectPropertyAddress* a, UIn
             AudioObjectID s = kObjStream;
             return out.array(&s, 1);
         }
-        case kAudioObjectPropertyControlList: return out.array<AudioObjectID>(nullptr, 0);
+        case kAudioObjectPropertyControlList: {
+            AudioObjectID controls[2] = {kObjVolume, kObjMute};
+            return out.array(controls, 2);
+        }
         case kAudioDevicePropertySafetyOffset: return out.value<UInt32>(a->mScope == kAudioObjectPropertyScopeInput ? 0 : gSafety.load());
         case kAudioDevicePropertyNominalSampleRate: {
             pthread_mutex_lock(&gMutex);
@@ -254,6 +275,42 @@ OSStatus getProperty(AudioObjectID obj, const AudioObjectPropertyAddress* a, UIn
             UInt32 ch[2] = {1, 2};
             return out.array(ch, 2);
         }
+        }
+        break;
+    case kObjVolume:
+        switch (sel) {
+        case kAudioObjectPropertyBaseClass: return out.value<AudioClassID>(kAudioLevelControlClassID);
+        case kAudioObjectPropertyClass: return out.value<AudioClassID>(kAudioVolumeControlClassID);
+        case kAudioObjectPropertyOwner: return out.value<AudioObjectID>(kObjDevice);
+        case kAudioObjectPropertyOwnedObjects: return out.array<AudioObjectID>(nullptr, 0);
+        case kAudioControlPropertyScope: return out.value<AudioObjectPropertyScope>(kAudioObjectPropertyScopeOutput);
+        case kAudioControlPropertyElement: return out.value<AudioObjectPropertyElement>(kAudioObjectPropertyElementMain);
+        case kAudioLevelControlPropertyScalarValue: return out.value<Float32>(gVolume.load());
+        case kAudioLevelControlPropertyDecibelValue: return out.value<Float32>(scalarToDb(gVolume.load()));
+        case kAudioLevelControlPropertyDecibelRange: return out.value<AudioValueRange>({kMinDb, kMaxDb});
+        case kAudioLevelControlPropertyConvertScalarToDecibels:
+        case kAudioLevelControlPropertyConvertDecibelsToScalar: {
+            // In-out: the value to convert arrives in the same buffer the answer goes to.
+            *out.size = sizeof(Float32);
+            if (!out.data) return kAudioHardwareNoError;
+            if (out.capacity < sizeof(Float32)) return kAudioHardwareBadPropertySizeError;
+            Float32 v;
+            std::memcpy(&v, out.data, sizeof v);
+            v = sel == kAudioLevelControlPropertyConvertScalarToDecibels ? scalarToDb(v) : dbToScalar(v);
+            std::memcpy(out.data, &v, sizeof v);
+            return kAudioHardwareNoError;
+        }
+        }
+        break;
+    case kObjMute:
+        switch (sel) {
+        case kAudioObjectPropertyBaseClass: return out.value<AudioClassID>(kAudioBooleanControlClassID);
+        case kAudioObjectPropertyClass: return out.value<AudioClassID>(kAudioMuteControlClassID);
+        case kAudioObjectPropertyOwner: return out.value<AudioObjectID>(kObjDevice);
+        case kAudioObjectPropertyOwnedObjects: return out.array<AudioObjectID>(nullptr, 0);
+        case kAudioControlPropertyScope: return out.value<AudioObjectPropertyScope>(kAudioObjectPropertyScopeOutput);
+        case kAudioControlPropertyElement: return out.value<AudioObjectPropertyElement>(kAudioObjectPropertyElementMain);
+        case kAudioBooleanControlPropertyValue: return out.value<UInt32>(gMute.load());
         }
         break;
     case kObjStream:
@@ -348,6 +405,12 @@ OSStatus PerformDeviceConfigurationChange(AudioServerPlugInDriverRef, AudioObjec
         }
         return kAudioHardwareNoError;
     }
+    // A rate change also takes the safety offset the app asked for: one configuration change instead of two.
+    if (Block* b = gBlock.load()) {
+        const UInt32 want = b->requestedSafety.load();
+        if (want >= 16 && want <= 16384) gSafety = want;
+        b->appliedSafety.store(gSafety.load(), std::memory_order_release);
+    }
     pthread_mutex_lock(&gMutex);
     if (gPendingRate > 0) gRate = gPendingRate;
     gPendingRate = 0;
@@ -384,6 +447,9 @@ OSStatus IsPropertySettable(AudioServerPlugInDriverRef, AudioObjectID obj, pid_t
     case kAudioDevicePropertyNominalSampleRate:
     case kAudioStreamPropertyVirtualFormat:
     case kAudioStreamPropertyPhysicalFormat: *settable = true; break;
+    case kAudioLevelControlPropertyScalarValue:
+    case kAudioLevelControlPropertyDecibelValue: *settable = obj == kObjVolume; break;
+    case kAudioBooleanControlPropertyValue: *settable = obj == kObjMute; break;
     default: *settable = false;
     }
     return kAudioHardwareNoError;
@@ -401,6 +467,36 @@ OSStatus GetPropertyData(AudioServerPlugInDriverRef, AudioObjectID obj, pid_t, c
 
 OSStatus SetPropertyData(AudioServerPlugInDriverRef, AudioObjectID obj, pid_t, const AudioObjectPropertyAddress* a,
                          UInt32 qualSize, const void*, UInt32 size, const void* data) {
+    // Volume and mute: store, hand to the app through the shared block, tell the HAL so every client sees the change.
+    if (obj == kObjVolume && (a->mSelector == kAudioLevelControlPropertyScalarValue || a->mSelector == kAudioLevelControlPropertyDecibelValue)) {
+        if (size != sizeof(Float32)) return kAudioHardwareBadPropertySizeError;
+        Float32 v = *static_cast<const Float32*>(data);
+        v = a->mSelector == kAudioLevelControlPropertyDecibelValue ? dbToScalar(v) : std::clamp(v, 0.f, 1.f);
+        if (v != gVolume.load()) {
+            gVolume = v;
+            publishVolume(gBlock.load());
+            if (gHost) {
+                const AudioObjectPropertyAddress changed[2] = {
+                    {kAudioLevelControlPropertyScalarValue, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain},
+                    {kAudioLevelControlPropertyDecibelValue, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain}};
+                gHost->PropertiesChanged(gHost, kObjVolume, 2, changed);
+            }
+        }
+        return kAudioHardwareNoError;
+    }
+    if (obj == kObjMute && a->mSelector == kAudioBooleanControlPropertyValue) {
+        if (size != sizeof(UInt32)) return kAudioHardwareBadPropertySizeError;
+        const UInt32 m = *static_cast<const UInt32*>(data) ? 1 : 0;
+        if (m != gMute.load()) {
+            gMute = m;
+            publishVolume(gBlock.load());
+            if (gHost) {
+                const AudioObjectPropertyAddress changed{kAudioBooleanControlPropertyValue, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+                gHost->PropertiesChanged(gHost, kObjMute, 1, &changed);
+            }
+        }
+        return kAudioHardwareNoError;
+    }
     Float64 want = 0;
     if (obj == kObjDevice && a->mSelector == kAudioDevicePropertyNominalSampleRate) {
         if (size != sizeof(Float64)) return kAudioHardwareBadPropertySizeError;

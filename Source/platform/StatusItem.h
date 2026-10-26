@@ -17,6 +17,12 @@ public:
     // Short text next to the icon (the added latency); empty shows the icon alone.
     void setTitle(const std::string& title);
 
+    // The output device playing now: its kind (AirPods, headphones, display, speakers…) is drawn next to the bars.
+    void setDevice(const std::string& name);
+
+    // Bar heights, 0..1 each (left, right); null draws the resting shape.
+    void setLevels(const float* levels);
+
     // While a panel is shown, a click anywhere outside the app calls `onOutside` once.
     void watchOutsideClicks(std::function<void()> onOutside);
     void stopWatching();

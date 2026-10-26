@@ -61,12 +61,18 @@ public:
 private:
     class Panel;
     void toggle(int x, int y, int w, int h);
-    void hide();
+    void hide(bool evenIfPinned = false);
     void reposition();
+    void setPinned(bool on);
+    bool pinned = false;   // the panel stays open when clicking elsewhere
     app::Core& core;
     juce::Rectangle<int> anchor;
     std::function<void()> showWindow, showAbout, quit;
     std::unique_ptr<platform::StatusItem> item;
+    juce::String shownDevice;   // whose symbol the menu-bar icon shows
+    std::unique_ptr<juce::Timer> iconTimer;
+    float iconLevel[2] = {};
+    void animateIcon();
     std::unique_ptr<Panel> panel;
     std::unique_ptr<juce::Timer> titleTimer;
 };

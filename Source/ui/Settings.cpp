@@ -672,10 +672,10 @@ public:
     }
 
 private:
-    static constexpr int kSwitches = 11;
+    static constexpr int kSwitches = 12;
     static bool* flag(app::UiPrefs& p, int i) {
         bool* f[kSwitches] = {&p.latencyBreakdown, &p.samples, &p.delta, &p.lufs, &p.outsideRows, &p.appLevel,
-                              &p.driverHealth, &p.rawCopyInChain, &p.crossovers, &p.formatMaker, &p.trayFull};
+                              &p.driverHealth, &p.rawCopyInChain, &p.crossovers, &p.formatMaker, &p.trayFull, &p.trayMeter};
         return f[i];
     }
     std::pair<String, String> switchText(int i) const {
@@ -690,7 +690,8 @@ private:
         case 7: return {tr("Copia sin procesar en la cadena", "Unprocessed copy in the chain"), tr("Muestra la derivación al analizador", "Shows the tap to the analyser")};
         case 8: return {tr("Frecuencias de corte", "Crossover frequencies"), tr("Editables en la barra de escucha", "Editable in the monitor bar")};
         case 9: return {tr("Formato y fabricante", "Format and maker"), tr("AU / VST3 y marca bajo cada plugin", "AU / VST3 and brand under each plug-in")};
-        default: return {tr("Plugins, apps y escucha en el menú de la barra", "Plug-ins, apps and monitoring in the menu bar"), tr("Si no, el menú solo enseña estado y cadenas", "Otherwise the menu only shows status and chains")};
+        case 10: return {tr("Plugins, apps y escucha en el menú de la barra", "Plug-ins, apps and monitoring in the menu bar"), tr("Si no, el menú solo enseña estado y cadenas", "Otherwise the menu only shows status and chains")};
+        default: return {tr("Barras animadas en el icono", "Animated icon bars"), tr("Las barras del menú de la barra siguen el nivel de salida", "The menu-bar bars follow the output level")};
         }
     }
     Seg language;

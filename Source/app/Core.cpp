@@ -181,10 +181,17 @@ void Core::restartEngine() {
         chain = chain_;
     }
     for (auto& s : chain->slots) {
-        s->maxBlock = 0;
         if (s->plugin) s->plugin->setPlayHead(&engine_.playHead());
+        // Same rate (another output, a device event): the plugins are ready as they are; preparing them again takes
+        // time and makes some reset their state.
+        if (s->maxBlock != 0 && std::abs(s->preparedRate - rate) < 0.5) continue;
+        s->maxBlock = 0;
         std::string err = s->prepare(rate, engine::Engine::kMaxBlock);
         if (!err.empty()) s->maxBlock = 0;   // stays in the list, skipped by the audio thread
+    }
+    {
+        auto it = learntSafety_.find(activeDevice());
+        engine_.setLearntSafety(it == learntSafety_.end() ? 0u : uint32_t(it->second));
     }
     engine_.publishChain(chain);
     std::string err = engine_.start();
@@ -265,7 +272,7 @@ void Core::timerCallback() {
     if (engine_.state() == State::Running) {
         const int64_t margin = engine_.health().tuneMargin.exchange(INT64_MAX);
         const uint32_t applied = engine_.driverSafety(), requested = engine_.requestedDriverSafety();
-        const uint32_t base = engine::Engine::safetyFor(std::max<uint32_t>(engine_.deviceInfo().bufferFrames, 32));
+        const uint32_t base = std::max(engine_.estimatedSafety(), engine::Engine::safetyFor(std::max<uint32_t>(engine_.deviceInfo().bufferFrames, 32)));
         if (tuneHold_ > 0) --tuneHold_;
         if (applied == 0 || applied != requested) {
             tuneQuiet_ = 0;   // a change is in flight
@@ -292,6 +299,11 @@ void Core::timerCallback() {
             } else {
                 tuneBad_ = 0;
                 tuneSlack_ = 0;
+            }
+            // Settled for a while: remember it, so coming back to this device starts right there, with no dropouts.
+            if (tuneQuiet_ >= 30 && tuneHold_ == 0 && applied == requested) {
+                auto& learnt = learntSafety_[activeDevice()];
+                if (learnt != int(applied)) { learnt = int(applied); stateDirty_ = true; }
             }
         }
     }
@@ -1008,11 +1020,16 @@ std::map<juce::String, float> Core::takeAppPeaks() {
         for (auto& [n, v] : demo) out[n] = v * (0.8f + 0.2f * juce::Random::getSystemRandom().nextFloat());
         return out;
     }
+    // The window and the menu-bar panel both read these; a second reader within a frame gets the same values.
+    const double now = juce::Time::getMillisecondCounterHiRes();
+    if (now - appPeakTime_ < 25.0) return appPeakCache_;
+    appPeakTime_ = now;
     std::map<int, juce::String> byPid;
     for (auto& a : audioApps())
         for (int pid : a.pids) byPid[pid] = u8(a.name);
     for (auto& [pid, peak] : engine_.takeAppPeaks())
         if (auto it = byPid.find(pid); it != byPid.end()) out[it->second] = std::max(out[it->second], peak);
+    appPeakCache_ = out;
     return out;
 }
 
@@ -1117,6 +1134,11 @@ void Core::saveState() {
     auto cfg = engine_.config();
     root->setProperty("deviceName", preferredDevice_);
     root->setProperty("fallbackDevice", fallbackDevice_);
+    {
+        juce::DynamicObject::Ptr l = new juce::DynamicObject();
+        for (auto& [dev, frames] : learntSafety_) l->setProperty(dev, frames);
+        root->setProperty("learntSafety", juce::var(l.get()));
+    }
     root->setProperty("mainOut", cfg.mainOut);
     root->setProperty("analyzerEnabled", cfg.analyzerEnabled);
     root->setProperty("analyzerOut", cfg.analyzerOut);
@@ -1147,7 +1169,7 @@ void Core::saveState() {
         const std::pair<const char*, bool> flags[] = {
             {"latencyBreakdown", ui_.latencyBreakdown}, {"samples", ui_.samples}, {"delta", ui_.delta}, {"lufs", ui_.lufs},
             {"outsideRows", ui_.outsideRows}, {"appLevel", ui_.appLevel}, {"driverHealth", ui_.driverHealth},
-            {"rawCopyInChain", ui_.rawCopyInChain}, {"crossovers", ui_.crossovers}, {"formatMaker", ui_.formatMaker}, {"trayFull", ui_.trayFull}};
+            {"rawCopyInChain", ui_.rawCopyInChain}, {"crossovers", ui_.crossovers}, {"formatMaker", ui_.formatMaker}, {"trayFull", ui_.trayFull}, {"trayMeter", ui_.trayMeter}};
         for (auto& [k, v] : flags) u->setProperty(k, v);
         root->setProperty("ui", juce::var(u.get()));
     }
@@ -1210,6 +1232,8 @@ void Core::loadState() {
     if (cfg.deviceName.empty()) cfg.deviceName = "Babyface";
     preferredDevice_ = u8(cfg.deviceName);
     fallbackDevice_ = o->getProperty("fallbackDevice").toString();
+    if (auto* l = o->getProperty("learntSafety").getDynamicObject())
+        for (auto& p : l->getProperties()) learntSafety_[p.name.toString()] = int(p.value);
     cfg.mainOut = int(o->getProperty("mainOut"));
     cfg.analyzerEnabled = o->hasProperty("analyzerEnabled") ? bool(o->getProperty("analyzerEnabled")) : true;
     cfg.analyzerOut = o->hasProperty("analyzerOut") ? int(o->getProperty("analyzerOut")) : 4;
@@ -1241,7 +1265,7 @@ void Core::loadState() {
         auto flag = [&](const char* k, bool& v) { if (chosen && u->hasProperty(k)) v = bool(u->getProperty(k)); };
         flag("latencyBreakdown", ui_.latencyBreakdown); flag("samples", ui_.samples); flag("delta", ui_.delta); flag("lufs", ui_.lufs);
         flag("outsideRows", ui_.outsideRows); flag("appLevel", ui_.appLevel); flag("driverHealth", ui_.driverHealth);
-        flag("rawCopyInChain", ui_.rawCopyInChain); flag("crossovers", ui_.crossovers); flag("formatMaker", ui_.formatMaker); flag("trayFull", ui_.trayFull);
+        flag("rawCopyInChain", ui_.rawCopyInChain); flag("crossovers", ui_.crossovers); flag("formatMaker", ui_.formatMaker); flag("trayFull", ui_.trayFull); flag("trayMeter", ui_.trayMeter);
     }
     applyLanguage();
     if (auto* arr = o->getProperty("apps").getArray())

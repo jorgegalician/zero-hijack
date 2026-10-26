@@ -33,6 +33,7 @@ struct UiPrefs {
     int language = 0;   // 0 as the system, 1 Spanish, 2 English
     bool latencyBreakdown = true, samples = true, delta = true, lufs = true, outsideRows = true, appLevel = true;
     bool driverHealth = false, rawCopyInChain = true, crossovers = false, formatMaker = true, trayFull = true;
+    bool trayMeter = true;   // the menu-bar icon's bars follow the output level
 };
 
 // An app in the volume list: pinned ones stay listed while silent; others show while they play.
@@ -97,6 +98,13 @@ public:
     juce::String monitorChannel() const;            // "" when stereo
     juce::String monitorBand() const;               // "" when full range
 
+    // ---- master volume: the driver's volume control (the volume keys), applied after the chain. Message thread.
+    float masterVolume() const { return preview_ ? 0.72f : engine_.masterVolume(); }   // 0..1
+    bool masterMuted() const { return !preview_ && engine_.masterMuted(); }
+    void setMasterVolume(float scalar) { if (!preview_) engine_.setMasterVolume(scalar); }
+    void setMasterMuted(bool muted) { if (!preview_) engine_.setMasterMuted(muted); }
+    static float volumeDb(float scalar) { return scalar <= 0.f ? -1000.f : -64.f + 64.f * std::sqrt(scalar); }   // as the driver maps it
+
     // ---- global bypass: audio skips every plugin (and their latency), which plugins are active is kept
     void setBypass(bool on);   // any thread
     bool bypass() const { return engine_.bypass(); }
@@ -107,7 +115,7 @@ public:
     void setAppGain(const juce::String& name, float db);
     void setAppMuted(const juce::String& name, bool muted);
     void setAppPinned(const juce::String& name, const juce::String& bundleID, bool pinned);
-    std::map<juce::String, float> takeAppPeaks();           // linear peak per app since the last call
+    std::map<juce::String, float> takeAppPeaks();           // linear peak per app since the last call (shared by window and panel)
     static constexpr float kAppMinDb = -60.f, kAppMaxDb = 12.f;
 
     // ---- interface preferences
@@ -192,6 +200,8 @@ public:
     void emergencyRestore();
 
 private:
+    std::map<juce::String, float> appPeakCache_;
+    double appPeakTime_ = 0;
     void timerCallback() override;
     void reconcile();
     void rebuildChainFrom(std::vector<engine::SlotPtr> slots);
@@ -265,6 +275,7 @@ private:
     UiPrefs ui_;
     bool httpEnabled_ = false;
     juce::String preferredDevice_ = "Babyface", fallbackDevice_;
+    std::map<juce::String, int> learntSafety_;   // per output device: the driver safety offset the tuner settled on
     void pickDevice();   // points the engine at the preferred device, or the fallback when it is missing
     juce::StringArray favorites_, recents_, blocked_;
 };

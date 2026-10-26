@@ -185,6 +185,48 @@ void SideOutput::stop() {
     proc_ = nullptr;
 }
 
+namespace {
+float floatBits(uint32_t b) { float f; std::memcpy(&f, &b, sizeof f); return f; }
+}  // namespace
+
+float Engine::masterVolume() const {
+    auto* b = link_.block();
+    return b ? floatBits(b->volumeScalarBits.load(std::memory_order_relaxed)) : 1.f;
+}
+
+bool Engine::masterMuted() const {
+    auto* b = link_.block();
+    return b && b->muted.load(std::memory_order_relaxed) != 0;
+}
+
+// Finds the driver's control of a class and sets one of its properties through the HAL.
+bool Engine::setControl(AudioClassID cls, AudioObjectPropertySelector sel, const void* data, UInt32 size) {
+    const AudioObjectID dev = driverDevice();
+    if (dev == kAudioObjectUnknown) return false;
+    AudioObjectPropertyAddress la{kAudioObjectPropertyControlList, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+    UInt32 bytes = 0;
+    if (AudioObjectGetPropertyDataSize(dev, &la, 0, nullptr, &bytes) != noErr || bytes == 0) return false;
+    std::vector<AudioObjectID> controls(bytes / sizeof(AudioObjectID));
+    if (AudioObjectGetPropertyData(dev, &la, 0, nullptr, &bytes, controls.data()) != noErr) return false;
+    for (AudioObjectID c : controls) {
+        AudioClassID k = 0;
+        if (!getProp(c, kAudioObjectPropertyClass, k) || k != cls) continue;
+        AudioObjectPropertyAddress va{sel, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+        return AudioObjectSetPropertyData(c, &va, 0, nullptr, size, data) == noErr;
+    }
+    return false;
+}
+
+void Engine::setMasterVolume(float scalar) {
+    Float32 v = std::clamp(scalar, 0.f, 1.f);
+    setControl(kAudioVolumeControlClassID, kAudioLevelControlPropertyScalarValue, &v, sizeof v);
+}
+
+void Engine::setMasterMuted(bool muted) {
+    UInt32 m = muted ? 1 : 0;
+    setControl(kAudioMuteControlClassID, kAudioBooleanControlPropertyValue, &m, sizeof m);
+}
+
 void Engine::startSide() {
     sideOn_ = false;
     side_.stop();
@@ -268,10 +310,21 @@ std::string Engine::start() {
         state_ = State::NoDevice;
         return "no encuentro la interfaz de audio";
     }
-    std::string err = link_.attach();
-    if (!err.empty()) {
-        state_ = State::NoDriver;
-        return err;
+    // The shared block survives a restart (another output, another rate): handing a new one over makes the driver drop
+    // its mapping and costs a few hundred milliseconds. Only when the driver itself changed (coreaudiod restarted, the
+    // driver reinstalled) is it attached again; otherwise the new clock is announced with a new epoch.
+    const AudioObjectID drv = driverDevice();
+    if (!link_.block() || drv == kAudioObjectUnknown || drv != linkedDriver_) {
+        link_.detach();
+        linkedDriver_ = kAudioObjectUnknown;
+        std::string err = link_.attach();
+        if (!err.empty()) {
+            state_ = State::NoDriver;
+            return err;
+        }
+        linkedDriver_ = drv;
+    } else {
+        link_.bumpEpoch();
     }
     setAppGains(std::vector<std::pair<int, float>>(appGains_));   // a fresh block starts with an empty table
     if (uint32_t want = config().bufferFrames) {
@@ -291,8 +344,20 @@ std::string Engine::start() {
     loudOut_.prepare(rate_);
     monitor_.prepare(rate_);
     edgeApplied_ = 0;
+    // Safety offset first, rate second: the driver applies both in one configuration change (each one pauses audio).
+    {
+        const uint32_t buffer = info.bufferFrames ? info.bufferFrames : 64;
+        uint32_t est = safetyFor(buffer);
+        // A device that asks for a lead of its own reads earlier than the Babyface the formula was measured on.
+        if (info.safetyOffset > kInterfaceSafetyOffsetFallback) est += info.safetyOffset - kInterfaceSafetyOffsetFallback;
+        // Bluetooth: big, irregular buffers. Start generous; the tuner brings it down without dropouts.
+        UInt32 transport = 0;
+        getProp(device_, kAudioDevicePropertyTransportType, transport);
+        if (transport == kAudioDeviceTransportTypeBluetooth || transport == kAudioDeviceTransportTypeBluetoothLE) est += buffer + 256;
+        estimate_ = est;
+        requestDriverSafety(learntSafety_ ? learntSafety_ : est);
+    }
     setDriverRate(rate_);
-    requestDriverSafety(safetyFor(info.bufferFrames ? info.bufferFrames : 64));
 
     auto bufs = outputBuffers(device_);
     outMap_.clear();
@@ -300,6 +365,7 @@ std::string Engine::start() {
         for (uint32_t c = 0; c < bufs[b]; ++c) outMap_.push_back({b, c, bufs[b]});
     if (outMap_.size() < 2) {
         link_.detach();
+        linkedDriver_ = kAudioObjectUnknown;
         state_ = State::NoDevice;
         return "la interfaz no tiene salidas estéreo";
     }
@@ -321,6 +387,7 @@ std::string Engine::start() {
     OSStatus st = AudioDeviceCreateIOProcID(device_, &Engine::ioProc, this, &proc_);
     if (st != noErr) {
         link_.detach();
+        linkedDriver_ = kAudioObjectUnknown;
         state_ = State::NoDevice;
         return "AudioDeviceCreateIOProcID falló (" + std::to_string(st) + ")";
     }
@@ -342,6 +409,7 @@ std::string Engine::start() {
         AudioDeviceDestroyIOProcID(device_, proc_);
         proc_ = nullptr;
         link_.detach();
+        linkedDriver_ = kAudioObjectUnknown;
         state_ = State::NoDevice;
         return "AudioDeviceStart falló (" + std::to_string(st) + ")";
     }
@@ -359,8 +427,7 @@ void Engine::stop() {
         AudioDeviceStop(device_, proc_);
         AudioDeviceDestroyIOProcID(device_, proc_);
     }
-    proc_ = nullptr;
-    link_.detach();
+    proc_ = nullptr;   // the driver link stays: a restart reuses it (see start())
     state_ = State::Stopped;
 }
 
@@ -605,6 +672,12 @@ void Engine::process(AudioBufferList* out, const AudioTimeStamp* outTime) {
     // Meters see the chain's output; isolated listening only changes what reaches the monitors.
     raise(meters_.outL, peakOf(mainL_.data(), frames));
     raise(meters_.outR, peakOf(mainR_.data(), frames));
+    {
+        const float o = std::max(meters_.outL.load(std::memory_order_relaxed), meters_.outR.load(std::memory_order_relaxed));
+        raise(meters_.panelOut, o);
+        raise(meters_.iconL, peakOf(mainL_.data(), frames));
+        raise(meters_.iconR, peakOf(mainR_.data(), frames));
+    }
     meters_.lufsOut.store(loudOut_.process(mainL_.data(), mainR_.data(), frames), std::memory_order_relaxed);
     if (const uint32_t v = edgeVersion_.load(std::memory_order_acquire); v != edgeApplied_) {
         double edges[4];
@@ -614,6 +687,19 @@ void Engine::process(AudioBufferList* out, const AudioTimeStamp* outTime) {
     }
     monitor_.process(mainL_.data(), mainR_.data(), frames, MonChannel(monChannel_.load(std::memory_order_relaxed)),
                      MonBand(monBand_.load(std::memory_order_relaxed)));
+    // Master volume (the volume keys): ramped over the block so moving it never clicks.
+    {
+        const float target = b->muted.load(std::memory_order_relaxed) ? 0.f : floatBits(b->volumeGainBits.load(std::memory_order_relaxed));
+        if (target != masterGain_ || masterGain_ != 1.f) {
+            const float from = masterGain_, step = (target - from) / float(std::max(1, frames));
+            for (int f = 0; f < frames; ++f) {
+                const float g = from + step * float(f + 1);
+                mainL_[size_t(f)] *= g;
+                mainR_[size_t(f)] *= g;
+            }
+            masterGain_ = target;
+        }
+    }
     writePair(mainPair, mainL_.data(), mainR_.data());
 
     playHead_.samples.fetch_add(frames, std::memory_order_relaxed);
