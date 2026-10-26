@@ -190,7 +190,18 @@ public:
         bands.onClick = [this](int i) { static const char* k[] = {"full", "lows", "lowmids", "mids", "highs", "veryhighs"}; core.toggleMonitor(k[i]); };
         content.addAndMakeVisible(newChain);
         newChain.onPick = [this] { core.newChain(); };
-        for (auto* b : {&open, &about, &quit}) addAndMakeVisible(*b);
+        for (auto* b : {&open, &feedback, &about, &quit}) addAndMakeVisible(*b);
+        makeIconButton(feedback, icons::message, 1.8f);
+        setKind(feedback, "");
+        feedback.onClick = [this] {
+            juce::PopupMenu m;
+            m.addSectionHeader(tr("¿Ideas o fallos? Escríbeme", "Ideas or bugs? Write to me"));
+            m.addItem(1, "X  @jorge_galician");
+            m.addItem(2, "Instagram  @jorge.galician");
+            m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&feedback), [](int r) {
+                if (r > 0) juce::URL(r == 1 ? kFeedbackX : kFeedbackInstagram).launchInDefaultBrowser();
+            });
+        };
         makeIconButton(about, icons::info, 1.8f);
         setKind(about, "");
         about.getProperties().set("textColour", int64_t(0xffaeb4bd));
@@ -221,6 +232,7 @@ public:
         open.setButtonText(tr("Abrir Zero Hijack", "Open Zero Hijack"));
         quit.setButtonText(tr("Salir", "Quit"));
         about.setTooltip(tr("Acerca de Zero Hijack", "About Zero Hijack"));
+        feedback.setTooltip(tr("Enviar comentarios", "Send feedback"));
         deviceHit.setTooltip(tr("Salida de audio", "Audio output"));
         updatePin();
 
@@ -282,6 +294,8 @@ public:
         quit.setBounds(foot.removeFromRight(buttonWidth(quit)));
         foot.removeFromRight(8);
         about.setBounds(foot.removeFromRight(32));
+        foot.removeFromRight(4);
+        feedback.setBounds(foot.removeFromRight(32));
         foot.removeFromRight(8);
         open.setBounds(foot);
         footLine = r.getBottom() - 13;
@@ -490,7 +504,7 @@ private:
     Content content{*this};
     MasterVolume volume;
     juce::ToggleButton bypass;
-    juce::TextButton deviceHit, pin, open, about, quit;
+    juce::TextButton deviceHit, pin, open, feedback, about, quit;
     Seg channels, bands;
     ChainItem newChain;
     std::vector<std::unique_ptr<ChainItem>> chainItems;
@@ -605,15 +619,20 @@ public:
         link.setButtonText("@jorge_galician");
         link.getProperties().set("icon", icons::x);
         link.getProperties().set("iconFill", true);
-        link.onClick = [] { juce::URL("https://x.com/jorge_galician").launchInDefaultBrowser(); };
-        setSize(420, 560);
+        link.onClick = [] { juce::URL(kFeedbackX).launchInDefaultBrowser(); };
+        addAndMakeVisible(insta);
+        insta.setButtonText("@jorge.galician");
+        insta.getProperties().set("icon", icons::instagram);
+        insta.onClick = [] { juce::URL(kFeedbackInstagram).launchInDefaultBrowser(); };
+        setSize(420, 586);
     }
     void mouseDown(const juce::MouseEvent& e) override {
         if (e.y < 38 && getPeer()) platform::dragWindow(getPeer()->getNativeHandle(), e.getNumberOfClicks() == 2);
     }
     void resized() override {
-        const int w = buttonWidth(link) + 6;
-        link.setBounds(getWidth() / 2 - w / 2, cardTop + 16 + 14 + 10 + 22 + 10, w, 32);
+        const int w = buttonWidth(link) + 6, wi = buttonWidth(insta) + 6, x = getWidth() / 2 - (w + 8 + wi) / 2;
+        link.setBounds(x, cardTop + 16 + 14 + 10 + 22 + 10, w, 32);
+        insta.setBounds(x + w + 8, link.getY(), wi, 32);
     }
     void paint(Graphics& g) override {
         g.fillAll(bg);
@@ -637,7 +656,7 @@ public:
         const int bh = wrappedHeight(blurb, r.getWidth(), fonts::sans(13.f)) + 4;
         wrapped(g, blurb, r.removeFromTop(bh), fonts::sans(13.f), juce::Colour(0xffb4bac3), juce::Justification::centredTop);
         r.removeFromTop(26);
-        auto card = r.removeFromTop(16 + 14 + 10 + 22 + 10 + 32 + 16);
+        auto card = r.removeFromTop(16 + 14 + 10 + 22 + 10 + 32 + 10 + 16 + 16);
         cardTop = card.getY();
         panelBox(g, card);
         auto in = card.reduced(16);
@@ -646,6 +665,10 @@ public:
         g.setColour(text);
         g.setFont(fonts::sans(16.f, 600));
         g.drawText("Jorge", in.removeFromTop(22), juce::Justification::centred);
+        in.removeFromTop(10 + 32 + 10);
+        g.setColour(muted);
+        g.setFont(fonts::sans(12.f));
+        g.drawText(tr("¿Ideas o fallos? Escríbeme", "Ideas or bugs? Write to me"), in.removeFromTop(16), juce::Justification::centred);
         g.setColour(faint);
         g.setFont(fonts::sans(11.f));
         auto foot = r.removeFromBottom(36);
@@ -655,7 +678,7 @@ public:
     }
 
 private:
-    juce::TextButton link;
+    juce::TextButton link, insta;
     int cardTop = 0;
 };
 }  // namespace
