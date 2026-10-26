@@ -664,7 +664,7 @@ public:
         in.removeFromTop(10);
         g.setColour(text);
         g.setFont(fonts::sans(16.f, 600));
-        g.drawText("Jorge", in.removeFromTop(22), juce::Justification::centred);
+        g.drawText("Jorge Galician", in.removeFromTop(22), juce::Justification::centred);
         in.removeFromTop(10 + 32 + 10);
         g.setColour(muted);
         g.setFont(fonts::sans(12.f));
@@ -673,7 +673,7 @@ public:
         g.setFont(fonts::sans(11.f));
         auto foot = r.removeFromBottom(36);
         g.drawText(tr("Construido con JUCE", "Built with JUCE"), foot.removeFromTop(18), juce::Justification::centred);
-        g.drawText(tr("© 2026 Jorge · Todos los derechos reservados", "© 2026 Jorge · All rights reserved"), foot, juce::Justification::centred);
+        g.drawText(tr("© 2026 Jorge Galician · Todos los derechos reservados", "© 2026 Jorge Galician · All rights reserved"), foot, juce::Justification::centred);
         if (link.getY() != cardTop + 16 + 14 + 10 + 22 + 10) resized();
     }
 
