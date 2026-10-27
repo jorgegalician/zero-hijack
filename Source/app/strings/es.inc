@@ -380,6 +380,8 @@
 {"lat_buffer_2c47", "Buffer"},
 {"lat_buffer_caption_a915", "Tamaño del buffer de E/S del dispositivo"},
 {"lat_output_caption_04be", "Lo que declara el propio dispositivo"},
+{"buffer_adaptive_title_8c31", "Búfer pequeño solo para DAWs"},
+{"buffer_adaptive_body_2e90", "Mantiene el búfer de arriba solo mientras suena una app pensada para tocar en directo (Live, REAPER, Logic y similares); si no, el dispositivo trabaja a 512 muestras, con muchos menos despertares. Los cambios se hacen en silencio. Los dispositivos Bluetooth y AirPlay eligen siempre el suyo."},
 {"vol_device_title_5e13", "Usar el volumen del propio dispositivo"},
 {"vol_device_body_c2a7", "El deslizador mueve el volumen del dispositivo de salida (puede subir y bajar) y sigue sus botones. Desactivado: Zero Hijack baja el nivel digitalmente. Si el deslizador no cambia lo que oyes, desactívalo."},
 {"added_to_app_chain", "Se añade a la cadena de "},

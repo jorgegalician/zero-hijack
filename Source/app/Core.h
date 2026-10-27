@@ -200,6 +200,10 @@ public:
     void setAnalyzerDevice(const juce::String& displayName);
     uint32_t outputChannels(const juce::String& displayName) const;
     void setBuffer(uint32_t frames);
+    // Adaptive buffer: the small buffer is held only while a latency-sensitive app (a DAW) plays; otherwise the device runs
+    // at 512. Switches happen at silence, with a short restart of the engine.
+    bool bufferAdaptive() const { return bufferAdaptive_; }
+    void setBufferAdaptive(bool on);
     void setTakeDefault(bool on);
     bool takeDefault() const { return takeDefault_; }
     void takeDefaultNow();
@@ -271,6 +275,10 @@ public:
     void applyThemeNow() { applyTheme(true); }   // once the windows exist
     void restartEngine();
     void updateIdle();
+    void updateBuffer();
+    bool bufferAdaptive_ = false;
+    int bufferQuietTicks_ = 0;
+    uint64_t bufferSignal_ = 0;
     void resetCounters();   // cuts (late callbacks), silent frames and the margin readout, to measure again from zero
 
     // The window's visibility, mirrored in the diagnostics.

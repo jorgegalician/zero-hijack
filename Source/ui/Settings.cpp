@@ -228,6 +228,8 @@ public:
         for (auto* s : {&readDelay}) { addAndMakeVisible(*s); s->setStyle(Seg::Style::Mono); s->setFontSize(12.f); }
         for (auto* s : {&mainPair, &rawPair, &device, &rawDevice, &buffer}) addAndMakeVisible(*s);
         addAndMakeVisible(hwVolume);
+        makeSwitch(*this, adaptive);
+        adaptive.onClick = [this] { if (!updating) core.setBufferAdaptive(adaptive.getToggleState()); };
         rawDevice.onPick = [this](int i) { core.setAnalyzerDevice(i == 0 ? String() : rawDevices[size_t(i - 1)]); };
         device.onPick = [this](int i) { if (i >= 0 && i < int(devices.size())) core.setOutputDevice(devices[size_t(i)]); };
         makeSwitch(*this, rawOn);
@@ -261,7 +263,7 @@ public:
             juce::StringArray names;
             int sel = -1;
             for (size_t i = 0; i < bufferSizes.size(); ++i) {
-                names.add(String(bufferSizes[i]) + tr("samples_fce1"));
+                names.add(String(bufferSizes[i]) + tr("samples_fce1") + u8(" · ") + String(int(std::lround(info.sampleRate / double(bufferSizes[i])))) + "/s");   // what it costs: callbacks a second
                 if (bufferSizes[i] == cfg.bufferFrames) sel = int(i);
             }
             names.add(tr("buffer_default_4d1a"));
@@ -305,6 +307,8 @@ public:
         rawDevice.setEnabled(cfg.analyzerEnabled);
         rawOn.setToggleState(cfg.analyzerEnabled, juce::dontSendNotification);
         hwVolume.setToggleState(core.masterIsHardware(), juce::dontSendNotification);
+        adaptive.setToggleState(core.bufferAdaptive(), juce::dontSendNotification);
+        adaptive.setEnabled(cfg.bufferFrames != 0);
         rawPair.setEnabled(cfg.analyzerEnabled);
         resized();
     }
@@ -318,6 +322,7 @@ public:
         device.setBounds(opt(tr("device_276e"),
                              tr("where_the_chain_plays_if_d5bd"), 300, 32));
         buffer.setBounds(opt("Buffer", tr("zero_hijack_holds_it_while_da20"), 300, 32));
+        adaptive.setBounds(opt(tr("buffer_adaptive_title_8c31"), tr("buffer_adaptive_body_2e90"), 34, 20));
         readDelay.setBounds(opt(tr("extra_read_margin_f628"),
                                     tr("adds_that_much_latency_to_341c"), readDelay.preferredWidth(), 34));
         hwVolume.setBounds(opt(tr("vol_device_title_5e13"), tr("vol_device_body_c2a7"), 34, 20));
@@ -376,7 +381,7 @@ private:
     bool shared = true;
     juce::StringArray rawPairs;
     std::vector<String> devices;
-    juce::ToggleButton rawOn, hwVolume;
+    juce::ToggleButton rawOn, hwVolume, adaptive;
     juce::StringArray pairs;
     engine::Config cfg;
     engine::DeviceInfo info;

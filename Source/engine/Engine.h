@@ -30,6 +30,7 @@ struct Config {
     int analyzerOut = 2;           // first channel (0-based) of the analyzer pair
     uint32_t readDelay = 0;        // extra frames the ring read is held back (0 = tightest)
     uint32_t bufferFrames = 0;     // interface IO buffer to request while running; 0 = leave the device as it is
+    bool bufferRelaxed = false;    // not saved: ask for a larger buffer (512) for now, no latency-sensitive app is playing
     std::string analyzerDeviceUID; // device for the unprocessed copy; "" = the same as the main output
 };
 

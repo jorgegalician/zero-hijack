@@ -427,6 +427,7 @@ void Core::timerCallback() {
     // Watchdog: a running engine whose callback stopped advancing (sleep, a zombie device) is restarted. So is one whose
     // driver let go of the shared block (coreaudiod restarted, another user's app took it).
     updateIdle();
+    updateBuffer();
     if (engine_.state() == State::Running) {
         const uint64_t cycles = engine_.health().cycles.load();
         if (engine_.paused()) {
@@ -1190,6 +1191,52 @@ void Core::setBuffer(uint32_t frames) {
     restartEngine();
 }
 
+void Core::setBufferAdaptive(bool on) {
+    if (bufferAdaptive_ == on) return;
+    bufferAdaptive_ = on;
+    stateDirty_ = true;
+    auto c = engine_.config();
+    if (!on && c.bufferRelaxed) {
+        c.bufferRelaxed = false;
+        engine_.setConfig(c);
+        restartEngine();
+        return;
+    }
+    changed();
+}
+
+namespace {
+// DAWs and other apps whose users play through the interface live: they want the small buffer.
+bool latencySensitive(const std::string& bundleID) {
+    static const char* const prefixes[] = {"com.ableton.live", "com.cockos.reaper", "com.apple.logic10", "com.apple.garageband", "com.apple.mainstage",
+                                           "com.avid.", "com.presonus.", "com.steinberg.", "com.image-line.", "com.bitwig.", "com.propellerheads.",
+                                           "com.motu.", "com.native-instruments.", "com.reaper"};
+    for (auto* p : prefixes)
+        if (bundleID.rfind(p, 0) == 0) return true;
+    return false;
+}
+}  // namespace
+
+// Adaptive buffer, once a second: the small buffer is only worth its wakeups while a DAW plays. The switch is a dropout, so
+// it waits for silence (nothing playing into Zero Hijack, or no signal for two ticks).
+void Core::updateBuffer() {
+    auto cfg = engine_.config();
+    if (!bufferAdaptive_ || cfg.bufferFrames == 0 || engine_.state() != engine::State::Running) return;
+    bool sensitive = false;
+    for (auto& a : audioApps()) sensitive = sensitive || latencySensitive(a.bundleID);
+    if (cfg.bufferRelaxed != sensitive) { bufferQuietTicks_ = 0; return; }   // already as wanted
+    const uint64_t signal = engine_.health().signalCycles.load();
+    const bool quiet = engine_.paused() || signal == bufferSignal_;
+    bufferSignal_ = signal;
+    bufferQuietTicks_ = quiet ? bufferQuietTicks_ + 1 : 0;
+    if (bufferQuietTicks_ < (engine_.paused() ? 1 : 2)) return;
+    bufferQuietTicks_ = 0;
+    cfg.bufferRelaxed = !sensitive;
+    engine_.setConfig(cfg);
+    os_log(appLog(), "adaptive buffer: %{public}s", sensitive ? "small" : "relaxed");
+    restartEngine();
+}
+
 void Core::setTakeDefault(bool on) {
     takeDefault_ = on;
     if (on) engine_.takeDefaultOutput(); else engine_.restoreDefaultOutput();
@@ -1598,6 +1645,7 @@ void Core::saveState() {
     root->setProperty("analyzerDeviceUID", u8(cfg.analyzerDeviceUID));
     root->setProperty("analyzerDeviceName", analyzerName_);
     root->setProperty("bufferFrames", int(cfg.bufferFrames));
+    root->setProperty("bufferAdaptive", bufferAdaptive_);
     root->setProperty("takeDefault", takeDefault_);
     root->setProperty("followSystemOutput", followSystemOutput_);
     root->setProperty("updateCheck", autoUpdateCheck_);
@@ -1734,6 +1782,7 @@ void Core::loadState() {
     if (o->hasProperty("analyzerOut")) cfg.analyzerOut = int(o->getProperty("analyzerOut"));
     cfg.analyzerDeviceUID = o->getProperty("analyzerDeviceUID").toString().toStdString();
     analyzerName_ = o->getProperty("analyzerDeviceName").toString();
+    bufferAdaptive_ = o->hasProperty("bufferAdaptive") && bool(o->getProperty("bufferAdaptive"));
     if (o->hasProperty("bufferFrames")) cfg.bufferFrames = uint32_t(std::max(0, int(o->getProperty("bufferFrames"))));
     if (o->hasProperty("readDelay")) cfg.readDelay = uint32_t(std::max(0, int(o->getProperty("readDelay"))));
     engine_.setConfig(cfg);

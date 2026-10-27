@@ -586,7 +586,16 @@ Error Engine::start() {
         link_.bumpEpoch();
     }
     setAppRoutes(std::vector<AppRoute>(appRoutes_));   // a fresh block starts with an empty table
-    if (uint32_t want = config().bufferFrames) {
+    // Bluetooth and AirPlay choose their own buffer (the AirPods answered 512 to a request for 32), and a request only costs
+    // a reconfiguration: those are never asked.
+    const bool picksOwnBuffer = isBluetooth(info_.transport) || info_.transport == kAudioDeviceTransportTypeAirPlay;
+    uint32_t want = picksOwnBuffer ? 0 : config().bufferFrames;
+    if (want && config().bufferRelaxed) {
+        // Adaptive buffer: nothing latency-sensitive is playing, so the device may run at a calmer 512 (inside what it accepts).
+        const auto sizes = bufferSizes(config().deviceUID);
+        for (uint32_t n : sizes) if (n >= 512) { want = std::max(want, n); break; }
+    }
+    if (want) {
         // Held for as long as this process lives, which is how a DAW at 64 samples drives the interface too.
         AudioObjectPropertyAddress ba{kAudioDevicePropertyBufferFrameSize, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
         UInt32 w = want;
