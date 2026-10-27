@@ -543,8 +543,7 @@ public:
 
     app::Core& core;
     app::UiPrefs prefs;
-    static constexpr int kRateBase = 1000, kBufferBase = 2000;
-    static constexpr uint32_t kBuffers[] = {32, 64, 128, 256};
+    static constexpr int kRateBase = 1000, kBufferBase = 2000, kBufferDefault = 3000;
     void deviceMenu() {
         juce::PopupMenu m;
         m.addSectionHeader(tr("output_c3c5"));
@@ -557,14 +556,17 @@ public:
             m.addSectionHeader(tr("sample_rate_84e5"));
             for (size_t i = 0; i < rates.size(); ++i) m.addItem(kRateBase + int(i), fmtRate(rates[i]), true, rates[i] == rate);
         }
-        if (running) {
+        const auto buffers = running ? core.bufferSizes() : std::vector<uint32_t>{};
+        if (!buffers.empty()) {
             m.addSectionHeader(tr("buffer_size_7b3e"));
-            for (size_t i = 0; i < std::size(kBuffers); ++i) m.addItem(kBufferBase + int(i), String(kBuffers[i]) + tr("samples_fce1"), true, kBuffers[i] == core.engineConfig().bufferFrames);
+            for (size_t i = 0; i < buffers.size(); ++i) m.addItem(kBufferBase + int(i), String(buffers[i]) + tr("samples_fce1"), true, buffers[i] == core.engineConfig().bufferFrames);
+            m.addItem(kBufferDefault, tr("buffer_default_4d1a"), true, core.engineConfig().bufferFrames == 0);
         }
-        m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&deviceHit), [this, devices, rates](int r) {
+        m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&deviceHit), [this, devices, rates, buffers](int r) {
             if (r > 0 && r <= int(devices.size())) core.setOutputDevice(devices[size_t(r - 1)]);
             else if (r >= kRateBase && r - kRateBase < int(rates.size())) core.setSampleRate(rates[size_t(r - kRateBase)]);
-            else if (r >= kBufferBase && r - kBufferBase < int(std::size(kBuffers))) core.setBuffer(kBuffers[size_t(r - kBufferBase)]);
+            else if (r == kBufferDefault) core.setBuffer(0);
+            else if (r >= kBufferBase && r - kBufferBase < int(buffers.size())) core.setBuffer(buffers[size_t(r - kBufferBase)]);
         });
     }
     static String shortName(String n) { return n.contains(" (") ? n.upToFirstOccurrenceOf(" (", false, false) : n; }

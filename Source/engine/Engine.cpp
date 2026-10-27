@@ -192,6 +192,20 @@ std::vector<double> Engine::sampleRates(const std::string& uid) {
     return out;
 }
 
+std::vector<uint32_t> Engine::bufferSizes(const std::string& uid) {
+    const AudioObjectID dev = findDevice(uid);
+    if (dev == kAudioObjectUnknown) return {};
+    AudioObjectPropertyAddress a{kAudioDevicePropertyBufferFrameSizeRange, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+    AudioValueRange range{};
+    UInt32 size = sizeof(range);
+    if (AudioObjectGetPropertyData(dev, &a, 0, nullptr, &size, &range) != noErr) return {};
+    // The device reports a continuous range: offer the powers of two inside it that the engine can process.
+    std::vector<uint32_t> out;
+    for (uint32_t n = 16; n <= uint32_t(kMaxBlock); n *= 2)
+        if (n >= range.mMinimum && n <= range.mMaximum) out.push_back(n);
+    return out;
+}
+
 bool Engine::setSampleRate(const std::string& uid, double rate) {
     const AudioObjectID dev = findDevice(uid);
     if (dev == kAudioObjectUnknown) return false;

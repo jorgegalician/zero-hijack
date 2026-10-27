@@ -1414,6 +1414,11 @@ std::vector<double> Core::sampleRates() const {
     return engine::Engine::sampleRates(engine_.config().deviceUID);
 }
 
+std::vector<uint32_t> Core::bufferSizes() const {
+    if (preview_) return {};
+    return engine::Engine::bufferSizes(engine_.config().deviceUID);
+}
+
 void Core::setSampleRate(double rate) {
     if (preview_ || rate == deviceInfo().sampleRate) return;
     engine::Engine::setSampleRate(engine_.config().deviceUID, rate);   // the rate listener restarts the engine

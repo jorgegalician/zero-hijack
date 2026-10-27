@@ -222,13 +222,13 @@ class AudioPage : public Page {
 public:
     explicit AudioPage(app::Core& c) : Page(c) {
         maxWidth = 1100;
-        for (auto* s : {&buffer, &readDelay}) { addAndMakeVisible(*s); s->setStyle(Seg::Style::Mono); s->setFontSize(12.f); }
-        for (auto* s : {&mainPair, &rawPair, &device, &rawDevice}) addAndMakeVisible(*s);
+        for (auto* s : {&readDelay}) { addAndMakeVisible(*s); s->setStyle(Seg::Style::Mono); s->setFontSize(12.f); }
+        for (auto* s : {&mainPair, &rawPair, &device, &rawDevice, &buffer}) addAndMakeVisible(*s);
         addAndMakeVisible(hwVolume);
         rawDevice.onPick = [this](int i) { core.setAnalyzerDevice(i == 0 ? String() : rawDevices[size_t(i - 1)]); };
         device.onPick = [this](int i) { if (i >= 0 && i < int(devices.size())) core.setOutputDevice(devices[size_t(i)]); };
         makeSwitch(*this, rawOn);
-        buffer.onClick = [this](int i) { static const int v[] = {32, 64, 128, 256, 0}; core.setBuffer(uint32_t(v[i])); };
+        buffer.onPick = [this](int i) { if (i >= 0 && i <= int(bufferSizes.size())) core.setBuffer(i < int(bufferSizes.size()) ? bufferSizes[size_t(i)] : 0); };
         readDelay.onClick = [this](int i) { static const int v[] = {0, 16, 32, 64, 128}; core.setReadDelay(uint32_t(v[i])); };
         mainPair.onPick = [this](int i) { auto cfg = core.engineConfig(); core.setOutputs(i * 2, cfg.analyzerEnabled, cfg.analyzerOut); };
         rawPair.onPick = [this](int i) { auto cfg = core.engineConfig(); core.setOutputs(cfg.mainOut, cfg.analyzerEnabled, i * 2); };
@@ -253,9 +253,18 @@ public:
         }
         buffer.setTitle(tr("a11y_buffer"));
         readDelay.setTitle(tr("a11y_read_margin"));
-        buffer.setItems({"32", "64", "128", "256", tr("leave_53fd")});
-        const int bufIdx = cfg.bufferFrames == 0 ? 4 : cfg.bufferFrames == 32 ? 0 : cfg.bufferFrames == 64 ? 1 : cfg.bufferFrames == 128 ? 2 : cfg.bufferFrames == 256 ? 3 : -1;
-        buffer.setSelected(bufIdx);
+        bufferSizes = core.bufferSizes();
+        {
+            juce::StringArray names;
+            int sel = -1;
+            for (size_t i = 0; i < bufferSizes.size(); ++i) {
+                names.add(String(bufferSizes[i]) + tr("samples_fce1"));
+                if (bufferSizes[i] == cfg.bufferFrames) sel = int(i);
+            }
+            names.add(tr("buffer_default_4d1a"));
+            if (cfg.bufferFrames == 0) sel = names.size() - 1;
+            buffer.set(names, sel);
+        }
         readDelay.setItems({"0", "16", "32", "64", "128"});
         const int rd[] = {0, 16, 32, 64, 128};
         readDelay.setSelected(-1);
@@ -305,7 +314,7 @@ public:
         section(tr("interface_b570"));
         device.setBounds(opt(tr("device_276e"),
                              tr("where_the_chain_plays_if_d5bd"), 300, 32));
-        buffer.setBounds(opt("Buffer", tr("zero_hijack_holds_it_while_da20"), buffer.preferredWidth(), 34));
+        buffer.setBounds(opt("Buffer", tr("zero_hijack_holds_it_while_da20"), 300, 32));
         readDelay.setBounds(opt(tr("extra_read_margin_f628"),
                                     tr("adds_that_much_latency_to_341c"), readDelay.preferredWidth(), 34));
         hwVolume.setBounds(opt(tr("vol_device_title_5e13"), tr("vol_device_body_c2a7"), 34, 20));
@@ -357,8 +366,9 @@ public:
     }
 
 private:
-    Seg buffer, readDelay;
-    Select mainPair, rawPair, device, rawDevice;
+    Seg readDelay;
+    Select mainPair, rawPair, device, rawDevice, buffer;
+    std::vector<uint32_t> bufferSizes;
     std::vector<String> rawDevices;
     bool shared = true;
     juce::StringArray rawPairs;
