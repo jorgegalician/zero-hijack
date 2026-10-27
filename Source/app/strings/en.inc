@@ -251,6 +251,7 @@
 {"safety_offset_57b0", "Safety offset"},
 {"same_as_listening_7dad", "Same as listening"},
 {"sample_rate_84e5", "Sample rate"},
+{"buffer_size_7b3e", "Buffer size"},
 {"samples_fce1", " samples"},
 {"save_ad0f", "Save"},
 {"save_as_ac74", "Save as…"},

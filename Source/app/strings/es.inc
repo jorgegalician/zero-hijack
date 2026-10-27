@@ -251,6 +251,7 @@
 {"safety_offset_57b0", "Margen de seguridad"},
 {"same_as_listening_7dad", "La misma que la escucha"},
 {"sample_rate_84e5", "Frecuencia de muestreo"},
+{"buffer_size_7b3e", "Tamaño del búfer"},
 {"samples_fce1", " muestras"},
 {"save_ad0f", "Guardar"},
 {"save_as_ac74", "Guardar como…"},
