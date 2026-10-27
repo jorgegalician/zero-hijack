@@ -7,6 +7,7 @@
 #include <set>
 #include <memory>
 #include <mutex>
+#include <condition_variable>
 #include <thread>
 
 #include "common/Error.h"
@@ -360,8 +361,19 @@ private:
     mutable std::mutex chainInfoMutex_;
     mutable std::map<juce::String, CachedChainInfo> chainInfoCache_;
     mutable std::mutex appsMutex_;
-    std::thread appsScan_;
-    std::atomic<bool> appsScanBusy_{false};
+    // Which apps play audio: one long-lived worker, woken by CoreAudio's process notifications (and every 10 s in case one
+    // is missed). A scan walks every audio process, about 10 ms.
+    std::thread appsWorker_;
+    std::mutex appsWakeMutex_;
+    std::condition_variable appsWake_;
+    bool appsDirty_ = true, appsStop_ = false;   // under appsWakeMutex_
+    std::unique_ptr<platform::AudioAppsWatcher> appsWatcher_;
+    void wakeApps();
+    void appsWorkerLoop();
+    void refreshConflicts();
+    std::atomic<bool> volumeDirty_{true};
+    int volumeTicks_ = 0;
+    std::string lastScanUID_;
     std::vector<platform::AudioApp> apps_;
     std::vector<std::string> conflicts_;
     uint64_t lastCycles_ = 0;

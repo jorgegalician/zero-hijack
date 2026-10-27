@@ -774,6 +774,12 @@ OSStatus Engine::hardwareListener(AudioObjectID, UInt32, const AudioObjectProper
     return noErr;
 }
 
+OSStatus Engine::volumeListener(AudioObjectID, UInt32, const AudioObjectPropertyAddress*, void* self) {
+    auto* e = static_cast<Engine*>(self);
+    if (e->onVolumeEvent) e->onVolumeEvent();
+    return noErr;
+}
+
 OSStatus Engine::activityListener(AudioObjectID, UInt32, const AudioObjectPropertyAddress*, void* self) {
     auto* e = static_cast<Engine*>(self);
     if (e->onActivityEvent) e->onActivityEvent();
@@ -783,6 +789,27 @@ OSStatus Engine::activityListener(AudioObjectID, UInt32, const AudioObjectProper
 void Engine::addListeners() {
     if (listenersOn_) return;
     activityDev_ = driverDevice();
+    // The volume: the device's own (output scope, any channel) and the driver's volume and mute controls.
+    auto watch = [&](AudioObjectID obj, AudioObjectPropertySelector sel, AudioObjectPropertyScope scope, AudioObjectPropertyElement el) {
+        AudioObjectPropertyAddress a{sel, scope, el};
+        if (AudioObjectAddPropertyListener(obj, &a, &Engine::volumeListener, this) == noErr) volListeners_.push_back({obj, a});
+    };
+    watch(device_, kAudioLevelControlPropertyScalarValue, kAudioObjectPropertyScopeOutput, kAudioObjectPropertyElementWildcard);
+    watch(device_, kVirtualMainVolume, kAudioObjectPropertyScopeOutput, kAudioObjectPropertyElementWildcard);
+    if (activityDev_ != kAudioObjectUnknown) {
+        AudioObjectPropertyAddress la{kAudioObjectPropertyControlList, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+        UInt32 bytes = 0;
+        if (AudioObjectGetPropertyDataSize(activityDev_, &la, 0, nullptr, &bytes) == noErr && bytes) {
+            std::vector<AudioObjectID> controls(bytes / sizeof(AudioObjectID));
+            if (AudioObjectGetPropertyData(activityDev_, &la, 0, nullptr, &bytes, controls.data()) == noErr)
+                for (AudioObjectID c : controls) {
+                    AudioClassID k = 0;
+                    if (!getProp(c, kAudioObjectPropertyClass, k)) continue;
+                    if (k == kAudioVolumeControlClassID) watch(c, kAudioLevelControlPropertyScalarValue, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain);
+                    else if (k == kAudioMuteControlClassID) watch(c, kAudioBooleanControlPropertyValue, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain);
+                }
+        }
+    }
     if (activityDev_ != kAudioObjectUnknown) {
         AudioObjectPropertyAddress a{kAudioDevicePropertyDeviceIsRunningSomewhere, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
         AudioObjectAddPropertyListener(activityDev_, &a, &Engine::activityListener, this);
@@ -800,6 +827,8 @@ void Engine::addListeners() {
 
 void Engine::removeListeners() {
     if (!listenersOn_) return;
+    for (auto& l : volListeners_) AudioObjectRemovePropertyListener(l.obj, &l.addr, &Engine::volumeListener, this);
+    volListeners_.clear();
     if (activityDev_ != kAudioObjectUnknown) {
         AudioObjectPropertyAddress a{kAudioDevicePropertyDeviceIsRunningSomewhere, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
         AudioObjectRemovePropertyListener(activityDev_, &a, &Engine::activityListener, this);

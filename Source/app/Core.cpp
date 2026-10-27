@@ -111,7 +111,54 @@ Core::Core() = default;
 
 Core::~Core() {
     stopTimer();
-    if (appsScan_.joinable()) appsScan_.join();
+    appsWatcher_.reset();
+    {
+        std::lock_guard<std::mutex> g(appsWakeMutex_);
+        appsStop_ = true;
+    }
+    appsWake_.notify_all();
+    if (appsWorker_.joinable()) appsWorker_.join();
+}
+
+void Core::wakeApps() {
+    {
+        std::lock_guard<std::mutex> g(appsWakeMutex_);
+        appsDirty_ = true;
+    }
+    appsWake_.notify_one();
+}
+
+void Core::refreshConflicts() {
+    auto conf = platform::conflictingApps();
+    std::lock_guard<std::mutex> g(appsMutex_);
+    conflicts_ = std::move(conf);
+}
+
+void Core::appsWorkerLoop() {
+    for (;;) {
+        {
+            std::unique_lock<std::mutex> l(appsWakeMutex_);
+            appsWake_.wait_for(l, std::chrono::seconds(10), [this] { return appsDirty_ || appsStop_; });
+            if (appsStop_) return;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));   // a burst of notifications becomes one scan
+        {
+            std::lock_guard<std::mutex> g(appsWakeMutex_);
+            if (appsStop_) return;
+            appsDirty_ = false;
+        }
+        auto apps = platform::runningAudioApps(engine_.config().deviceUID);
+        {
+            std::lock_guard<std::mutex> g(appsMutex_);
+            apps_ = std::move(apps);
+        }
+        juce::MessageManager::callAsync([this] {
+            if (!started_) return;
+            adoptNameKeyedPrefs();
+            pushAppGains();   // pids come and go with the apps
+            changed();
+        });
+    }
 }
 
 juce::File Core::dataDir() const {
@@ -132,6 +179,11 @@ void Core::start() {
     engine_.onDeviceEvent = [this] {
         juce::MessageManager::callAsync([this] { reconcileDelay_ = 2; });   // debounce: act ~0.5 s after the last event
     };
+    engine_.onVolumeEvent = [this] { volumeDirty_ = true; };
+    refreshConflicts();
+    platform::watchAppLaunches([this] { if (!started_) return; refreshConflicts(); changed(); });
+    appsWatcher_ = std::make_unique<platform::AudioAppsWatcher>([this] { wakeApps(); });
+    appsWorker_ = std::thread([this] { appsWorkerLoop(); });
     engine_.onActivityEvent = [this] {
         juce::MessageManager::callAsync([this] { if (started_) updateIdle(); });
     };
@@ -205,7 +257,13 @@ void Core::shutdown() {
     started_ = false;
     saveState();
     markerFile().deleteFile();
-    if (appsScan_.joinable()) appsScan_.join();
+    appsWatcher_.reset();
+    {
+        std::lock_guard<std::mutex> g(appsWakeMutex_);
+        appsStop_ = true;
+    }
+    appsWake_.notify_all();
+    if (appsWorker_.joinable()) appsWorker_.join();
     editors_.clear();
     engine_.stop();
     if (takeDefault_) engine_.restoreDefaultOutput();
@@ -255,6 +313,7 @@ void Core::restartEngine() {
     lastCycles_ = 0;
     stalledTicks_ = 0;
     idleTicks_ = 0;
+    volumeDirty_ = true;
     tuner_.reset();
     changed();
 }
@@ -354,7 +413,11 @@ void Core::timerCallback() {
     using engine::State;
 
     if (reconcileDelay_ > 0 && --reconcileDelay_ == 0) reconcile();
-    engine_.syncVolume(volumeMode());
+    // The volume follows the device and the driver by notification; the count below is the safety net.
+    if (volumeDirty_.exchange(false) || ++volumeTicks_ >= 40) {
+        volumeTicks_ = 0;
+        engine_.syncVolume(volumeMode());
+    }
 
     // Once a second: housekeeping.
     static int tick = 0;
@@ -416,31 +479,8 @@ void Core::timerCallback() {
             if (s->plugin) s->latency.store(s->plugin->getLatencySamples(), std::memory_order_relaxed);
     }
 
-    // Walking every CoreAudio process takes about 10 ms (more with many audio processes), so it runs on a worker and the
-    // message thread picks up the result. One scan at a time: a tick that finds the previous one still running skips.
-    {
-        auto conf = platform::conflictingApps();
-        {
-            std::lock_guard<std::mutex> g(appsMutex_);
-            conflicts_ = std::move(conf);
-        }
-        if (!appsScanBusy_.exchange(true)) {
-            if (appsScan_.joinable()) appsScan_.join();   // the previous scan has finished (it cleared the flag as its last act)
-            appsScan_ = std::thread([this, uid = engine_.config().deviceUID] {
-                auto apps = platform::runningAudioApps(uid);
-                {
-                    std::lock_guard<std::mutex> g(appsMutex_);
-                    apps_ = std::move(apps);
-                }
-                juce::MessageManager::callAsync([this] {
-                    if (!started_) return;
-                    adoptNameKeyedPrefs();
-                    pushAppGains();   // pids come and go with the apps
-                });
-                appsScanBusy_ = false;
-            });
-        }
-    }
+    // Running apps: see appsWorkerLoop(). The device the scan compares against can change with a restart.
+    if (lastScanUID_ != engine_.config().deviceUID) { lastScanUID_ = engine_.config().deviceUID; wakeApps(); }
 
     // Saving asks every plug-in for its state on the message thread, and some are megabytes (convolution, room
     // correction): it happens when something changed, when an editor closes and at quit, not on a clock. While an editor

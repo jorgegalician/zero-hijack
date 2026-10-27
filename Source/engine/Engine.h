@@ -100,6 +100,8 @@ public:
     bool driverRunningSomewhere() const;
     // Called from a HAL thread when that changes; hop threads before using it.
     std::function<void()> onActivityEvent;
+    // Called from a HAL thread when the device's volume or the driver's volume control moved (the keys, the device's buttons).
+    std::function<void()> onVolumeEvent;
 
     State state() const { return state_.load(); }
     DeviceInfo deviceInfo() const;
@@ -225,6 +227,7 @@ private:
     static OSStatus ioProc(AudioObjectID, const AudioTimeStamp*, const AudioBufferList*, const AudioTimeStamp*,
                            AudioBufferList*, const AudioTimeStamp*, void*);
     static OSStatus hardwareListener(AudioObjectID, UInt32, const AudioObjectPropertyAddress*, void*);
+    static OSStatus volumeListener(AudioObjectID, UInt32, const AudioObjectPropertyAddress*, void*);
     static OSStatus activityListener(AudioObjectID, UInt32, const AudioObjectPropertyAddress*, void*);
     void process(AudioBufferList* out, const AudioTimeStamp* outTime);
     void runSlots(const std::vector<SlotPtr>& slots, float* l, float* r, int frames, bool bypass);
@@ -252,6 +255,8 @@ private:
     bool mono_ = false;                 // the output has a single channel: the mix goes out as mono
     AudioObjectID previousDefault_ = kAudioObjectUnknown;
     bool listenersOn_ = false;
+    struct VolListen { AudioObjectID obj; AudioObjectPropertyAddress addr; };
+    std::vector<VolListen> volListeners_;
     AudioObjectID activityDev_ = kAudioObjectUnknown;   // the driver device the activity listener is on
     std::atomic<bool> paused_{false};
 
