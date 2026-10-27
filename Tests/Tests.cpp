@@ -6,8 +6,10 @@
 #include "app/StateMigration.h"
 #include "common/NumberFormat.h"
 #include "engine/Latency.h"
+#include "plugins/eq/EqMath.h"
 
 using namespace zh;
+namespace eq = zh::plugins::eq;
 namespace lat = zh::engine::latency;
 
 namespace {
@@ -234,6 +236,157 @@ struct MigrationTests : public juce::UnitTest {
         expectEquals(app::appPrefKey("", "afplay"), juce::String("afplay"));
     }
 };
+
+// The oratory1990 correction for the Sennheiser HD650 (v2.9), as the PDF lists it.
+const char* kHd650 = R"apo(Preamp: -9.3 dB
+Filter 1: ON PK Fc 20 Hz Gain 4.0 dB Q 1.10
+Filter 2: ON PK Fc 97 Hz Gain -2.5 dB Q 0.70
+Filter 3: ON LSC Fc 105 Hz Gain 5.5 dB Q 0.71
+Filter 4: ON PK Fc 215 Hz Gain -1.7 dB Q 1.10
+Filter 5: ON PK Fc 1300 Hz Gain -1.5 dB Q 1.50
+Filter 6: ON HSC Fc 2000 Hz Gain 3.5 dB Q 0.71
+Filter 7: ON PK Fc 2700 Hz Gain -1.4 dB Q 3.00
+Filter 8: ON PK Fc 3300 Hz Gain -3.7 dB Q 2.70
+Filter 9: ON PK Fc 5350 Hz Gain -3.4 dB Q 3.00
+Filter 10: ON HSC Fc 11000 Hz Gain -2.5 dB Q 0.71
+)apo";
+
+struct EqTests : public juce::UnitTest {
+    EqTests() : juce::UnitTest("Equalizer", "ZeroHijack") {}
+
+    // Largest difference in dB between the section cascade and the analog prototypes, 20 Hz to 20 kHz.
+    static double worstError(const std::vector<eq::Band>& bands, double fs, eq::Definition d, double floorDb = -1e9) {
+        const auto sections = eq::sectionsOf(bands, fs, d);
+        double worst = 0;
+        for (int i = 0; i <= 480; ++i) {
+            const double hz = 20.0 * std::pow(1000.0, i / 480.0);
+            if (hz >= 0.5 * fs) break;
+            double ref = 0;
+            for (auto& b : bands) ref += eq::toDb(std::abs(eq::analog(b, hz)));
+            if (ref >= floorDb) worst = std::max(worst, std::abs(eq::curveDb(sections, hz, fs) - ref));
+        }
+        return worst;
+    }
+
+    void runTest() override {
+        const auto hd = eq::parseApo(kHd650);
+
+        beginTest("the APO text of the HD650 is read in full");
+        expect(hd.hasPreamp);
+        expectWithinAbsoluteError(hd.preampDb, -9.3, 1e-9);
+        expectEquals(int(hd.bands.size()), 10);
+        expectEquals(hd.skipped, 0);
+        expect(hd.bands[2].type == eq::Type::LowShelf && hd.bands[2].hz == 105.0 && hd.bands[2].gainDb == 5.5 && hd.bands[2].q == 0.71);
+        expect(hd.bands[9].type == eq::Type::HighShelf && hd.bands[9].gainDb == -2.5);
+
+        beginTest("APO text round-trips; filters the EQ does not have are counted");
+        {
+            const auto again = eq::parseApo(eq::formatApo(hd.preampDb, hd.bands));
+            expect(again.bands == hd.bands);
+            expectWithinAbsoluteError(again.preampDb, hd.preampDb, 1e-9);
+            const auto mixed = eq::parseApo("Filter 1: ON HP Fc 30 Hz\nFilter 2: OFF PK Fc 1000 Hz Gain 3 dB BW Oct 1.0\nFilter 3: ON NO Fc 50 Hz Q 5\nrubbish\n");
+            expectEquals(int(mixed.bands.size()), 2);
+            expectEquals(mixed.skipped, 1);   // the notch
+            expect(mixed.bands[0].type == eq::Type::HighPass && mixed.bands[0].hz == 30.0 && mixed.bands[0].slope == 12);
+            expect(!mixed.bands[1].on);
+            expectWithinAbsoluteError(mixed.bands[1].q, 1.0 / (2.0 * std::sinh(0.5 * std::log(2.0))), 1e-9);   // 1 octave
+            expect(eq::parseApo("Preamp: 2,5 dB").preampDb == 2.5);
+        }
+
+        beginTest("cookbook coefficients against known values");
+        {
+            // RBJ peak, fs 48 kHz, 1 kHz, +6 dB, Q 1: computed by hand from the cookbook.
+            eq::Band b{eq::Type::Peak, true, 1000.0, 6.0, 1.0};
+            const auto c = eq::cookbook(b, 48000.0);
+            const double A = std::pow(10.0, 6.0 / 40.0), w = 2 * eq::kPi * 1000.0 / 48000.0, al = std::sin(w) / 2.0;
+            const double a0 = 1 + al / A;
+            expectWithinAbsoluteError(c.b0, (1 + al * A) / a0, 1e-12);
+            expectWithinAbsoluteError(c.a1, -2 * std::cos(w) / a0, 1e-12);
+            expectWithinAbsoluteError(c.a2, (1 - al / A) / a0, 1e-12);
+            // The gain at the centre is the band's gain, and a shelf reaches its gain far from its corner.
+            expectWithinAbsoluteError(eq::toDb(std::abs(eq::digital(c, 1000.0, 48000.0))), 6.0, 1e-9);
+            eq::Band ls{eq::Type::LowShelf, true, 200.0, 8.0, 0.71};
+            expectWithinAbsoluteError(eq::toDb(std::abs(eq::digital(eq::cookbook(ls, 48000.0), 1.0, 48000.0))), 8.0, 0.01);
+        }
+
+        beginTest("auto preamp of the HD650 is the PDF's -9.3 dB");
+        for (double fs : {44100.0, 48000.0, 96000.0}) {
+            expectWithinAbsoluteError(eq::autoPreampDb(hd.bands, fs, eq::Definition::Cookbook), -9.27, 0.03);
+            expectWithinAbsoluteError(eq::autoPreampDb(hd.bands, fs, eq::Definition::Analog), -9.27, 0.03);
+        }
+        expect(eq::autoPreampDb({}, 48000.0, eq::Definition::Analog) == 0.0);
+        expect(eq::autoPreampDb({eq::Band{eq::Type::Peak, true, 1000.0, -6.0, 1.0}}, 48000.0, eq::Definition::Analog) == 0.0);   // only cuts
+
+        beginTest("the matched sections follow the analog curve up to 20 kHz");
+        for (double fs : {44100.0, 48000.0, 96000.0, 192000.0}) {
+            expect(worstError(hd.bands, fs, eq::Definition::Analog) < 0.1);
+            // The cookbook sections drift from the analog curve near Nyquist (0.38 dB at 44.1 kHz); the matched ones are several times closer.
+            expect(worstError(hd.bands, fs, eq::Definition::Analog) < worstError(hd.bands, fs, eq::Definition::Cookbook) / 3.0);
+        }
+
+        beginTest("matched sections are stable at any setting, and exact at the band frequency below 0.3 fs");
+        for (double fs : {44100.0, 48000.0, 96000.0})
+            for (auto type : {eq::Type::Peak, eq::Type::LowShelf, eq::Type::HighShelf})
+                for (double hz : {20.0, 100.0, 1000.0, 10000.0, 19000.0})
+                    for (double gain : {-18.0, -3.0, 3.0, 18.0})
+                        for (double q : {0.1, 0.71, 3.0, 18.0}) {
+                            const eq::Band b{type, true, hz, gain, q};
+                            const auto c = eq::matched(b, fs);
+                            // Jury: poles inside the unit circle.
+                            expect(std::abs(c.a2) < 1.0 && std::abs(c.a1) < 1.0 + c.a2);
+                            // Zeros too, so the section is minimum phase.
+                            expect(std::abs(c.b2) < std::abs(c.b0));
+                            const double at = eq::toDb(std::abs(eq::digital(c, std::min(hz, 0.49 * fs), fs)));
+                            const double want = eq::toDb(std::abs(eq::analog(b, std::min(hz, 0.49 * fs))));
+                            if (hz <= 0.3 * fs) expectWithinAbsoluteError(at, want, 1e-4);
+                        }
+
+        beginTest("high and low passes: Butterworth, -3 dB at the corner, the slope asked for, stable and minimum phase");
+        for (double fs : {44100.0, 48000.0, 96000.0})
+            for (bool high : {false, true})
+                for (int slope : {6, 12, 18, 24, 36, 48})
+                    for (double hz : {30.0, 200.0, 2000.0, 12000.0}) {
+                        eq::Band b;
+                        b.type = high ? eq::Type::HighPass : eq::Type::LowPass;
+                        b.hz = hz;
+                        b.slope = slope;
+                        b.q = std::sqrt(0.5);
+                        const auto sec = eq::sections(b, fs, eq::Definition::Analog);
+                        expectEquals(int(sec.size()), (slope / 6 + 1) / 2);
+                        for (auto& c : sec) {
+                            expect(std::abs(c.a2) < 1.0 && std::abs(c.a1) < 1.0 + c.a2);
+                            expect(std::abs(c.b2) <= std::abs(c.b0) + 1e-12);
+                        }
+                        // The corner is -3 dB for every order, and an octave away the cut has the asked-for slope.
+                        expectWithinAbsoluteError(eq::toDb(std::abs(eq::analog(b, hz))), -3.01, 0.01);
+                        const double octave = eq::toDb(std::abs(eq::analog(b, high ? hz / 2 : hz * 2)));
+                        expect(octave < -slope * 0.8 + 0.5 && octave > -slope - 1.5);
+                        if (hz <= 0.3 * fs) expectWithinAbsoluteError(eq::curveDb(sec, hz, fs), -3.01, 0.05);
+                        if (hz <= 0.1 * fs && slope % 12 == 0) {   // first-order stages are bilinear: they cramp near Nyquist
+                            for (double f : {hz / 4, hz / 2, hz * 2, hz * 4}) {   // where the cut is still audible and below 0.2 fs
+                                const double want = eq::toDb(std::abs(eq::analog(b, f)));
+                                if (f > 20 && f < 0.2 * fs && want > -40) expectWithinAbsoluteError(eq::curveDb(sec, f, fs), want, 0.15);
+                            }
+                        }
+                    }
+        {
+            // 12 dB/oct honours Q (and the matched section stays on the analog curve down to -40 dB).
+            eq::Band lp{eq::Type::LowPass, true, 1000.0, 0.0, 2.0, 12};
+            expectWithinAbsoluteError(eq::toDb(std::abs(eq::analog(lp, 1000.0))), eq::toDb(2.0), 1e-9);
+            expect(worstError({lp}, 48000.0, eq::Definition::Analog, -40.0) < 0.2);   // where it is not already 40 dB down
+            const auto apo = eq::parseApo(eq::formatApo(0.0, {lp}));
+            expectEquals(int(apo.bands.size()), 1);
+            expect(apo.bands[0].type == eq::Type::LowPass && apo.bands[0].hz == 1000.0);
+            expectWithinAbsoluteError(apo.bands[0].q, 2.0, 1e-3);
+        }
+        expect(eq::autoPreampDb({eq::Band{eq::Type::HighPass, true, 30.0, 0.0, 0.71, 24}}, 48000.0, eq::Definition::Analog) == 0.0);   // only cuts
+
+        beginTest("a flat EQ designs nothing");
+        expect(eq::sectionsOf({eq::Band{eq::Type::Peak, true, 1000.0, 0.0, 1.0}, eq::Band{eq::Type::Peak, false, 1000.0, 6.0, 1.0}}, 48000.0, eq::Definition::Analog).empty());
+    }
+};
+
+EqTests eqTests;
 
 LatencyTests latencyTests;
 TunerTests tunerTests;

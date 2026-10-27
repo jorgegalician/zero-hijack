@@ -2,6 +2,7 @@
 
 #include "app/Core.h"
 #include "app/Text.h"
+#include "plugins/eq/EqPlugin.h"
 #include "ui/Look.h"
 #include "ui/Views.h"
 #include "ui/Widgets.h"
@@ -144,18 +145,24 @@ juce::AudioProcessorEditor* GainProcessor::createEditor() { return new GainEdito
 
 }  // namespace
 
-juce::Array<juce::PluginDescription> BuiltInFormat::descriptions() { return {gainDescription()}; }
+juce::Array<juce::PluginDescription> BuiltInFormat::descriptions() { return {gainDescription(), eqDescription()}; }
 
 void BuiltInFormat::findAllTypesForFile(juce::OwnedArray<juce::PluginDescription>& out, const String& id) {
     for (auto& d : descriptions())
         if (d.fileOrIdentifier == id) out.add(new juce::PluginDescription(d));
 }
 
-bool BuiltInFormat::fileMightContainThisPluginType(const String& id) { return id == kGainId; }
+bool BuiltInFormat::fileMightContainThisPluginType(const String& id) { return id == kGainId || id == kEqId; }
 
-String BuiltInFormat::getNameOfPluginFromIdentifier(const String& id) { return id == kGainId ? "Gain" : String(); }
+String BuiltInFormat::getNameOfPluginFromIdentifier(const String& id) { return id == kGainId ? "Gain" : id == kEqId ? "Equalizer" : String(); }
 
 void BuiltInFormat::createPluginInstance(const juce::PluginDescription& d, double rate, int block, PluginCreationCallback cb) {
+    if (d.fileOrIdentifier == kEqId) {
+        auto p = createEq();
+        p->setRateAndBufferSizeDetails(rate, block);
+        cb(std::move(p), {});
+        return;
+    }
     if (d.fileOrIdentifier != kGainId) {
         cb(nullptr, "Unknown built-in plug-in: " + d.fileOrIdentifier);
         return;
