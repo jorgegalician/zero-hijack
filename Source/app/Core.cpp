@@ -1465,9 +1465,7 @@ juce::String Core::statusLine() const {
     using engine::State;
     auto info = deviceInfo();
     if (preview_ || engine_.state() == State::Running) {
-        juce::String name = u8(info.name);
-        if (name.contains(" (")) name = name.upToFirstOccurrenceOf(" (", false, false);
-        return name;
+        return u8(info.name);
     }
     switch (engine_.state()) {
     case State::NoDriver: return tr("the_zero_hijack_driver_isn_186a");

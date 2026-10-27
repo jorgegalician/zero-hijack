@@ -57,7 +57,6 @@ namespace {
 
 String deviceShort(const app::Core& core) {
     String n = u8(core.deviceInfo().name);
-    if (n.contains(" (")) n = n.upToFirstOccurrenceOf(" (", false, false);
     return n.isEmpty() ? tr("the_interface_bc2f") : n;
 }
 
@@ -132,7 +131,7 @@ public:
     }
 
 private:
-    static String shortDevice(String n) { return n.contains(" (") ? n.upToFirstOccurrenceOf(" (", false, false) : n; }
+    static String shortDevice(String n) { return n; }
     struct Row { String name; uint32_t frames; };
     engine::DeviceInfo info;
     bool showSamples;
@@ -569,7 +568,7 @@ public:
             else if (r >= kBufferBase && r - kBufferBase < int(buffers.size())) core.setBuffer(buffers[size_t(r - kBufferBase)]);
         });
     }
-    static String shortName(String n) { return n.contains(" (") ? n.upToFirstOccurrenceOf(" (", false, false) : n; }
+    static String shortName(String n) { return n; }
 
     MasterVolume volume;
     juce::TextButton bypass, cutsHit, deviceHit, outputHit;
