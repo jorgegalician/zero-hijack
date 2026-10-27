@@ -269,6 +269,7 @@ public:
     void saveState();
     void applyThemeNow() { applyTheme(true); }   // once the windows exist
     void restartEngine();
+    void updateIdle();
     void resetCounters();   // cuts (late callbacks), silent frames and the margin readout, to measure again from zero
 
     // The window's visibility, mirrored in the diagnostics.
@@ -365,6 +366,7 @@ private:
     std::vector<std::string> conflicts_;
     uint64_t lastCycles_ = 0;
     engine::latency::SafetyTuner tuner_;   // auto-tuning of the driver's safety offset
+    int idleTicks_ = 0;
     int stalledTicks_ = 0, retryTicks_ = 0, editorSaveTicks_ = 0, reconcileDelay_ = 0, linkLostTicks_ = 0;
     bool onboarded_ = true;                 // false until the first-run setup is done
     bool followSystemOutput_ = true;

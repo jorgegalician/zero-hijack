@@ -688,7 +688,35 @@ void Engine::stop() {
         AudioDeviceDestroyIOProcID(device_, proc_);
     }
     proc_ = nullptr;   // the driver link stays: a restart reuses it (see start())
+    paused_ = false;
     state_ = State::Stopped;
+}
+
+void Engine::pauseIO() {
+    if (!proc_ || paused_.load() || state_.load() != State::Running) return;
+    AudioDeviceStop(device_, proc_);   // returns once the last callback has finished
+    paused_ = true;
+    meters_.lufsIn.store(-200.f, std::memory_order_relaxed);
+    meters_.lufsOut.store(-200.f, std::memory_order_relaxed);
+}
+
+bool Engine::resumeIO() {
+    if (!paused_.load()) return true;
+    // A new time base, as after any restart: the driver's clock model was not updated while stopped.
+    haveFirst_ = false;
+    wasRunning_ = false;
+    settleFrames_ = 0;
+    link_.bumpEpoch();
+    if (AudioDeviceStart(device_, proc_) != noErr) return false;
+    paused_ = false;
+    return true;
+}
+
+bool Engine::driverRunningSomewhere() const {
+    const AudioObjectID drv = driverDevice();
+    UInt32 v = 1;
+    if (drv == kAudioObjectUnknown || !getProp(drv, kAudioDevicePropertyDeviceIsRunningSomewhere, v)) return true;
+    return v != 0;
 }
 
 void Engine::setAppRoutes(const std::vector<AppRoute>& routes) {
@@ -746,8 +774,19 @@ OSStatus Engine::hardwareListener(AudioObjectID, UInt32, const AudioObjectProper
     return noErr;
 }
 
+OSStatus Engine::activityListener(AudioObjectID, UInt32, const AudioObjectPropertyAddress*, void* self) {
+    auto* e = static_cast<Engine*>(self);
+    if (e->onActivityEvent) e->onActivityEvent();
+    return noErr;
+}
+
 void Engine::addListeners() {
     if (listenersOn_) return;
+    activityDev_ = driverDevice();
+    if (activityDev_ != kAudioObjectUnknown) {
+        AudioObjectPropertyAddress a{kAudioDevicePropertyDeviceIsRunningSomewhere, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+        AudioObjectAddPropertyListener(activityDev_, &a, &Engine::activityListener, this);
+    }
     for (auto sel : {kAudioHardwarePropertyDevices, kAudioHardwarePropertyDefaultOutputDevice}) {
         AudioObjectPropertyAddress a{sel, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
         AudioObjectAddPropertyListener(kAudioObjectSystemObject, &a, &Engine::hardwareListener, this);
@@ -761,6 +800,11 @@ void Engine::addListeners() {
 
 void Engine::removeListeners() {
     if (!listenersOn_) return;
+    if (activityDev_ != kAudioObjectUnknown) {
+        AudioObjectPropertyAddress a{kAudioDevicePropertyDeviceIsRunningSomewhere, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+        AudioObjectRemovePropertyListener(activityDev_, &a, &Engine::activityListener, this);
+        activityDev_ = kAudioObjectUnknown;
+    }
     for (auto sel : {kAudioHardwarePropertyDevices, kAudioHardwarePropertyDefaultOutputDevice}) {
         AudioObjectPropertyAddress a{sel, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
         AudioObjectRemovePropertyListener(kAudioObjectSystemObject, &a, &Engine::hardwareListener, this);

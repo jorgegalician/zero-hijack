@@ -132,6 +132,9 @@ void Core::start() {
     engine_.onDeviceEvent = [this] {
         juce::MessageManager::callAsync([this] { reconcileDelay_ = 2; });   // debounce: act ~0.5 s after the last event
     };
+    engine_.onActivityEvent = [this] {
+        juce::MessageManager::callAsync([this] { if (started_) updateIdle(); });
+    };
     platform::setPowerHandlers([this] { systemWillSleep(); }, [this] { systemDidWake(); });
     instantiateSaved();
 
@@ -251,6 +254,7 @@ void Core::restartEngine() {
     }
     lastCycles_ = 0;
     stalledTicks_ = 0;
+    idleTicks_ = 0;
     tuner_.reset();
     changed();
 }
@@ -325,6 +329,26 @@ void Core::reconcile() {
         engine_.startSide();
 }
 
+// Nothing plays into Zero Hijack: once the chains' tails have rung out the engine stops its IOProc, so the interface (a
+// Bluetooth link above all) and coreaudiod can idle. It starts again as soon as a process opens the device.
+void Core::updateIdle() {
+    if (sleeping_ || engine_.state() != engine::State::Running) return;
+    if (engine_.driverRunningSomewhere()) {
+        idleTicks_ = 0;
+        if (engine_.paused() && !engine_.resumeIO()) {
+            os_log(appLog(), "the output would not start again: restarting the engine");
+            restartEngine();
+        }
+        return;
+    }
+    if (engine_.paused()) return;
+    double tail = 0;
+    for (auto& s : allSlots())
+        if (s->plugin && s->wantActive.load()) tail = std::max(tail, s->plugin->getTailLengthSeconds());
+    tail = std::min(tail, 5.0);   // a plug-in that reports an infinite tail does not keep the device awake for ever
+    if (++idleTicks_ >= int(std::ceil(tail)) + 2) engine_.pauseIO();
+}
+
 void Core::timerCallback() {
     if (!started_) return;
     using engine::State;
@@ -339,9 +363,12 @@ void Core::timerCallback() {
 
     // Watchdog: a running engine whose callback stopped advancing (sleep, a zombie device) is restarted. So is one whose
     // driver let go of the shared block (coreaudiod restarted, another user's app took it).
+    updateIdle();
     if (engine_.state() == State::Running) {
         const uint64_t cycles = engine_.health().cycles.load();
-        if (cycles == lastCycles_) {
+        if (engine_.paused()) {
+            stalledTicks_ = 0;   // stopped on purpose
+        } else if (cycles == lastCycles_) {
             if (++stalledTicks_ >= 3) restartEngine();
         } else {
             stalledTicks_ = 0;
@@ -363,7 +390,7 @@ void Core::timerCallback() {
 
     // Keep the driver's lead just above what the interface needs (see SafetyTuner). A reading taken while the driver
     // restarts is never trusted: the engine leaves those out.
-    if (engine_.state() == State::Running) {
+    if (engine_.state() == State::Running && !engine_.paused()) {
         const int64_t margin = engine_.health().tuneMargin.exchange(INT64_MAX);
         const uint32_t buffer = std::max<uint32_t>(engine_.deviceInfo().bufferFrames, 32);
         engine::latency::SafetyTuner::Input in;

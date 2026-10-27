@@ -90,6 +90,17 @@ public:
     Error start();
     void stop();
 
+    // Idle: while no app plays into the driver the IOProc is stopped (the interface, a Bluetooth link and coreaudiod can
+    // sleep) and started again the moment one does. The driver, the shared block and the plug-ins stay as they are.
+    // Message thread. resumeIO() returns false when the device would not start: restart the engine then.
+    bool paused() const { return paused_.load(std::memory_order_relaxed); }
+    void pauseIO();
+    bool resumeIO();
+    // Some process has the Zero Hijack device open for output (true when the device cannot be asked).
+    bool driverRunningSomewhere() const;
+    // Called from a HAL thread when that changes; hop threads before using it.
+    std::function<void()> onActivityEvent;
+
     State state() const { return state_.load(); }
     DeviceInfo deviceInfo() const;
     void setConfig(const Config& c);
@@ -214,6 +225,7 @@ private:
     static OSStatus ioProc(AudioObjectID, const AudioTimeStamp*, const AudioBufferList*, const AudioTimeStamp*,
                            AudioBufferList*, const AudioTimeStamp*, void*);
     static OSStatus hardwareListener(AudioObjectID, UInt32, const AudioObjectPropertyAddress*, void*);
+    static OSStatus activityListener(AudioObjectID, UInt32, const AudioObjectPropertyAddress*, void*);
     void process(AudioBufferList* out, const AudioTimeStamp* outTime);
     void runSlots(const std::vector<SlotPtr>& slots, float* l, float* r, int frames, bool bypass);
     void addListeners();
@@ -240,6 +252,8 @@ private:
     bool mono_ = false;                 // the output has a single channel: the mix goes out as mono
     AudioObjectID previousDefault_ = kAudioObjectUnknown;
     bool listenersOn_ = false;
+    AudioObjectID activityDev_ = kAudioObjectUnknown;   // the driver device the activity listener is on
+    std::atomic<bool> paused_{false};
 
     // Config mirrored for the audio thread.
     std::atomic<int> mainOut_{0}, analyzerOut_{4};
