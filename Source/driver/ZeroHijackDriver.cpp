@@ -4,6 +4,7 @@
 #include <CoreAudio/AudioServerPlugIn.h>
 #include <CoreFoundation/CoreFoundation.h>
 #include <Security/Security.h>
+#include <dispatch/dispatch.h>
 #include <errno.h>
 #include <mach/mach.h>
 #include <mach/mach_time.h>
@@ -54,16 +55,19 @@ AudioServerPlugInHostRef gHost = nullptr;
 std::atomic<UInt32> gRefCount{1};
 pthread_mutex_t gMutex = PTHREAD_MUTEX_INITIALIZER;
 UInt64 gIOCount = 0;
-Float64 gRate = 48000.0;
+// Written under gMutex (configuration changes, StartIO); atomic so that GetZeroTimeStamp, on the IO thread, takes no lock:
+// a property write must never be able to delay an IO cycle.
+std::atomic<Float64> gRate{48000.0};
 Float64 gPendingRate = 0.0;
-UInt32 gZeroPeriod = 4096;
+std::atomic<UInt32> gZeroPeriod{4096};
 
-// Free-running clock, used while no app is attached.
-UInt64 gFreeAnchorHost = 0;
-UInt64 gFreeZeroCount = 0;
-UInt64 gSeed = 1;
-bool gWasSlaved = false;
-UInt32 gLastEpoch = 0;
+// Free-running clock, used while no app is attached. gFreeZeroCount, gSeed, gWasSlaved and gLastEpoch are also written
+// by GetZeroTimeStamp, which is the only IO-thread caller.
+std::atomic<UInt64> gFreeAnchorHost{0};
+std::atomic<UInt64> gFreeZeroCount{0};
+std::atomic<UInt64> gSeed{1};
+std::atomic<bool> gWasSlaved{false};
+std::atomic<UInt32> gLastEpoch{0};
 double gTicksPerSecond = 1e9;
 
 std::atomic<Block*> gBlock{nullptr};
@@ -73,6 +77,11 @@ struct Client {
     std::atomic<UInt32> id{0};   // 0 = free
     std::atomic<pid_t> pid{0};
     float gain = 1.f;            // IO thread only: last gain applied, ramped towards the wanted one
+    // IO thread only: where this process's entry in Block::gains was last found (-1: it has none), and under which
+    // Block::routesVersion; the table is scanned again only when the app changed it.
+    int gainIdx = -1;
+    uint32_t gainVersion = ~0u;
+    Block* gainBlock = nullptr;
 };
 Client gClients[kMaxClients];
 
@@ -110,6 +119,7 @@ double fromBits(uint64_t b) {
 // token to each message; it is checked against a code requirement stored in the driver bundle by the installer
 // ("identifier ... and certificate leaf = H..."), so only the app signed with the release identity gets in.
 std::atomic<bool> gHidden{true};
+dispatch_semaphore_t gWatchWake = dispatch_semaphore_create(0);   // see watchThread()
 std::atomic<pid_t> gOwnerPid{0};
 std::atomic<uid_t> gOwnerUid{0};
 std::atomic<UInt64> gAttachTick{0};
@@ -322,6 +332,7 @@ void* attachThread(void*) {
             os_log(gLog, "detached by pid %d", int(senderPid));
         }
         updateVisibility();
+        dispatch_semaphore_signal(gWatchWake);
         sendReply(m.msg.header, AttachStatus::Ok);
         if (old) {
             usleep(100'000);   // the IO thread may still be inside the old mapping
@@ -334,9 +345,14 @@ void* attachThread(void*) {
 // Watches over the block four times a second: shows or hides the device depending on whether a live app is attached,
 // lets the app know the driver still has its block, and applies a different safety offset when the app asks for one
 // (changing it needs a configuration change, which the HAL performs with IO stopped).
+// With nothing attached there is nothing to watch: the thread sleeps until an attach signals it. With an app that is gone (the
+// device hidden), it only looks every few seconds, in case the app was merely suspended and pulses again.
 void* watchThread(void*) {
     for (;;) {
-        usleep(250'000);
+        Block* peek = gBlock.load(std::memory_order_acquire);
+        if (!peek) dispatch_semaphore_wait(gWatchWake, DISPATCH_TIME_FOREVER);
+        else if (gHidden.load()) dispatch_semaphore_wait(gWatchWake, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
+        else usleep(250'000);
         Block* b = gBlock.load(std::memory_order_acquire);
         if (b) b->driverPulseHost.store(mach_absolute_time(), std::memory_order_release);
         updateVisibility();
@@ -584,6 +600,7 @@ OSStatus AddDeviceClient(AudioServerPlugInDriverRef, AudioObjectID, const AudioS
         if (c.id.load() != 0) continue;
         c.pid.store(info->mProcessID);
         c.gain = 1.f;
+        c.gainVersion = ~0u;
         if (c.id.compare_exchange_strong(expected, info->mClientID)) break;
     }
     return kAudioHardwareNoError;
@@ -750,16 +767,17 @@ OSStatus StopIO(AudioServerPlugInDriverRef, AudioObjectID dev, UInt32) {
 OSStatus GetZeroTimeStamp(AudioServerPlugInDriverRef, AudioObjectID dev, UInt32, Float64* outSample, UInt64* outHost,
                           UInt64* outSeed) {
     if (dev != kObjDevice) return kAudioHardwareBadObjectError;
-    pthread_mutex_lock(&gMutex);
     const UInt64 now = mach_absolute_time();
     Block* b = gBlock.load(std::memory_order_acquire);
+    const Float64 rate = gRate.load();
+    const UInt32 period = gZeroPeriod.load();
 
     bool slaved = false;
     double aSample = 0, tpf = 0;
     UInt64 aHost = 0;
     UInt32 epoch = 0;
     if (b && now - b->heartbeatHost.load(std::memory_order_acquire) < UInt64(gTicksPerSecond)) {
-        const double nominal = hostTicksPerFrame(gRate);
+        const double nominal = hostTicksPerFrame(rate);
         for (int tries = 0; tries < 4 && !slaved; ++tries) {
             uint32_t s1 = b->anchorSeq.load(std::memory_order_acquire);
             if (s1 & 1) continue;
@@ -775,7 +793,7 @@ OSStatus GetZeroTimeStamp(AudioServerPlugInDriverRef, AudioObjectID dev, UInt32,
             slaved = s1 == b->anchorSeq.load(std::memory_order_relaxed) && sane;
         }
     }
-    if (slaved != gWasSlaved || (slaved && epoch != gLastEpoch)) {
+    if (slaved != gWasSlaved.load() || (slaved && epoch != gLastEpoch.load())) {
         ++gSeed;
         gWasSlaved = slaved;
         gLastEpoch = epoch;
@@ -783,8 +801,8 @@ OSStatus GetZeroTimeStamp(AudioServerPlugInDriverRef, AudioObjectID dev, UInt32,
 
     if (slaved) {
         const double nowSample = aSample + (double(now) - double(aHost)) / tpf;
-        const double k = std::floor(nowSample / gZeroPeriod);
-        const double zeroSample = k * gZeroPeriod;
+        const double k = std::floor(nowSample / period);
+        const double zeroSample = k * period;
         const double hostD = double(aHost) + (zeroSample - aSample) * tpf;
         if (std::isfinite(zeroSample) && std::isfinite(hostD) && hostD > 0 && hostD < 9.0e18) {
             *outSample = zeroSample;
@@ -794,14 +812,15 @@ OSStatus GetZeroTimeStamp(AudioServerPlugInDriverRef, AudioObjectID dev, UInt32,
         }
     }
     if (!slaved) {
-        const double ticksPerPeriod = hostTicksPerFrame(gRate) * gZeroPeriod;
-        UInt64 count = UInt64(double(now - gFreeAnchorHost) / ticksPerPeriod);
-        if (count > gFreeZeroCount) gFreeZeroCount = count;
-        *outSample = double(gFreeZeroCount * gZeroPeriod);
-        *outHost = gFreeAnchorHost + UInt64(double(gFreeZeroCount) * ticksPerPeriod);
+        const double ticksPerPeriod = hostTicksPerFrame(rate) * period;
+        const UInt64 anchor = gFreeAnchorHost.load();
+        UInt64 zeros = gFreeZeroCount.load();
+        const UInt64 count = UInt64(double(now - anchor) / ticksPerPeriod);
+        if (count > zeros) gFreeZeroCount = zeros = count;
+        *outSample = double(zeros * period);
+        *outHost = anchor + UInt64(double(zeros) * ticksPerPeriod);
     }
-    *outSeed = gSeed;
-    pthread_mutex_unlock(&gMutex);
+    *outSeed = gSeed.load();
     return kAudioHardwareNoError;
 }
 
@@ -836,16 +855,38 @@ void addToLane(Block* b, uint32_t lane, const float* data, UInt32 frames, const 
     }
 }
 
-// WriteMix: lanes no client played into this cycle get silence over the cycle's span.
-void clearIdleLanes(Block* b, int64_t start, uint32_t frames, UInt64 cycle) {
+// Lanes in use: a lane enters the mask when a client plays into it and leaves it once it has been idle for kLaneHoldFrames
+// (the app reads the ring a little behind the driver, so the tail of the last write must stay readable), cleared as a whole
+// at that moment. Lanes outside the mask are never touched, which keeps their 256 KB pages clean and lets the app skip
+// reading them.
+constexpr int64_t kLaneHoldFrames = 8192;
+int64_t gLaneLastEnd[kMaxLanes] = {};   // first frame after the lane's last write; IO thread only
+uint32_t gLaneMask = 0;                 // IO thread only; mirrored in Block::laneMask
+
+// WriteMix: lanes in the mask that no client played into this cycle get silence over the cycle's span.
+void updateLanes(Block* b, int64_t start, uint32_t frames, UInt64 cycle) {
     const uint32_t mask = kRingFrames - 1;
     const uint32_t idx = uint32_t(start) & mask;
     const uint32_t first = std::min<uint32_t>(frames, kRingFrames - idx);
+    const uint32_t before = gLaneMask;
     for (uint32_t l = 0; l < kMaxLanes; ++l) {
-        if (gLaneCycle[l] == cycle) continue;
+        const uint32_t bit = 1u << l;
+        if (gLaneCycle[l] == cycle) {
+            gLaneMask |= bit;
+            gLaneLastEnd[l] = start + frames;
+            continue;
+        }
+        if (!(gLaneMask & bit)) continue;
+        const int64_t idle = start - gLaneLastEnd[l];
+        if (idle > kLaneHoldFrames || idle < 0) {   // idle for long enough, or the sample numbering started over
+            std::memset(b->lanes[l], 0, sizeof b->lanes[l]);
+            gLaneMask &= ~bit;
+            continue;
+        }
         std::memset(&b->lanes[l][size_t(idx) * kChannels], 0, size_t(first) * kChannels * sizeof(float));
         if (first < frames) std::memset(&b->lanes[l][0], 0, size_t(frames - first) * kChannels * sizeof(float));
     }
+    if (gLaneMask != before || b->laneMask.load(std::memory_order_relaxed) != gLaneMask) b->laneMask.store(gLaneMask, std::memory_order_release);
 }
 
 // One client's audio before the mix: apply the gain the app set for its process and measure the result. A process the
@@ -859,12 +900,19 @@ void processClient(Block* b, UInt32 clientID, float* data, UInt32 frames, const 
     const pid_t pid = c.pid.load(std::memory_order_relaxed);
     float want = 1.f;
     int32_t lane = -1;
-    for (auto& g : b->gains)
-        if (g.pid.load(std::memory_order_acquire) == pid) {
-            want = floatFromBits(g.gainBits.load(std::memory_order_relaxed));
-            lane = g.lane.load(std::memory_order_relaxed);
-            break;
-        }
+    const uint32_t version = b->routesVersion.load(std::memory_order_acquire);
+    if (c.gainBlock != b || c.gainVersion != version || (c.gainIdx >= 0 && b->gains[c.gainIdx].pid.load(std::memory_order_acquire) != pid)) {
+        c.gainBlock = b;
+        c.gainVersion = version;
+        c.gainIdx = -1;
+        for (int i = 0; i < int(kMaxClients); ++i)
+            if (b->gains[i].pid.load(std::memory_order_acquire) == pid) { c.gainIdx = i; break; }
+    }
+    if (c.gainIdx >= 0) {
+        const AppGain& g = b->gains[c.gainIdx];
+        want = floatFromBits(g.gainBits.load(std::memory_order_relaxed));
+        lane = g.lane.load(std::memory_order_relaxed);
+    }
     if (!(want >= 0.f && want <= 8.f)) want = 1.f;
 
     float peak = 0.f;
@@ -921,7 +969,7 @@ OSStatus DoIOOperation(AudioServerPlugInDriverRef, AudioObjectID, AudioObjectID,
     std::memcpy(&b->ring[size_t(idx) * kChannels], in, size_t(first) * kChannels * sizeof(float));
     if (first < frames)
         std::memcpy(&b->ring[0], in + size_t(first) * kChannels, size_t(frames - first) * kChannels * sizeof(float));
-    clearIdleLanes(b, start, frames, info->mIOCycleCounter);
+    updateLanes(b, start, frames, info->mIOCycleCounter);
     b->lastCycleFrames.store(frames, std::memory_order_relaxed);
     b->cyclesWritten.fetch_add(1, std::memory_order_relaxed);
     b->writeEnd.store(start + frames, std::memory_order_release);

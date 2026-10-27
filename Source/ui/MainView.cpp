@@ -349,6 +349,7 @@ public:
     std::function<void()> onSettings;
 
     void update() {
+        volume.wake();
         prefs = core.uiPrefs();
         info = core.deviceInfo();
         rate = info.sampleRate > 0 ? info.sampleRate : 48000.0;
@@ -1267,6 +1268,9 @@ public:
     }
     ~SignalSection() override { view.setViewedComponent(nullptr, false); }
 
+    // The meters tick only while the section shows; refresh() (window shown, or a change) starts them again.
+    void wake() { if (!isTimerRunning()) startTimerHz(30); }
+
     // A plug-in goes after slot `after` (-1 at the end) of the monitor chain, or of the app `appKey`.
     std::function<void(int after, const String& appKey, const String& appName)> onAdd;
 
@@ -1464,7 +1468,7 @@ private:
 
     void timerCallback() override {
         if (matching) pollMatch();
-        if (!isShowing() && !previewMeters) return;
+        if (!isShowing() && !previewMeters) { if (!matching) stopTimer(); return; }
         const auto peaks = core.takeSlotPeaks();
         for (auto& row : rows)
             if (auto it = peaks.find(row->view.id); it != peaks.end()) row->setPeaks(it->second);
@@ -1480,6 +1484,7 @@ private:
     // back to the input's level.
     void startMatch() {
         matching = true;
+        wake();
         matchTicks = 0;
         matchProgress = 0.f;
         core.startChainMatch();
@@ -1612,6 +1617,7 @@ public:
         mode.setSelected(0);
         startTimerHz(30);
     }
+    void wake() { if (!isTimerRunning()) startTimerHz(30); }
     void update() {
         prefs = core.uiPrefs();
         mode.setItems({tr("peak_c4b5"), "LUFS-S"});
@@ -1775,7 +1781,7 @@ public:
 
 private:
     void timerCallback() override {
-        if (!isShowing() && !preview) return;
+        if (!isShowing() && !preview) { stopTimer(); return; }
         auto& m = core.engine().meters();
         const auto ms = core.meterSettings();
         rangeDb = ms.rangeDb;
@@ -1796,6 +1802,7 @@ private:
             for (int k = 0; k < win; ++k) mx = std::max(mx, hist[grp][(histPos - k + kMaxWin) % kMaxWin]);
             recent[grp] = mx;
         }
+        if (!preview) m.askLoudness();
         lufs[0] = preview ? -16.4f : m.lufsIn.load(std::memory_order_relaxed);
         lufs[1] = preview ? -13.9f : m.lufsOut.load(std::memory_order_relaxed);
         repaint();
@@ -2030,6 +2037,8 @@ public:
 
     void refresh() {
         prefs = core.uiPrefs();
+        signal.wake();
+        levels.wake();
         header.update();
         signal.update();
         levels.update();
@@ -2062,7 +2071,8 @@ public:
 private:
     static constexpr int kTitle = 38;
 
-    void changeListenerCallback(juce::ChangeBroadcaster*) override { refresh(); }
+    // A hidden window skips the once-a-second broadcast; MainWindow::visibilityChanged refreshes when it shows again.
+    void changeListenerCallback(juce::ChangeBroadcaster*) override { if (isShowing() || core.isPreview()) refresh(); }
 
     void rebuildBanners() {
         using K = BannerView::Kind;
@@ -2152,7 +2162,14 @@ MainWindow::MainWindow(app::Core& c) : juce::DocumentWindow("Zero Hijack", bg, j
 
 MainWindow::~MainWindow() = default;
 
+void MainWindow::visibilityChanged() {
+    if (isVisible())
+        if (auto* m = dynamic_cast<MainComponent*>(getContentComponent())) m->refresh();
+    if (onVisible) onVisible(isVisible());
+}
+
 void MainWindow::show() {
+    if (!isOnDesktop()) addToDesktop(getDesktopWindowStyleFlags());
     setVisible(true);
     platform::styleWindow(getPeer() ? getPeer()->getNativeHandle() : nullptr, pal::isLight(), pal::bg.getARGB());
     toFront(true);

@@ -51,6 +51,9 @@ struct Slot {
 
     std::atomic<bool> wantActive{true};   // set from UI / Stream Deck, read by the audio thread
     std::atomic<int> latency{0};          // plugin-reported samples, refreshed off the audio thread
+    // Silence gate: once the input has been exactly zero for this long (the plug-in's tail, at least 2 s) and its output
+    // has been inaudible for a quarter of a second, the audio thread stops calling processBlock until sound arrives.
+    std::atomic<float> sleepAfterSeconds{3.f};   // refreshed off the audio thread
     // Linear peak per channel entering / leaving this slot since the UI last read it.
     std::atomic<float> peakInL{0.f}, peakInR{0.f}, peakOutL{0.f}, peakOutR{0.f};
 
@@ -64,6 +67,7 @@ struct Slot {
     // Audio thread only.
     ShortTermLoudness loudIn, loudOut;
     float wet = 1.f;                      // 0 = bypassed (plugin skipped), 1 = fully processed
+    int64_t silentIn = 0, quietOut = 0;   // frames of exactly-zero input / inaudible output in a row (silence gate)
     juce::AudioBuffer<float> work, work2;
     juce::MidiBuffer midi, midi2;
     int maxBlock = 0;

@@ -209,6 +209,8 @@ public:
         core.removeChangeListener(this);
     }
 
+    void wake() { if (!isTimerRunning()) startTimerHz(30); volume.wake(); }   // the timers stop while the panel is hidden
+
     void rebuild() {
         prefs = core.uiPrefs();
         chains = core.chainInfos();
@@ -522,7 +524,7 @@ private:
     // Peak bars: apps as the driver measured them, the output after the chain and the master volume.
     // Fast attack, slow fall, like the window's meters.
     void timerCallback() override {
-        if (!isShowing()) return;
+        if (!isShowing()) { stopTimer(); return; }
         auto pos = [](float lin) { return lin <= 0.f ? 0.f : juce::jlimit(0.f, 1.f, (20.f * std::log10(lin) + 60.f) / 60.f); };
         float out = core.engine().meters().panelOut.exchange(0.f);
         if (core.isPreview()) out = 0.45f;
@@ -577,10 +579,12 @@ Tray::Tray(app::Core& c, std::function<void()> show, std::function<void()> ab, s
     titleTimer = std::make_unique<TitleTimer>([this] {
         if (panel) item->setTitle(core.bypass() ? std::string("BYPASS") : core.uiPrefs().trayLatency ? panel->latencyText().toStdString() : std::string());
         if (core.activeDevice() != shownDevice) { shownDevice = core.activeDevice(); item->setDevice(shownDevice.toStdString()); }
+        // The meter timer sleeps while the meter is off or the output is silent; this 1 Hz timer wakes it.
+        if (core.uiPrefs().trayMeter && !iconTimer->isTimerRunning()) { iconIdle = 0; iconTimer->startTimer(kIconMs); }
     });
     shownDevice = core.activeDevice();
     item->setDevice(shownDevice.toStdString());
-    iconTimer = std::make_unique<TitleTimer>([this] { animateIcon(); }, 50);
+    iconTimer = std::make_unique<TitleTimer>([this] { animateIcon(); }, kIconMs);
 }
 
 // The icon's two bars are a stereo meter of the output (after the master volume). Quantised so the image only
@@ -588,7 +592,7 @@ Tray::Tray(app::Core& c, std::function<void()> show, std::function<void()> ab, s
 void Tray::animateIcon() {
     auto& m = core.engine().meters();
     const float in[2] = {m.iconL.exchange(0.f), m.iconR.exchange(0.f)};
-    if (!core.uiPrefs().trayMeter) { item->setLevels(nullptr); return; }
+    if (!core.uiPrefs().trayMeter) { item->setLevels(nullptr); iconTimer->stopTimer(); return; }
     const float gain = core.masterDigitalGain();
     float lv[2];
     for (int i = 0; i < 2; ++i) {
@@ -598,6 +602,9 @@ void Tray::animateIcon() {
         lv[i] = std::round(iconLevel[i] * 11.f) / 11.f;
     }
     item->setLevels(lv);
+    // Silent for a second: stop ticking (the 1 Hz title timer starts it again).
+    iconIdle = lv[0] == 0.f && lv[1] == 0.f && in[0] == 0.f && in[1] == 0.f ? iconIdle + 1 : 0;
+    if (iconIdle > 1000 / kIconMs) iconTimer->stopTimer();
 }
 
 Tray::~Tray() {
@@ -620,6 +627,7 @@ void Tray::toggle(int x, int y, int w, int h) {
     panel->addToDesktop(juce::ComponentPeer::windowIsTemporary);
     reposition();
     panel->setVisible(true);
+    panel->wake();
     juce::Process::makeForegroundProcess();
     panel->toFront(true);
     panel->setAlwaysOnTop(pinned);
@@ -747,6 +755,7 @@ AboutWindow::AboutWindow() : juce::DocumentWindow(tr("about_zero_hijack_d62a"), 
 }
 
 void AboutWindow::show() {
+    if (!isOnDesktop()) addToDesktop(getDesktopWindowStyleFlags());
     setVisible(true);
     platform::styleWindow(getPeer() ? getPeer()->getNativeHandle() : nullptr, pal::isLight(), pal::bg.getARGB());
     toFront(true);

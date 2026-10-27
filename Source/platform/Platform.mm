@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <map>
+#include <set>
 
 namespace zh::platform {
 
@@ -189,6 +190,74 @@ std::vector<unsigned char> appIconPNG(const std::string& bundleID, int px) {
         out.assign(static_cast<const unsigned char*>(png.bytes), static_cast<const unsigned char*>(png.bytes) + png.length);
     }
     return out;
+}
+
+struct AudioAppsWatcher::Impl {
+    std::function<void()> changed;
+    dispatch_queue_t queue = nullptr;
+    std::set<AudioObjectID> watched;   // process objects with listeners; touched on `queue` only
+
+    static OSStatus onEvent(AudioObjectID, UInt32, const AudioObjectPropertyAddress*, void* self) {
+        auto* i = static_cast<Impl*>(self);
+        if (i->changed) i->changed();
+        return noErr;
+    }
+    static OSStatus onListChange(AudioObjectID, UInt32, const AudioObjectPropertyAddress*, void* self) {
+        auto* i = static_cast<Impl*>(self);
+        dispatch_async(i->queue, ^{ i->resync(); });
+        if (i->changed) i->changed();
+        return noErr;
+    }
+    static constexpr AudioObjectPropertySelector kSels[2] = {kAudioProcessPropertyIsRunningOutput, kAudioProcessPropertyDevices};
+    void listen(AudioObjectID proc, bool on) {
+        for (auto sel : kSels) {
+            AudioObjectPropertyAddress a{sel, sel == kAudioProcessPropertyDevices ? kAudioObjectPropertyScopeOutput : kAudioObjectPropertyScopeGlobal,
+                                         kAudioObjectPropertyElementMain};
+            if (on) AudioObjectAddPropertyListener(proc, &a, &Impl::onEvent, this);
+            else AudioObjectRemovePropertyListener(proc, &a, &Impl::onEvent, this);
+        }
+    }
+    void resync() {
+        std::set<AudioObjectID> now;
+        for (AudioObjectID p : idList(kAudioObjectSystemObject, kAudioHardwarePropertyProcessObjectList)) now.insert(p);
+        for (auto p : now) if (!watched.count(p)) listen(p, true);
+        for (auto p : watched) if (!now.count(p)) listen(p, false);
+        watched = std::move(now);
+    }
+};
+
+AudioAppsWatcher::AudioAppsWatcher(std::function<void()> changed) : impl(std::make_unique<Impl>()) {
+    impl->changed = std::move(changed);
+    impl->queue = dispatch_queue_create("com.zerohijack.apps-watcher", DISPATCH_QUEUE_SERIAL);
+    AudioObjectPropertyAddress a{kAudioHardwarePropertyProcessObjectList, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+    AudioObjectAddPropertyListener(kAudioObjectSystemObject, &a, &Impl::onListChange, impl.get());
+    Impl* i = impl.get();
+    dispatch_async(impl->queue, ^{ i->resync(); });
+}
+
+AudioAppsWatcher::~AudioAppsWatcher() {
+    AudioObjectPropertyAddress a{kAudioHardwarePropertyProcessObjectList, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+    AudioObjectRemovePropertyListener(kAudioObjectSystemObject, &a, &Impl::onListChange, impl.get());
+    Impl* i = impl.get();
+    dispatch_sync(impl->queue, ^{
+        for (auto p : i->watched) i->listen(p, false);
+        i->watched.clear();
+    });
+    i->changed = nullptr;
+    dispatch_release(impl->queue);
+}
+
+void watchAppLaunches(std::function<void()> changed) {
+    static std::function<void()> handler;
+    handler = std::move(changed);
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        for (NSNotificationName name : {NSWorkspaceDidLaunchApplicationNotification, NSWorkspaceDidTerminateApplicationNotification})
+            [NSWorkspace.sharedWorkspace.notificationCenter addObserverForName:name
+                                                                        object:nil
+                                                                         queue:NSOperationQueue.mainQueue
+                                                                    usingBlock:^(NSNotification*) { if (handler) handler(); }];
+    });
 }
 
 std::vector<std::string> conflictingApps() {

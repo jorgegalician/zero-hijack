@@ -32,6 +32,7 @@ struct StatusItem::Impl {
     id monitor = nil;
     std::function<void()> onOutside;
     std::string symbol = "-";
+    NSImage* symbolImage = nil;   // the configured SF Symbol for `symbol`, built once per device
     float levels[2] = {};
     bool hasLevels = false;
 };
@@ -50,15 +51,16 @@ void drawBars(CGFloat x, const CGFloat* heights) {
 
 // Level bars and, when known, the device's symbol, drawn as a template image so macOS tints it for light and
 // dark menu bars.
-NSImage* makeIcon(const std::string& symbolName, const float* levels) {
+NSImage* symbolImageFor(const std::string& symbolName) {
+    if (symbolName.empty()) return nil;
+    NSImage* sym = [NSImage imageWithSystemSymbolName:[NSString stringWithUTF8String:symbolName.c_str()] accessibilityDescription:nil];
+    return [sym imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:13 weight:NSFontWeightMedium]];
+}
+
+NSImage* makeIcon(NSImage* sym, const float* levels) {
     std::array<CGFloat, 2> heights{10, 14};
     if (levels)
         for (size_t i = 0; i < 2; ++i) heights[i] = 3 + 11 * std::clamp(CGFloat(levels[int(i)]), CGFloat(0), CGFloat(1));
-    NSImage* sym = nil;
-    if (!symbolName.empty()) {
-        sym = [NSImage imageWithSystemSymbolName:[NSString stringWithUTF8String:symbolName.c_str()] accessibilityDescription:nil];
-        sym = [sym imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:13 weight:NSFontWeightMedium]];
-    }
     const CGFloat symW = sym ? sym.size.width : 0, symH = sym ? sym.size.height : 0;
     const CGFloat w = 14 + (sym ? symW + 3 : 0);
     NSImage* image = [NSImage imageWithSize:NSMakeSize(w, 18) flipped:NO drawingHandler:^BOOL(NSRect) {
@@ -121,7 +123,7 @@ StatusItem::StatusItem(ClickHandler onClick) : impl(std::make_unique<Impl>()) {
     impl->target.handler = &impl->handler;
 
     impl->item = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
-    impl->item.button.image = makeIcon({}, nullptr);
+    impl->item.button.image = makeIcon(nil, nullptr);
     impl->item.button.imagePosition = NSImageLeading;
     impl->item.button.toolTip = @"Zero Hijack";
     impl->item.button.target = impl->target;
@@ -148,7 +150,8 @@ void StatusItem::setDevice(const std::string& name) {
     const std::string sym = name.empty() ? std::string() : symbolFor(name);
     if (sym == impl->symbol) return;
     impl->symbol = sym;
-    impl->item.button.image = makeIcon(sym, impl->hasLevels ? impl->levels : nullptr);
+    impl->symbolImage = symbolImageFor(sym == "-" ? std::string() : sym);
+    impl->item.button.image = makeIcon(impl->symbolImage, impl->hasLevels ? impl->levels : nullptr);
 }
 
 void StatusItem::setLevels(const float* levels) {
@@ -156,7 +159,7 @@ void StatusItem::setLevels(const float* levels) {
     if (levels && impl->hasLevels && std::equal(levels, levels + 2, impl->levels)) return;
     impl->hasLevels = levels != nullptr;
     if (levels) std::copy(levels, levels + 2, impl->levels);
-    impl->item.button.image = makeIcon(impl->symbol == "-" ? std::string() : impl->symbol, levels);
+    impl->item.button.image = makeIcon(impl->symbolImage, levels);
 }
 
 void StatusItem::watchOutsideClicks(std::function<void()> onOutside) {

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <CoreAudio/CoreAudio.h>
+#include <mach/mach_time.h>
 
 #include <atomic>
 #include <functional>
@@ -30,6 +31,7 @@ struct Config {
     int analyzerOut = 2;           // first channel (0-based) of the analyzer pair
     uint32_t readDelay = 0;        // extra frames the ring read is held back (0 = tightest)
     uint32_t bufferFrames = 0;     // interface IO buffer to request while running; 0 = leave the device as it is
+    bool bufferRelaxed = false;    // not saved: ask for a larger buffer (512) for now, no latency-sensitive app is playing
     std::string analyzerDeviceUID; // device for the unprocessed copy; "" = the same as the main output
 };
 
@@ -55,6 +57,8 @@ struct DeviceInfo {
 struct Meters {
     std::atomic<float> inL{0.f}, inR{0.f}, outL{0.f}, outR{0.f};   // sample peak since last read (linear)
     std::atomic<float> lufsIn{-200.f}, lufsOut{-200.f};            // windowed loudness (3 s by default), -200 = silence
+    std::atomic<uint64_t> lufsAsked{0};                            // host time of the last askLoudness(); the meters sleep without it
+    void askLoudness() { lufsAsked.store(mach_absolute_time(), std::memory_order_relaxed); }
     std::atomic<float> panelOut{0.f}, iconL{0.f}, iconR{0.f};                              // same output peak, read separately by the menu-bar panel
 };
 
@@ -89,6 +93,19 @@ public:
     // Starts audio. On failure returns what went wrong and state() says in which part.
     Error start();
     void stop();
+
+    // Idle: while no app plays into the driver the IOProc is stopped (the interface, a Bluetooth link and coreaudiod can
+    // sleep) and started again the moment one does. The driver, the shared block and the plug-ins stay as they are.
+    // Message thread. resumeIO() returns false when the device would not start: restart the engine then.
+    bool paused() const { return paused_.load(std::memory_order_relaxed); }
+    void pauseIO();
+    bool resumeIO();
+    // Some process has the Zero Hijack device open for output (true when the device cannot be asked).
+    bool driverRunningSomewhere() const;
+    // Called from a HAL thread when that changes; hop threads before using it.
+    std::function<void()> onActivityEvent;
+    // Called from a HAL thread when the device's volume or the driver's volume control moved (the keys, the device's buttons).
+    std::function<void()> onVolumeEvent;
 
     State state() const { return state_.load(); }
     DeviceInfo deviceInfo() const;
@@ -214,6 +231,8 @@ private:
     static OSStatus ioProc(AudioObjectID, const AudioTimeStamp*, const AudioBufferList*, const AudioTimeStamp*,
                            AudioBufferList*, const AudioTimeStamp*, void*);
     static OSStatus hardwareListener(AudioObjectID, UInt32, const AudioObjectPropertyAddress*, void*);
+    static OSStatus volumeListener(AudioObjectID, UInt32, const AudioObjectPropertyAddress*, void*);
+    static OSStatus activityListener(AudioObjectID, UInt32, const AudioObjectPropertyAddress*, void*);
     void process(AudioBufferList* out, const AudioTimeStamp* outTime);
     void runSlots(const std::vector<SlotPtr>& slots, float* l, float* r, int frames, bool bypass);
     void addListeners();
@@ -240,6 +259,10 @@ private:
     bool mono_ = false;                 // the output has a single channel: the mix goes out as mono
     AudioObjectID previousDefault_ = kAudioObjectUnknown;
     bool listenersOn_ = false;
+    struct VolListen { AudioObjectID obj; AudioObjectPropertyAddress addr; };
+    std::vector<VolListen> volListeners_;
+    AudioObjectID activityDev_ = kAudioObjectUnknown;   // the driver device the activity listener is on
+    std::atomic<bool> paused_{false};
 
     // Config mirrored for the audio thread.
     std::atomic<int> mainOut_{0}, analyzerOut_{4};
@@ -290,6 +313,8 @@ private:
     std::atomic<double> edgeHz_[4] = {{kMonitorEdges[0]}, {kMonitorEdges[1]}, {kMonitorEdges[2]}, {kMonitorEdges[3]}};
     std::atomic<uint32_t> edgeVersion_{1};   // starts at 1 so the first block always loads the stored edges
     uint32_t edgeApplied_ = 0;               // audio thread only
+    uint64_t loudHoldTicks_ = 0;             // how long one askLoudness() keeps the meters running
+    bool loudWasWanted_ = false;             // audio thread only
     Health health_;
 };
 

@@ -32,6 +32,22 @@ NamedApp appAt(const std::string& path);
 // The app's icon as PNG, `px` pixels square; empty when the app cannot be found.
 std::vector<unsigned char> appIconPNG(const std::string& bundleID, int px);
 
+// Tells (from any thread) when the answer of runningAudioApps() may have changed: a process appeared or went, started or
+// stopped playing, or moved to another device. Notifications, not polling: one callback per change, a few per second at most.
+class AudioAppsWatcher {
+public:
+    explicit AudioAppsWatcher(std::function<void()> changed);
+    ~AudioAppsWatcher();
+    AudioAppsWatcher(const AudioAppsWatcher&) = delete;
+    AudioAppsWatcher& operator=(const AudioAppsWatcher&) = delete;
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl;
+};
+
+// Calls `changed` on the main thread when an application launches or quits (for conflictingApps()).
+void watchAppLaunches(std::function<void()> changed);
+
 // Other audio routers that would capture the same audio (Audio Hijack, SoundSource, Loopback, ...).
 std::vector<std::string> conflictingApps();
 

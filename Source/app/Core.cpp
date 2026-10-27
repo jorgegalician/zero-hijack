@@ -111,7 +111,54 @@ Core::Core() = default;
 
 Core::~Core() {
     stopTimer();
-    if (appsScan_.joinable()) appsScan_.join();
+    appsWatcher_.reset();
+    {
+        std::lock_guard<std::mutex> g(appsWakeMutex_);
+        appsStop_ = true;
+    }
+    appsWake_.notify_all();
+    if (appsWorker_.joinable()) appsWorker_.join();
+}
+
+void Core::wakeApps() {
+    {
+        std::lock_guard<std::mutex> g(appsWakeMutex_);
+        appsDirty_ = true;
+    }
+    appsWake_.notify_one();
+}
+
+void Core::refreshConflicts() {
+    auto conf = platform::conflictingApps();
+    std::lock_guard<std::mutex> g(appsMutex_);
+    conflicts_ = std::move(conf);
+}
+
+void Core::appsWorkerLoop() {
+    for (;;) {
+        {
+            std::unique_lock<std::mutex> l(appsWakeMutex_);
+            appsWake_.wait_for(l, std::chrono::seconds(10), [this] { return appsDirty_ || appsStop_; });
+            if (appsStop_) return;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));   // a burst of notifications becomes one scan
+        {
+            std::lock_guard<std::mutex> g(appsWakeMutex_);
+            if (appsStop_) return;
+            appsDirty_ = false;
+        }
+        auto apps = platform::runningAudioApps(engine_.config().deviceUID);
+        {
+            std::lock_guard<std::mutex> g(appsMutex_);
+            apps_ = std::move(apps);
+        }
+        juce::MessageManager::callAsync([this] {
+            if (!started_) return;
+            adoptNameKeyedPrefs();
+            pushAppGains();   // pids come and go with the apps
+            changed();
+        });
+    }
 }
 
 juce::File Core::dataDir() const {
@@ -131,6 +178,14 @@ void Core::start() {
     markerFile().replaceWithText("");
     engine_.onDeviceEvent = [this] {
         juce::MessageManager::callAsync([this] { reconcileDelay_ = 2; });   // debounce: act ~0.5 s after the last event
+    };
+    engine_.onVolumeEvent = [this] { volumeDirty_ = true; };
+    refreshConflicts();
+    platform::watchAppLaunches([this] { if (!started_) return; refreshConflicts(); changed(); });
+    appsWatcher_ = std::make_unique<platform::AudioAppsWatcher>([this] { wakeApps(); });
+    appsWorker_ = std::thread([this] { appsWorkerLoop(); });
+    engine_.onActivityEvent = [this] {
+        juce::MessageManager::callAsync([this] { if (started_) updateIdle(); });
     };
     platform::setPowerHandlers([this] { systemWillSleep(); }, [this] { systemDidWake(); });
     instantiateSaved();
@@ -202,7 +257,13 @@ void Core::shutdown() {
     started_ = false;
     saveState();
     markerFile().deleteFile();
-    if (appsScan_.joinable()) appsScan_.join();
+    appsWatcher_.reset();
+    {
+        std::lock_guard<std::mutex> g(appsWakeMutex_);
+        appsStop_ = true;
+    }
+    appsWake_.notify_all();
+    if (appsWorker_.joinable()) appsWorker_.join();
     editors_.clear();
     engine_.stop();
     if (takeDefault_) engine_.restoreDefaultOutput();
@@ -251,6 +312,8 @@ void Core::restartEngine() {
     }
     lastCycles_ = 0;
     stalledTicks_ = 0;
+    idleTicks_ = 0;
+    volumeDirty_ = true;
     tuner_.reset();
     changed();
 }
@@ -325,12 +388,36 @@ void Core::reconcile() {
         engine_.startSide();
 }
 
+// Nothing plays into Zero Hijack: once the chains' tails have rung out the engine stops its IOProc, so the interface (a
+// Bluetooth link above all) and coreaudiod can idle. It starts again as soon as a process opens the device.
+void Core::updateIdle() {
+    if (sleeping_ || engine_.state() != engine::State::Running) return;
+    if (engine_.driverRunningSomewhere()) {
+        idleTicks_ = 0;
+        if (engine_.paused() && !engine_.resumeIO()) {
+            os_log(appLog(), "the output would not start again: restarting the engine");
+            restartEngine();
+        }
+        return;
+    }
+    if (engine_.paused()) return;
+    double tail = 0;
+    for (auto& s : allSlots())
+        if (s->plugin && s->wantActive.load()) tail = std::max(tail, s->plugin->getTailLengthSeconds());
+    tail = std::min(tail, 5.0);   // a plug-in that reports an infinite tail does not keep the device awake for ever
+    if (++idleTicks_ >= int(std::ceil(tail)) + 2) engine_.pauseIO();
+}
+
 void Core::timerCallback() {
     if (!started_) return;
     using engine::State;
 
     if (reconcileDelay_ > 0 && --reconcileDelay_ == 0) reconcile();
-    engine_.syncVolume(volumeMode());
+    // The volume follows the device and the driver by notification; the count below is the safety net.
+    if (volumeDirty_.exchange(false) || ++volumeTicks_ >= 40) {
+        volumeTicks_ = 0;
+        engine_.syncVolume(volumeMode());
+    }
 
     // Once a second: housekeeping.
     static int tick = 0;
@@ -339,9 +426,13 @@ void Core::timerCallback() {
 
     // Watchdog: a running engine whose callback stopped advancing (sleep, a zombie device) is restarted. So is one whose
     // driver let go of the shared block (coreaudiod restarted, another user's app took it).
+    updateIdle();
+    updateBuffer();
     if (engine_.state() == State::Running) {
         const uint64_t cycles = engine_.health().cycles.load();
-        if (cycles == lastCycles_) {
+        if (engine_.paused()) {
+            stalledTicks_ = 0;   // stopped on purpose
+        } else if (cycles == lastCycles_) {
             if (++stalledTicks_ >= 3) restartEngine();
         } else {
             stalledTicks_ = 0;
@@ -358,11 +449,12 @@ void Core::timerCallback() {
         restartEngine();
     }
 
-    markerFile().setLastModificationTime(juce::Time::getCurrentTime());   // crash time reference
+    // Crash time reference. Once a minute is enough (the plug-in risk window is 45 s) and spares APFS a metadata write per second.
+    if (++markerTicks_ % 60 == 1) markerFile().setLastModificationTime(juce::Time::getCurrentTime());
 
     // Keep the driver's lead just above what the interface needs (see SafetyTuner). A reading taken while the driver
     // restarts is never trusted: the engine leaves those out.
-    if (engine_.state() == State::Running) {
+    if (engine_.state() == State::Running && !engine_.paused()) {
         const int64_t margin = engine_.health().tuneMargin.exchange(INT64_MAX);
         const uint32_t buffer = std::max<uint32_t>(engine_.deviceInfo().bufferFrames, 32);
         engine::latency::SafetyTuner::Input in;
@@ -385,34 +477,17 @@ void Core::timerCallback() {
     // Plugins may change their reported latency at any time.
     {
         for (auto& s : allSlots())
-            if (s->plugin) s->latency.store(s->plugin->getLatencySamples(), std::memory_order_relaxed);
+            if (s->plugin) {
+                s->latency.store(s->plugin->getLatencySamples(), std::memory_order_relaxed);
+                double tail = s->plugin->getTailLengthSeconds();
+                if (s->plugin2) tail = std::max(tail, s->plugin2->getTailLengthSeconds());
+                if (!std::isfinite(tail) || tail > 10.0) tail = std::isfinite(tail) ? 10.0 : 2.0;   // "infinite" is taken as 2 s
+                s->sleepAfterSeconds.store(float(std::max(tail, 2.0) + 0.5), std::memory_order_relaxed);
+            }
     }
 
-    // Walking every CoreAudio process takes about 10 ms (more with many audio processes), so it runs on a worker and the
-    // message thread picks up the result. One scan at a time: a tick that finds the previous one still running skips.
-    {
-        auto conf = platform::conflictingApps();
-        {
-            std::lock_guard<std::mutex> g(appsMutex_);
-            conflicts_ = std::move(conf);
-        }
-        if (!appsScanBusy_.exchange(true)) {
-            if (appsScan_.joinable()) appsScan_.join();   // the previous scan has finished (it cleared the flag as its last act)
-            appsScan_ = std::thread([this, uid = engine_.config().deviceUID] {
-                auto apps = platform::runningAudioApps(uid);
-                {
-                    std::lock_guard<std::mutex> g(appsMutex_);
-                    apps_ = std::move(apps);
-                }
-                juce::MessageManager::callAsync([this] {
-                    if (!started_) return;
-                    adoptNameKeyedPrefs();
-                    pushAppGains();   // pids come and go with the apps
-                });
-                appsScanBusy_ = false;
-            });
-        }
-    }
+    // Running apps: see appsWorkerLoop(). The device the scan compares against can change with a restart.
+    if (lastScanUID_ != engine_.config().deviceUID) { lastScanUID_ = engine_.config().deviceUID; wakeApps(); }
 
     // Saving asks every plug-in for its state on the message thread, and some are megabytes (convolution, room
     // correction): it happens when something changed, when an editor closes and at quit, not on a clock. While an editor
@@ -1116,6 +1191,52 @@ void Core::setBuffer(uint32_t frames) {
     restartEngine();
 }
 
+void Core::setBufferAdaptive(bool on) {
+    if (bufferAdaptive_ == on) return;
+    bufferAdaptive_ = on;
+    stateDirty_ = true;
+    auto c = engine_.config();
+    if (!on && c.bufferRelaxed) {
+        c.bufferRelaxed = false;
+        engine_.setConfig(c);
+        restartEngine();
+        return;
+    }
+    changed();
+}
+
+namespace {
+// DAWs and other apps whose users play through the interface live: they want the small buffer.
+bool latencySensitive(const std::string& bundleID) {
+    static const char* const prefixes[] = {"com.ableton.live", "com.cockos.reaper", "com.apple.logic10", "com.apple.garageband", "com.apple.mainstage",
+                                           "com.avid.", "com.presonus.", "com.steinberg.", "com.image-line.", "com.bitwig.", "com.propellerheads.",
+                                           "com.motu.", "com.native-instruments.", "com.reaper"};
+    for (auto* p : prefixes)
+        if (bundleID.rfind(p, 0) == 0) return true;
+    return false;
+}
+}  // namespace
+
+// Adaptive buffer, once a second: the small buffer is only worth its wakeups while a DAW plays. The switch is a dropout, so
+// it waits for silence (nothing playing into Zero Hijack, or no signal for two ticks).
+void Core::updateBuffer() {
+    auto cfg = engine_.config();
+    if (!bufferAdaptive_ || cfg.bufferFrames == 0 || engine_.state() != engine::State::Running) return;
+    bool sensitive = false;
+    for (auto& a : audioApps()) sensitive = sensitive || latencySensitive(a.bundleID);
+    if (cfg.bufferRelaxed != sensitive) { bufferQuietTicks_ = 0; return; }   // already as wanted
+    const uint64_t signal = engine_.health().signalCycles.load();
+    const bool quiet = engine_.paused() || signal == bufferSignal_;
+    bufferSignal_ = signal;
+    bufferQuietTicks_ = quiet ? bufferQuietTicks_ + 1 : 0;
+    if (bufferQuietTicks_ < (engine_.paused() ? 1 : 2)) return;
+    bufferQuietTicks_ = 0;
+    cfg.bufferRelaxed = !sensitive;
+    engine_.setConfig(cfg);
+    os_log(appLog(), "adaptive buffer: %{public}s", sensitive ? "small" : "relaxed");
+    restartEngine();
+}
+
 void Core::setTakeDefault(bool on) {
     takeDefault_ = on;
     if (on) engine_.takeDefaultOutput(); else engine_.restoreDefaultOutput();
@@ -1524,6 +1645,7 @@ void Core::saveState() {
     root->setProperty("analyzerDeviceUID", u8(cfg.analyzerDeviceUID));
     root->setProperty("analyzerDeviceName", analyzerName_);
     root->setProperty("bufferFrames", int(cfg.bufferFrames));
+    root->setProperty("bufferAdaptive", bufferAdaptive_);
     root->setProperty("takeDefault", takeDefault_);
     root->setProperty("followSystemOutput", followSystemOutput_);
     root->setProperty("updateCheck", autoUpdateCheck_);
@@ -1660,6 +1782,7 @@ void Core::loadState() {
     if (o->hasProperty("analyzerOut")) cfg.analyzerOut = int(o->getProperty("analyzerOut"));
     cfg.analyzerDeviceUID = o->getProperty("analyzerDeviceUID").toString().toStdString();
     analyzerName_ = o->getProperty("analyzerDeviceName").toString();
+    bufferAdaptive_ = o->hasProperty("bufferAdaptive") && bool(o->getProperty("bufferAdaptive"));
     if (o->hasProperty("bufferFrames")) cfg.bufferFrames = uint32_t(std::max(0, int(o->getProperty("bufferFrames"))));
     if (o->hasProperty("readDelay")) cfg.readDelay = uint32_t(std::max(0, int(o->getProperty("readDelay"))));
     engine_.setConfig(cfg);

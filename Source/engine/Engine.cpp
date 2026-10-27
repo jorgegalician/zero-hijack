@@ -586,7 +586,16 @@ Error Engine::start() {
         link_.bumpEpoch();
     }
     setAppRoutes(std::vector<AppRoute>(appRoutes_));   // a fresh block starts with an empty table
-    if (uint32_t want = config().bufferFrames) {
+    // Bluetooth and AirPlay choose their own buffer (the AirPods answered 512 to a request for 32), and a request only costs
+    // a reconfiguration: those are never asked.
+    const bool picksOwnBuffer = isBluetooth(info_.transport) || info_.transport == kAudioDeviceTransportTypeAirPlay;
+    uint32_t want = picksOwnBuffer ? 0 : config().bufferFrames;
+    if (want && config().bufferRelaxed) {
+        // Adaptive buffer: nothing latency-sensitive is playing, so the device may run at a calmer 512 (inside what it accepts).
+        const auto sizes = bufferSizes(config().deviceUID);
+        for (uint32_t n : sizes) if (n >= 512) { want = std::max(want, n); break; }
+    }
+    if (want) {
         // Held for as long as this process lives, which is how a DAW at 64 samples drives the interface too.
         AudioObjectPropertyAddress ba{kAudioDevicePropertyBufferFrameSize, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
         UInt32 w = want;
@@ -640,6 +649,8 @@ Error Engine::start() {
     playHead_.rate.store(rate_);
     nominalTpf_ = 1e9 / nsPerTick_ / rate_;
     publishEvery_ = uint64_t(0.1e9 / nsPerTick_);
+    loudHoldTicks_ = uint64_t(2.0e9 / nsPerTick_);
+    loudWasWanted_ = false;
     haveFirst_ = false;
     wasRunning_ = false;
     settleFrames_ = 0;
@@ -688,7 +699,35 @@ void Engine::stop() {
         AudioDeviceDestroyIOProcID(device_, proc_);
     }
     proc_ = nullptr;   // the driver link stays: a restart reuses it (see start())
+    paused_ = false;
     state_ = State::Stopped;
+}
+
+void Engine::pauseIO() {
+    if (!proc_ || paused_.load() || state_.load() != State::Running) return;
+    AudioDeviceStop(device_, proc_);   // returns once the last callback has finished
+    paused_ = true;
+    meters_.lufsIn.store(-200.f, std::memory_order_relaxed);
+    meters_.lufsOut.store(-200.f, std::memory_order_relaxed);
+}
+
+bool Engine::resumeIO() {
+    if (!paused_.load()) return true;
+    // A new time base, as after any restart: the driver's clock model was not updated while stopped.
+    haveFirst_ = false;
+    wasRunning_ = false;
+    settleFrames_ = 0;
+    link_.bumpEpoch();
+    if (AudioDeviceStart(device_, proc_) != noErr) return false;
+    paused_ = false;
+    return true;
+}
+
+bool Engine::driverRunningSomewhere() const {
+    const AudioObjectID drv = driverDevice();
+    UInt32 v = 1;
+    if (drv == kAudioObjectUnknown || !getProp(drv, kAudioDevicePropertyDeviceIsRunningSomewhere, v)) return true;
+    return v != 0;
 }
 
 void Engine::setAppRoutes(const std::vector<AppRoute>& routes) {
@@ -707,6 +746,7 @@ void Engine::setAppRoutes(const std::vector<AppRoute>& routes) {
         e.pid.store(r.pid, std::memory_order_release);
     }
     for (; i < shared::kMaxClients; ++i) b->gains[i].pid.store(0, std::memory_order_release);
+    b->routesVersion.fetch_add(1, std::memory_order_release);   // the driver looks its entries up again
 }
 
 std::vector<std::pair<int, float>> Engine::takeAppPeaks() {
@@ -746,8 +786,46 @@ OSStatus Engine::hardwareListener(AudioObjectID, UInt32, const AudioObjectProper
     return noErr;
 }
 
+OSStatus Engine::volumeListener(AudioObjectID, UInt32, const AudioObjectPropertyAddress*, void* self) {
+    auto* e = static_cast<Engine*>(self);
+    if (e->onVolumeEvent) e->onVolumeEvent();
+    return noErr;
+}
+
+OSStatus Engine::activityListener(AudioObjectID, UInt32, const AudioObjectPropertyAddress*, void* self) {
+    auto* e = static_cast<Engine*>(self);
+    if (e->onActivityEvent) e->onActivityEvent();
+    return noErr;
+}
+
 void Engine::addListeners() {
     if (listenersOn_) return;
+    activityDev_ = driverDevice();
+    // The volume: the device's own (output scope, any channel) and the driver's volume and mute controls.
+    auto watch = [&](AudioObjectID obj, AudioObjectPropertySelector sel, AudioObjectPropertyScope scope, AudioObjectPropertyElement el) {
+        AudioObjectPropertyAddress a{sel, scope, el};
+        if (AudioObjectAddPropertyListener(obj, &a, &Engine::volumeListener, this) == noErr) volListeners_.push_back({obj, a});
+    };
+    watch(device_, kAudioLevelControlPropertyScalarValue, kAudioObjectPropertyScopeOutput, kAudioObjectPropertyElementWildcard);
+    watch(device_, kVirtualMainVolume, kAudioObjectPropertyScopeOutput, kAudioObjectPropertyElementWildcard);
+    if (activityDev_ != kAudioObjectUnknown) {
+        AudioObjectPropertyAddress la{kAudioObjectPropertyControlList, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+        UInt32 bytes = 0;
+        if (AudioObjectGetPropertyDataSize(activityDev_, &la, 0, nullptr, &bytes) == noErr && bytes) {
+            std::vector<AudioObjectID> controls(bytes / sizeof(AudioObjectID));
+            if (AudioObjectGetPropertyData(activityDev_, &la, 0, nullptr, &bytes, controls.data()) == noErr)
+                for (AudioObjectID c : controls) {
+                    AudioClassID k = 0;
+                    if (!getProp(c, kAudioObjectPropertyClass, k)) continue;
+                    if (k == kAudioVolumeControlClassID) watch(c, kAudioLevelControlPropertyScalarValue, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain);
+                    else if (k == kAudioMuteControlClassID) watch(c, kAudioBooleanControlPropertyValue, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain);
+                }
+        }
+    }
+    if (activityDev_ != kAudioObjectUnknown) {
+        AudioObjectPropertyAddress a{kAudioDevicePropertyDeviceIsRunningSomewhere, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+        AudioObjectAddPropertyListener(activityDev_, &a, &Engine::activityListener, this);
+    }
     for (auto sel : {kAudioHardwarePropertyDevices, kAudioHardwarePropertyDefaultOutputDevice}) {
         AudioObjectPropertyAddress a{sel, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
         AudioObjectAddPropertyListener(kAudioObjectSystemObject, &a, &Engine::hardwareListener, this);
@@ -761,6 +839,13 @@ void Engine::addListeners() {
 
 void Engine::removeListeners() {
     if (!listenersOn_) return;
+    for (auto& l : volListeners_) AudioObjectRemovePropertyListener(l.obj, &l.addr, &Engine::volumeListener, this);
+    volListeners_.clear();
+    if (activityDev_ != kAudioObjectUnknown) {
+        AudioObjectPropertyAddress a{kAudioDevicePropertyDeviceIsRunningSomewhere, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+        AudioObjectRemovePropertyListener(activityDev_, &a, &Engine::activityListener, this);
+        activityDev_ = kAudioObjectUnknown;
+    }
     for (auto sel : {kAudioHardwarePropertyDevices, kAudioHardwarePropertyDefaultOutputDevice}) {
         AudioObjectPropertyAddress a{sel, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
         AudioObjectRemovePropertyListener(kAudioObjectSystemObject, &a, &Engine::hardwareListener, this);
@@ -817,9 +902,12 @@ void Engine::runSlots(const std::vector<SlotPtr>& slots, float* l, float* r, int
     for (const SlotPtr& sp : slots) {
         Slot& s = *sp;
         const float target = !bypass && s.wantActive.load(std::memory_order_relaxed) ? 1.f : 0.f;
+        if (bypass && s.wet == 0.f && s.matchState.load(std::memory_order_relaxed) == 0) continue;   // bypassed and faded out: no meters either
         const float inL = peakOf(l, frames), inR = peakOf(r, frames);
         raise(s.peakInL, inL);
         raise(s.peakInR, inR);
+        const bool inSilent = inL == 0.f && inR == 0.f;
+        if (inSilent) s.silentIn += frames; else s.silentIn = 0;
         int match = s.matchState.load(std::memory_order_relaxed);
         if (match == 1) {
             s.loudIn.prepare(rate_);
@@ -848,6 +936,13 @@ void Engine::runSlots(const std::vector<SlotPtr>& slots, float* l, float* r, int
         if (s.layout == Layout::DualMono && !s.plugin2) {
             raise(s.peakOutL, inL);   // the right-hand instance is not there (yet): skipped
             raise(s.peakOutR, inR);
+            measureOut();
+            continue;
+        }
+        // Silence gate: nothing came in for longer than the tail and nothing is coming out, so processing would only burn
+        // CPU. The block is already zeros; the plug-in sees the next sound as if it had been fed the silence.
+        if (inSilent && s.silentIn >= int64_t(double(s.sleepAfterSeconds.load(std::memory_order_relaxed)) * rate_) &&
+            s.quietOut >= int64_t(0.25 * rate_)) {
             measureOut();
             continue;
         }
@@ -904,8 +999,10 @@ void Engine::runSlots(const std::vector<SlotPtr>& slots, float* l, float* r, int
             }
             s.wet = g;
         }
-        raise(s.peakOutL, peakOf(l, frames));
-        raise(s.peakOutR, peakOf(r, frames));
+        const float outL = peakOf(l, frames), outR = peakOf(r, frames);
+        raise(s.peakOutL, outL);
+        raise(s.peakOutR, outR);
+        if (outL < 1e-6f && outR < 1e-6f) s.quietOut += frames; else s.quietOut = 0;   // -120 dBFS
         measureOut();
     }
 }
@@ -960,18 +1057,25 @@ void Engine::process(AudioBufferList* out, const AudioTimeStamp* outTime) {
     }
     const uint32_t mask = shared::kRingFrames - 1;
     int silentFrames = 0;
+    // Frames the driver has written and the ring still holds form one interval [a, b) of this cycle; the rest is silence.
+    // At most two contiguous runs of the ring are deinterleaved, with no per-sample bounds check.
+    const int64_t validLo = std::clamp<int64_t>(std::max(start, writeEnd - int64_t(shared::kRingFrames)), start, start + frames);
+    const int64_t validHi = std::clamp<int64_t>(std::min(start + frames, writeEnd), validLo, start + frames);
     auto readRing = [&](const float* ring, float* l, float* r, bool count) {
-        for (int f = 0; f < frames; ++f) {
-            const int64_t s = start + f;
-            if (s >= writeEnd || s < writeEnd - int64_t(shared::kRingFrames)) {
-                l[f] = r[f] = 0.f;
-                if (count) ++silentFrames;
-                continue;
-            }
-            const size_t i = size_t(uint32_t(s) & mask) * shared::kChannels;
-            l[f] = ring[i];
-            r[f] = ring[i + 1];
+        const int head = int(validLo - start), n = int(validHi - validLo);
+        if (head > 0) { std::memset(l, 0, size_t(head) * sizeof(float)); std::memset(r, 0, size_t(head) * sizeof(float)); }
+        for (int done = 0; done < n;) {
+            const uint32_t idx = uint32_t(validLo + done) & mask;
+            const int run = std::min<int>(n - done, int(shared::kRingFrames - idx));
+            const float* src = ring + size_t(idx) * shared::kChannels;
+            float* dl = l + head + done;
+            float* dr = r + head + done;
+            for (int f = 0; f < run; ++f) { dl[f] = src[2 * f]; dr[f] = src[2 * f + 1]; }
+            done += run;
         }
+        const int tail = frames - head - n;
+        if (tail > 0) { std::memset(l + head + n, 0, size_t(tail) * sizeof(float)); std::memset(r + head + n, 0, size_t(tail) * sizeof(float)); }
+        if (count) silentFrames += frames - n;
     };
     readRing(b->ring, mainL_.data(), mainR_.data(), true);
     if (running && !settling && silentFrames) health_.silent.fetch_add(uint64_t(silentFrames), std::memory_order_relaxed);
@@ -989,10 +1093,20 @@ void Engine::process(AudioBufferList* out, const AudioTimeStamp* outTime) {
     // every lane as it arrived.
     std::memcpy(rawL_.data(), mainL_.data(), size_t(frames) * sizeof(float));
     std::memcpy(rawR_.data(), mainR_.data(), size_t(frames) * sizeof(float));
+    // Only the lanes the driver says hold audio are read (it published the mask before the write position we just loaded).
+    const uint32_t laneBits = b->laneMask.load(std::memory_order_acquire);
     for (uint32_t lane = 0; lane < shared::kMaxLanes; ++lane) {
-        readRing(b->lanes[lane], laneL_.data(), laneR_.data(), false);
-        const bool sound = peakOf(laneL_.data(), frames) > 0.f || peakOf(laneR_.data(), frames) > 0.f;
         const bool hasChain = chain && lane < chain->lanes.size() && !chain->lanes[lane].empty();
+        const bool live = (laneBits >> lane) & 1u;
+        if (!live && !hasChain) continue;
+        bool sound = false;
+        if (live) {
+            readRing(b->lanes[lane], laneL_.data(), laneR_.data(), false);
+            sound = peakOf(laneL_.data(), frames) > 0.f || peakOf(laneR_.data(), frames) > 0.f;
+        } else {   // a chain with nothing playing into it: it still runs, on silence, so its tail rings out
+            std::memset(laneL_.data(), 0, size_t(frames) * sizeof(float));
+            std::memset(laneR_.data(), 0, size_t(frames) * sizeof(float));
+        }
         if (!sound && !hasChain) continue;
         if (sound)
             for (int f = 0; f < frames; ++f) { rawL_[size_t(f)] += laneL_[size_t(f)]; rawR_[size_t(f)] += laneR_[size_t(f)]; }
@@ -1003,10 +1117,19 @@ void Engine::process(AudioBufferList* out, const AudioTimeStamp* outTime) {
     const float pkL = peakOf(rawL_.data(), frames), pkR = peakOf(rawR_.data(), frames);
     raise(meters_.inL, pkL);
     raise(meters_.inR, pkR);
-    const int loudBlocks = loudBlocks_.load(std::memory_order_relaxed);
-    loudIn_.setBlocks(loudBlocks);
-    loudOut_.setBlocks(loudBlocks);
-    meters_.lufsIn.store(loudIn_.process(rawL_.data(), rawR_.data(), frames), std::memory_order_relaxed);
+    // The two loudness meters (5.9 us a cycle) run only while a view that shows them is asking (Meters::askLoudness()).
+    const bool loudWanted = int64_t(outTime->mHostTime - meters_.lufsAsked.load(std::memory_order_relaxed)) < int64_t(loudHoldTicks_);
+    if (loudWanted) {
+        const int loudBlocks = loudBlocks_.load(std::memory_order_relaxed);
+        loudIn_.setBlocks(loudBlocks);
+        loudOut_.setBlocks(loudBlocks);
+        if (!loudWasWanted_) { loudIn_.reset(); loudOut_.reset(); }   // what is in the window is from before it was looked at
+        meters_.lufsIn.store(loudIn_.process(rawL_.data(), rawR_.data(), frames), std::memory_order_relaxed);
+    } else if (loudWasWanted_) {
+        meters_.lufsIn.store(-200.f, std::memory_order_relaxed);
+        meters_.lufsOut.store(-200.f, std::memory_order_relaxed);
+    }
+    loudWasWanted_ = loudWanted;
     if (pkL > 1e-5f || pkR > 1e-5f) health_.signalCycles.fetch_add(1, std::memory_order_relaxed);
 
     auto writePair = [&](int pair, const float* l, const float* r) {
@@ -1055,15 +1178,16 @@ void Engine::process(AudioBufferList* out, const AudioTimeStamp* outTime) {
     inUse_.store(nullptr, std::memory_order_release);
 
     // Meters see the chain's output; isolated listening only changes what reaches the monitors.
-    raise(meters_.outL, peakOf(mainL_.data(), frames));
-    raise(meters_.outR, peakOf(mainR_.data(), frames));
+    const float outPkL = peakOf(mainL_.data(), frames), outPkR = peakOf(mainR_.data(), frames);   // scanned once, fed to every meter
+    raise(meters_.outL, outPkL);
+    raise(meters_.outR, outPkR);
     {
         const float o = std::max(meters_.outL.load(std::memory_order_relaxed), meters_.outR.load(std::memory_order_relaxed));
         raise(meters_.panelOut, o);
-        raise(meters_.iconL, peakOf(mainL_.data(), frames));
-        raise(meters_.iconR, peakOf(mainR_.data(), frames));
+        raise(meters_.iconL, outPkL);
+        raise(meters_.iconR, outPkR);
     }
-    meters_.lufsOut.store(loudOut_.process(mainL_.data(), mainR_.data(), frames), std::memory_order_relaxed);
+    if (loudWanted) meters_.lufsOut.store(loudOut_.process(mainL_.data(), mainR_.data(), frames), std::memory_order_relaxed);
     if (const uint32_t v = edgeVersion_.load(std::memory_order_acquire); v != edgeApplied_) {
         double edges[4];
         for (int i = 0; i < 4; ++i) edges[i] = edgeHz_[i].load(std::memory_order_relaxed);

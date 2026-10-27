@@ -7,6 +7,7 @@
 #include <set>
 #include <memory>
 #include <mutex>
+#include <condition_variable>
 #include <thread>
 
 #include "common/Error.h"
@@ -199,6 +200,10 @@ public:
     void setAnalyzerDevice(const juce::String& displayName);
     uint32_t outputChannels(const juce::String& displayName) const;
     void setBuffer(uint32_t frames);
+    // Adaptive buffer: the small buffer is held only while a latency-sensitive app (a DAW) plays; otherwise the device runs
+    // at 512. Switches happen at silence, with a short restart of the engine.
+    bool bufferAdaptive() const { return bufferAdaptive_; }
+    void setBufferAdaptive(bool on);
     void setTakeDefault(bool on);
     bool takeDefault() const { return takeDefault_; }
     void takeDefaultNow();
@@ -269,6 +274,11 @@ public:
     void saveState();
     void applyThemeNow() { applyTheme(true); }   // once the windows exist
     void restartEngine();
+    void updateIdle();
+    void updateBuffer();
+    bool bufferAdaptive_ = false;
+    int bufferQuietTicks_ = 0;
+    uint64_t bufferSignal_ = 0;
     void resetCounters();   // cuts (late callbacks), silent frames and the margin readout, to measure again from zero
 
     // The window's visibility, mirrored in the diagnostics.
@@ -286,6 +296,7 @@ private:
     std::map<juce::String, float> appPeakCache_;
     double appPeakTime_ = 0;
     void timerCallback() override;
+    int markerTicks_ = 0;
     void reconcile();
     void rebuildChainFrom(std::vector<engine::SlotPtr> slots);
     // Where a slot lives: "" the monitor chain, else the app's key. False when no slot has that id.
@@ -358,12 +369,24 @@ private:
     mutable std::mutex chainInfoMutex_;
     mutable std::map<juce::String, CachedChainInfo> chainInfoCache_;
     mutable std::mutex appsMutex_;
-    std::thread appsScan_;
-    std::atomic<bool> appsScanBusy_{false};
+    // Which apps play audio: one long-lived worker, woken by CoreAudio's process notifications (and every 10 s in case one
+    // is missed). A scan walks every audio process, about 10 ms.
+    std::thread appsWorker_;
+    std::mutex appsWakeMutex_;
+    std::condition_variable appsWake_;
+    bool appsDirty_ = true, appsStop_ = false;   // under appsWakeMutex_
+    std::unique_ptr<platform::AudioAppsWatcher> appsWatcher_;
+    void wakeApps();
+    void appsWorkerLoop();
+    void refreshConflicts();
+    std::atomic<bool> volumeDirty_{true};
+    int volumeTicks_ = 0;
+    std::string lastScanUID_;
     std::vector<platform::AudioApp> apps_;
     std::vector<std::string> conflicts_;
     uint64_t lastCycles_ = 0;
     engine::latency::SafetyTuner tuner_;   // auto-tuning of the driver's safety offset
+    int idleTicks_ = 0;
     int stalledTicks_ = 0, retryTicks_ = 0, editorSaveTicks_ = 0, reconcileDelay_ = 0, linkLostTicks_ = 0;
     bool onboarded_ = true;                 // false until the first-run setup is done
     bool followSystemOutput_ = true;

@@ -380,6 +380,8 @@
 {"lat_buffer_2c47", "Buffer"},
 {"lat_buffer_caption_a915", "The device's I/O buffer size"},
 {"lat_output_caption_04be", "What the device declares about itself"},
+{"buffer_adaptive_title_8c31", "Small buffer only for DAWs"},
+{"buffer_adaptive_body_2e90", "Holds the buffer above only while an app made for live playing (Live, REAPER, Logic and the like) is making sound; otherwise the device runs at 512 samples, with far fewer wakeups. Switches happen in silence. Bluetooth and AirPlay devices always choose their own."},
 {"vol_device_title_5e13", "Use the device's own volume"},
 {"vol_device_body_c2a7", "The volume slider moves the output device's volume (it can go up as well as down) and follows its buttons. Off: Zero Hijack lowers the level digitally. If the slider doesn't change what you hear, turn this off."},
 {"added_to_app_chain", "Added to the chain of "},
