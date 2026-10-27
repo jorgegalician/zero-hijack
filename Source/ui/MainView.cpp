@@ -1159,10 +1159,10 @@ public:
             else r->setPeaks({});
     }
 
-    static constexpr int kHead = 44, kSlot = 40, kGap = 6, kAdd = 32, kEmpty = 20;
+    static constexpr int kHead = 44, kSlot = 40, kGap = 6, kAdd = 32;
     int preferredHeight() const {
         if (!open) return kHead;
-        return kHead + int(rows.size()) * (kSlot + kGap) + (empty ? kEmpty + kGap : 0) + kAdd + 10;
+        return kHead + int(rows.size()) * (kSlot + kGap) + kAdd + 10;
     }
 
     void resized() override {
@@ -1185,8 +1185,6 @@ public:
 
         auto body = r.withTrimmedLeft(50).withTrimmedRight(10);
         for (auto& row : rows) { row->setBounds(body.removeFromTop(kSlot)); body.removeFromTop(kGap); }
-        emptyArea = empty ? body.removeFromTop(kEmpty) : juce::Rectangle<int>();
-        if (empty) body.removeFromTop(kGap);
         const int w = buttonWidth(add) + 4;
         add.setBounds(body.removeFromTop(kAdd).withWidth(w));
     }
@@ -1208,11 +1206,6 @@ public:
             // The rail the audio runs down, from the row to the last plug-in.
             g.setColour(ctlLine);
             g.fillRoundedRectangle(19.f, float(kHead), 2.f, float(getHeight() - kHead - 18), 1.f);
-            if (!emptyArea.isEmpty()) {
-                g.setColour(muted);
-                g.setFont(fonts::sans(12.f));
-                g.drawText(tr("no_plugins_yet_pre") + row.name + tr("goes_straight_to_mix"), emptyArea.withTrimmedLeft(2), juce::Justification::centredLeft, true);
-            }
         }
     }
 
@@ -1228,7 +1221,7 @@ private:
     LetterToggle mute{"M", dangerText, dangerBg}, solo{"S", pal::altered, onAltered};
     GainSlider slider;
     std::vector<std::unique_ptr<SlotRow>> rows;
-    juce::Rectangle<int> iconArea, nameArea, valueArea, emptyArea;
+    juce::Rectangle<int> iconArea, nameArea, valueArea;
 };
 
 // The whole path, top to bottom: the apps (each one opens on its own chain), then the monitor chain, then the output.
@@ -1335,7 +1328,7 @@ public:
     void paint(Graphics& g) override { panelBox(g, getLocalBounds()); }
 
 private:
-    static constexpr int kPadX = 11, kGap = 4, kHeadH = 40, kSlotH = 48, kNodeH = 38, kArrowH = 14;
+    static constexpr int kPadX = 11, kGap = 4, kHeadH = 40, kSlotH = 48, kNodeH = 38;
 
     class Content : public juce::Component {
     public:
@@ -1365,8 +1358,6 @@ private:
         for (auto& c : cards) { c->setBounds(r.removeFromTop(c->preferredHeight())); r.removeFromTop(kGap); }
         noAppsArea = cards.empty() ? r.removeFromTop(36) : juce::Rectangle<int>();
         if (cards.empty()) r.removeFromTop(kGap);
-        arrowArea = r.removeFromTop(kArrowH);
-        r.removeFromTop(kGap);
 
         // MONITOR CHAIN: title, saved chain, add.
         auto mh = r.removeFromTop(kHeadH);
@@ -1412,17 +1403,6 @@ private:
             g.setColour(faint);
             g.setFont(fonts::sans(13.f));
             g.drawText(tr("no_app_is_playing_through_be7b"), noAppsArea.withTrimmedLeft(6), juce::Justification::centredLeft, true);
-        }
-        {   // the apps flow into the monitor chain
-            juce::Path p;
-            const float cx = float(arrowArea.getCentreX()), y0 = float(arrowArea.getY());
-            p.startNewSubPath(cx, y0);
-            p.lineTo(cx, y0 + 12.f);
-            p.startNewSubPath(cx - 4.f, y0 + 8.f);
-            p.lineTo(cx, y0 + 12.f);
-            p.lineTo(cx + 4.f, y0 + 8.f);
-            g.setColour(handle);
-            g.strokePath(p, juce::PathStrokeType(1.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
         }
         drawLabel(g, tr("monitor_chain"), monitorTitle.withTrimmedLeft(2), text, juce::Justification::centredLeft, 13.f);
         if (matching) {
@@ -1613,7 +1593,7 @@ private:
     std::vector<std::unique_ptr<SlotRow>> rows;
     std::set<String> openApps;
     juce::StringArray outsideNames;
-    juce::Rectangle<int> appsTitle, outsideArea, noAppsArea, arrowArea, monitorTitle, emptyArea, outputArea, healthArea;
+    juce::Rectangle<int> appsTitle, outsideArea, noAppsArea, monitorTitle, emptyArea, outputArea, healthArea;
     String device;
     double rate = 48000;
     uint32_t safety = 0, cycle = 0;
@@ -2041,6 +2021,10 @@ public:
     }
     bool keyPressed(const juce::KeyPress& k) override {
         if (k == juce::KeyPress(',', juce::ModifierKeys::commandModifier, 0)) { if (onSettings) onSettings(-1); return true; }
+        if (k == juce::KeyPress('w', juce::ModifierKeys::commandModifier, 0)) {
+            if (auto* w = findParentComponentOfClass<juce::DocumentWindow>()) w->closeButtonPressed();
+            return true;
+        }
         return false;
     }
 

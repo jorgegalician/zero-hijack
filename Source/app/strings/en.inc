@@ -386,8 +386,6 @@
 {"monitor_chain", "Monitor chain"},
 {"listen_label", "Listen"},
 {"add_plugin_to", "Add plug-in to "},
-{"no_plugins_yet_pre", "No plug-ins yet: "},
-{"goes_straight_to_mix", " goes straight to the mix."},
 {"show_plugins_of", "Show the plug-ins of "},
 {"hide_plugins_of", "Hide the plug-ins of "},
 {"none_lower", "none"},

@@ -386,8 +386,6 @@
 {"monitor_chain", "Cadena de escucha"},
 {"listen_label", "Escucha"},
 {"add_plugin_to", "Añadir plug-in a "},
-{"no_plugins_yet_pre", "Aún no hay plug-ins: "},
-{"goes_straight_to_mix", " va directo a la mezcla."},
 {"show_plugins_of", "Mostrar los plug-ins de "},
 {"hide_plugins_of", "Ocultar los plug-ins de "},
 {"none_lower", "ninguno"},
