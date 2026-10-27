@@ -3,6 +3,7 @@
 #include "app/Text.h"
 #include "app/ChainFiles.h"
 #include "app/StateMigration.h"
+#include "plugins/BuiltIn.h"
 
 #include <os/log.h>
 
@@ -546,18 +547,19 @@ Error Core::prepareSlot(engine::Slot& s, double rate) {
     return s.preparePair(rate, engine::Engine::kMaxBlock);
 }
 
-void Core::addPlugin(const juce::PluginDescription& d, int afterId, const juce::String& appKey) {
+void Core::addPlugin(const juce::PluginDescription& d, int afterId, const juce::String& appKey, std::function<void(juce::AudioPluginInstance&)> setup) {
     if (appKey.isNotEmpty() && !canAddToApp(appKey)) return;
     recents_.removeString(d.fileOrIdentifier);
     recents_.insert(0, d.fileOrIdentifier);
     while (recents_.size() > 12) recents_.remove(recents_.size() - 1);
     const double rate = engine_.deviceInfo().sampleRate > 0 ? engine_.deviceInfo().sampleRate : 48000.0;
-    host_->instantiate(d, rate, engine::Engine::kMaxBlock, [this, d, rate, afterId, appKey](std::unique_ptr<juce::AudioPluginInstance> p, const Error& err) {
+    host_->instantiate(d, rate, engine::Engine::kMaxBlock, [this, d, rate, afterId, appKey, setup = std::move(setup)](std::unique_ptr<juce::AudioPluginInstance> p, const Error& err) {
         if (!p) {
             lastError_ = err.code == Err::PluginIntelOnly ? Error{Err::PluginIntelOnly, d.name.toStdString()} : Error{Err::PluginLoad, (d.name + ": " + u8(err.detail)).toStdString()};
             changed();
             return;
         }
+        if (setup) setup(*p);
         auto slot = std::make_shared<engine::Slot>();
         slot->description = d;
         slot->name = d.name.toStdString();
@@ -579,6 +581,29 @@ void Core::addPlugin(const juce::PluginDescription& d, int afterId, const juce::
         clearError();
         noteRisk(slot);
         setList(appKey, std::move(slots));
+    });
+}
+
+void Core::startSlotMatch(int id) {
+    if (preview_) return;
+    if (auto s = findSlot(id)) s->matchState.store(1);
+}
+
+Core::SlotMatch Core::slotMatch(int id) const {
+    auto s = findSlot(id);
+    if (!s) return {};
+    return {float(s->matchFilled.load()) / float(engine::Slot::kMatchBlocks), s->matchIn.load(), s->matchOut.load()};
+}
+
+void Core::stopSlotMatch(int id) {
+    if (auto s = findSlot(id)) s->matchState.store(0);
+}
+
+void Core::addGainAfter(int afterId, float db) {
+    juce::String owner;
+    if (afterId >= 0 && !ownerOf(afterId, owner)) return;
+    addPlugin(plugins::BuiltInFormat::descriptions()[0], afterId, owner, [db](juce::AudioPluginInstance& p) {
+        if (auto* gain = dynamic_cast<juce::RangedAudioParameter*>(p.getParameters()[0])) gain->setValueNotifyingHost(gain->convertTo0to1(db));
     });
 }
 

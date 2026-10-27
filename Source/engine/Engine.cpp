@@ -820,14 +820,35 @@ void Engine::runSlots(const std::vector<SlotPtr>& slots, float* l, float* r, int
         const float inL = peakOf(l, frames), inR = peakOf(r, frames);
         raise(s.peakInL, inL);
         raise(s.peakInR, inR);
+        int match = s.matchState.load(std::memory_order_relaxed);
+        if (match == 1) {
+            s.loudIn.prepare(rate_);
+            s.loudOut.prepare(rate_);
+            s.loudIn.setBlocks(Slot::kMatchBlocks);
+            s.loudOut.setBlocks(Slot::kMatchBlocks);
+            s.matchFilled.store(0, std::memory_order_relaxed);
+            s.matchState.store(2, std::memory_order_relaxed);
+            match = 2;
+        }
+        float lufsIn = ShortTermLoudness::kSilence;
+        if (match == 2) lufsIn = s.loudIn.process(l, r, frames);
+        // What leaves the slot, measured wherever the block ends (processed or skipped).
+        const auto measureOut = [&] {
+            if (match != 2) return;
+            s.matchOut.store(s.loudOut.process(l, r, frames), std::memory_order_relaxed);
+            s.matchIn.store(lufsIn, std::memory_order_relaxed);
+            s.matchFilled.store(s.loudOut.filled(), std::memory_order_relaxed);
+        };
         if ((s.wet == 0.f && target == 0.f) || !s.plugin || s.maxBlock < frames) {
             raise(s.peakOutL, inL);   // skipped: what leaves is what came in
             raise(s.peakOutR, inR);
+            measureOut();
             continue;                 // bypassed: no processing, no plugin latency
         }
         if (s.layout == Layout::DualMono && !s.plugin2) {
             raise(s.peakOutL, inL);   // the right-hand instance is not there (yet): skipped
             raise(s.peakOutR, inR);
+            measureOut();
             continue;
         }
         if (const uint32_t wv = workgroupVersion_.load(std::memory_order_acquire); s.workgroupSeen != wv) {
@@ -885,6 +906,7 @@ void Engine::runSlots(const std::vector<SlotPtr>& slots, float* l, float* r, int
         }
         raise(s.peakOutL, peakOf(l, frames));
         raise(s.peakOutR, peakOf(r, frames));
+        measureOut();
     }
 }
 
@@ -1013,7 +1035,23 @@ void Engine::process(AudioBufferList* out, const AudioTimeStamp* outTime) {
         writePair(rawPair, rawL_.data(), rawR_.data());
 
     // The monitor chain, over everything.
+    int match = chainMatchState_.load(std::memory_order_relaxed);
+    if (match == 1) {
+        matchIn_.prepare(rate_);
+        matchOut_.prepare(rate_);
+        matchIn_.setBlocks(Slot::kMatchBlocks);
+        matchOut_.setBlocks(Slot::kMatchBlocks);
+        chainMatchFilled_.store(0, std::memory_order_relaxed);
+        chainMatchState_.store(2, std::memory_order_relaxed);
+        match = 2;
+    }
+    const float matchLufsIn = match == 2 ? matchIn_.process(mainL_.data(), mainR_.data(), frames) : 0.f;
     if (chain) runSlots(chain->slots, mainL_.data(), mainR_.data(), frames, bypass);
+    if (match == 2) {
+        chainMatchOut_.store(matchOut_.process(mainL_.data(), mainR_.data(), frames), std::memory_order_relaxed);
+        chainMatchIn_.store(matchLufsIn, std::memory_order_relaxed);
+        chainMatchFilled_.store(matchOut_.filled(), std::memory_order_relaxed);
+    }
     inUse_.store(nullptr, std::memory_order_release);
 
     // Meters see the chain's output; isolated listening only changes what reaches the monitors.

@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "Loudness.h"
 #include "common/Error.h"
 
 namespace zh::engine {
@@ -53,7 +54,15 @@ struct Slot {
     // Linear peak per channel entering / leaving this slot since the UI last read it.
     std::atomic<float> peakInL{0.f}, peakInR{0.f}, peakOutL{0.f}, peakOutR{0.f};
 
+    // Loudness match. The message thread asks (1); the audio thread then measures what enters and leaves this slot over
+    // kMatchBlocks x 100 ms (2) and publishes it. The message thread sets 0 to stop.
+    static constexpr int kMatchBlocks = 50;
+    std::atomic<int> matchState{0};
+    std::atomic<int> matchFilled{0};
+    std::atomic<float> matchIn{ShortTermLoudness::kSilence}, matchOut{ShortTermLoudness::kSilence};
+
     // Audio thread only.
+    ShortTermLoudness loudIn, loudOut;
     float wet = 1.f;                      // 0 = bypassed (plugin skipped), 1 = fully processed
     juce::AudioBuffer<float> work, work2;
     juce::MidiBuffer midi, midi2;

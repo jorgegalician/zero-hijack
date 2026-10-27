@@ -94,6 +94,14 @@ public:
     DeviceInfo deviceInfo() const;
     void setConfig(const Config& c);
     // Length of the loudness window in 100 ms blocks (30 = 3 s); applied on the next audio cycle.
+    // Loudness match of the whole monitor chain, as Slot::matchState does for one plug-in: ask (1), the audio thread
+    // measures over Slot::kMatchBlocks blocks (2); stop with 0.
+    struct ChainMatch { float progress = 0.f, inLufs = -200.f, outLufs = -200.f; };
+    void startChainMatch() { chainMatchState_.store(1); }
+    void stopChainMatch() { chainMatchState_.store(0); }
+    ChainMatch chainMatch() const {
+        return {float(chainMatchFilled_.load()) / float(Slot::kMatchBlocks), chainMatchIn_.load(), chainMatchOut_.load()};
+    }
     void setLoudnessBlocks(int n) { loudBlocks_.store(n, std::memory_order_relaxed); }
     Config config() const;
 
@@ -238,6 +246,9 @@ private:
     std::atomic<bool> analyzerOn_{true};
     std::atomic<uint32_t> readDelay_{0};
     std::atomic<int> loudBlocks_{30};
+    std::atomic<int> chainMatchState_{0}, chainMatchFilled_{0};
+    std::atomic<float> chainMatchIn_{-200.f}, chainMatchOut_{-200.f};
+    ShortTermLoudness matchIn_, matchOut_;   // audio thread only
 
     // Chain handoff: control thread swaps the pointer, then waits briefly for the audio thread to leave the old one. A chain
     // the audio thread is still in stays in owned_ (retired) until a later publish finds it free.

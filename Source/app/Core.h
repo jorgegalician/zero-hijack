@@ -78,7 +78,20 @@ public:
     // ---- chain (message thread unless noted). Slot ids are unique across the monitor chain and every app's chain, so
     // everything that takes an id works on either.
     // `appKey` empty: the monitor chain; else that app's own chain (see AppRow::key).
-    void addPlugin(const juce::PluginDescription& d, int afterId = -1, const juce::String& appKey = {});   // -1: at the end
+    // `setup` runs on the new instance before it is prepared (to set its parameters).
+    void addPlugin(const juce::PluginDescription& d, int afterId = -1, const juce::String& appKey = {},
+                   std::function<void(juce::AudioPluginInstance&)> setup = {});   // -1: at the end
+    // Loudness match: measures what enters and leaves a plug-in over 5 s of the signal that is playing. Poll
+    // slotMatch(); when progress reaches 1 the readings are final. addGainAfter() inserts a built-in Gain after a plug-in.
+    struct SlotMatch { float progress = 0.f, inLufs = -200.f, outLufs = -200.f; };
+    void startSlotMatch(int id);
+    SlotMatch slotMatch(int id) const;
+    void stopSlotMatch(int id);
+    void addGainAfter(int afterId, float db);   // -1: at the end of the monitor chain
+    // The same for the whole monitor chain: what enters its first plug-in against what leaves its last.
+    void startChainMatch() { if (!preview_) engine_.startChainMatch(); }
+    void stopChainMatch() { engine_.stopChainMatch(); }
+    SlotMatch chainMatch() const { auto m = engine_.chainMatch(); return {m.progress, m.inLufs, m.outLufs}; }
     void retrySlot(int id);   // loads a failed plugin again, in place
     void removeSlot(int id);
     void moveSlot(int id, int delta);

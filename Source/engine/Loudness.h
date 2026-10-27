@@ -39,6 +39,8 @@ public:
         filled_ = 0;
     }
 
+    int filled() const { return filled_; }   // blocks measured since the window started, up to its length
+
     // Returns the current LUFS-S after the block (kSilence while empty or silent).
     float process(const float* l, const float* r, int n) {
         for (int i = 0; i < n; ++i) {

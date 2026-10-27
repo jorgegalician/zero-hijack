@@ -809,7 +809,7 @@ juce::AttributedString rich(BannerView::Kind k, std::initializer_list<std::pair<
 // ================================================================== signal chain: apps, their own chains, the monitor chain
 
 // One plug-in. Full size in the monitor chain (drag handle, latency in samples and ms); compact inside an app's card.
-class SlotRow : public juce::Component {
+class SlotRow : public juce::Component, private juce::Timer {
 public:
     SlotRow(app::Core& c, bool isCompact) : core(c), compact(isCompact) {
         addAndMakeVisible(power);
@@ -824,6 +824,8 @@ public:
         };
         more.onClick = [this] { menu(); };
     }
+
+    ~SlotRow() override { if (matchId >= 0) core.stopSlotMatch(matchId); }
 
     void set(const app::SlotView& s, int index, double r, const app::UiPrefs& p) {
         view = s;
@@ -981,11 +983,14 @@ public:
         if (view.name != view.pluginName && view.maker.size() && !u8(view.pluginName).startsWith(u8(view.maker))) sub = u8(view.maker) + " " + sub;
         if (prefs.formatMaker) sub += u8(" · ") + fmt;
         if (view.failed) return (prefs.formatMaker ? fmt + u8(" · ") : String()) + tr("couldn_t_load_audio_skips_7641");
+        if (matchId == view.id) return tr("match_measuring") + String(int(std::ceil(5.f * (1.f - matchProgress)))) + " s";
         return sub;
     }
 
     app::SlotView view{};
     int n = 0;
+    int matchId = -1, matchTicks = 0;   // the slot being measured, if any
+    float matchProgress = 0.f;
 
     // Little in / out meters: fast attack, slow fall, like the Levels panel.
     void setPeaks(const app::Core::SlotPeaks& p) {
@@ -1007,6 +1012,7 @@ private:
         juce::PopupMenu m;
         m.addItem(1, tr("rename_ee2c"));
         m.addItem(5, tr("add_plug_in_after_4fa9"));
+        m.addItem(6, tr("match_loudness_menu"), core.running() && matchId < 0 && view.active && !view.failed);
         m.addItem(2, tr("move_up_aff4"), n > 1);
         m.addItem(3, tr("move_down_98ff"), n < total);
         m.addSeparator();
@@ -1019,7 +1025,38 @@ private:
             if (r == 3) core.moveSlot(id, +1);
             if (r == 4) juce::MessageManager::callAsync([c = &core, id] { c->removeSlot(id); });
             if (r == 5 && onAddAfter) onAddAfter(id);
+            if (r == 6) startMatch(id);
         });
+    }
+
+    // Measures the plug-in's input and output loudness over 5 s of what is playing, then adds a Gain after it that
+    // brings the output back to the input's level.
+    void startMatch(int id) {
+        matchId = id;
+        matchTicks = 0;
+        core.startSlotMatch(id);
+        startTimerHz(10);
+        repaint();
+    }
+    void timerCallback() override {
+        const auto m = core.slotMatch(matchId);
+        if (m.progress < 1.f && ++matchTicks < 200) { matchProgress = m.progress; repaint(); return; }   // 20 s without audio: give up
+        stopTimer();
+        const int id = std::exchange(matchId, -1);
+        core.stopSlotMatch(id);
+        matchProgress = 0.f;
+        repaint();
+        if (m.progress < 1.f) return;
+        if (m.inLufs <= -150.f || m.outLufs <= -150.f) {
+            juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::InfoIcon, tr("match_no_signal_title"), tr("match_no_signal_body"));
+            return;
+        }
+        const float db = std::round((m.inLufs - m.outLufs) * 2.f) / 2.f;   // the Gain moves in 0.5 dB steps
+        if (std::abs(db) < 0.5f) {
+            juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::InfoIcon, tr("match_even_title"), tr("match_even_body"));
+            return;
+        }
+        core.addGainAfter(id, db);
     }
 
 public:
@@ -1202,7 +1239,13 @@ public:
         view.setViewedComponent(&content, false);
         view.setScrollBarsShown(true, false);
         view.setScrollBarThickness(8);
-        for (auto* b : std::initializer_list<juce::Component*>{&pinApp, &how, &preset, &add}) content.addAndMakeVisible(b);
+        for (auto* b : std::initializer_list<juce::Component*>{&pinApp, &how, &preset, &add, &chainMore}) content.addAndMakeVisible(b);
+        makeIconButton(chainMore, "M5 12m-1.8 0a1.8 1.8 0 1 0 3.6 0a1.8 1.8 0 1 0-3.6 0M12 12m-1.8 0a1.8 1.8 0 1 0 3.6 0a1.8 1.8 0 1 0-3.6 0M19 12m-1.8 0a1.8 1.8 0 1 0 3.6 0a1.8 1.8 0 1 0-3.6 0", 1.f, true);
+        chainMore.onClick = [this] {
+            juce::PopupMenu m;
+            m.addItem(1, tr("match_chain_menu"), core.running() && !matching && !rows.empty());
+            m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&chainMore), [this](int r) { if (r == 1) startMatch(); });
+        };
         pinApp.getProperties().set("icon", icons::star);
         pinApp.getProperties().set("chevron", true);
         pinApp.onClick = [this] { pinMenu(); };
@@ -1330,6 +1373,8 @@ private:
         const int aw = buttonWidth(add);
         add.setBounds(mh.removeFromRight(aw).withSizeKeepingCentre(aw, 32));
         mh.removeFromRight(12);
+        chainMore.setBounds(mh.removeFromRight(32).withSizeKeepingCentre(32, 32));
+        mh.removeFromRight(8);
         const int prw = std::min(preset.preferredWidth(), std::max(0, mh.getWidth() - 200));
         preset.setBounds(mh.removeFromRight(prw).withSizeKeepingCentre(prw, 34));
         monitorTitle = mh;
@@ -1380,6 +1425,13 @@ private:
             g.strokePath(p, juce::PathStrokeType(1.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
         }
         drawLabel(g, tr("monitor_chain"), monitorTitle.withTrimmedLeft(2), text, juce::Justification::centredLeft, 13.f);
+        if (matching) {
+            g.setColour(muted);
+            g.setFont(fonts::sans(12.f));
+            g.drawText(tr("match_measuring") + String(int(std::ceil(5.f * (1.f - matchProgress)))) + " s",
+                       monitorTitle.withTrimmedLeft(textWidth(fonts::sans(13.f, 600).withExtraKerningFactor(0.08f), tr("monitor_chain").toUpperCase()) + 20),
+                       juce::Justification::centredLeft, true);
+        }
 
         if (!emptyArea.isEmpty()) {
             dashedBox(g, emptyArea.toFloat(), ctlLine, 12.f);
@@ -1431,6 +1483,7 @@ private:
     }
 
     void timerCallback() override {
+        if (matching) pollMatch();
         if (!isShowing() && !previewMeters) return;
         const auto peaks = core.takeSlotPeaks();
         for (auto& row : rows)
@@ -1441,6 +1494,38 @@ private:
             c->setPeaks(peaks);
             c->setLevel(appPeaks.count(c->row.key) ? appPeaks.at(c->row.key) : 0.f);
         }
+    }
+
+    // Measures the whole monitor chain over 5 s of what is playing, then adds a Gain at its end that brings the output
+    // back to the input's level.
+    void startMatch() {
+        matching = true;
+        matchTicks = 0;
+        matchProgress = 0.f;
+        core.startChainMatch();
+        repaint(monitorTitle);
+    }
+    void pollMatch() {
+        const auto m = core.chainMatch();
+        if (m.progress < 1.f && ++matchTicks < 600) {   // 20 s without audio: give up
+            matchProgress = m.progress;
+            repaint(monitorTitle);
+            return;
+        }
+        matching = false;
+        core.stopChainMatch();
+        repaint(monitorTitle);
+        if (m.progress < 1.f) return;
+        if (m.inLufs <= -150.f || m.outLufs <= -150.f) {
+            juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::InfoIcon, tr("match_no_signal_title"), tr("match_no_signal_chain_body"));
+            return;
+        }
+        const float db = std::round((m.inLufs - m.outLufs) * 2.f) / 2.f;   // the Gain moves in 0.5 dB steps
+        if (std::abs(db) < 0.5f) {
+            juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::InfoIcon, tr("match_even_title"), tr("match_even_chain_body"));
+            return;
+        }
+        core.addGainAfter(-1, db);
     }
 
 public:
@@ -1519,7 +1604,10 @@ private:
     juce::Viewport view;
     Content content;
     PresetBar preset;
-    juce::TextButton pinApp, how, add, emptyAdd, emptyLoad;
+    juce::TextButton pinApp, how, add, emptyAdd, emptyLoad, chainMore;
+    bool matching = false;
+    int matchTicks = 0;
+    float matchProgress = 0.f;
     std::unique_ptr<juce::FileChooser> chooser;
     std::vector<std::unique_ptr<AppCard>> cards;
     std::vector<std::unique_ptr<SlotRow>> rows;
