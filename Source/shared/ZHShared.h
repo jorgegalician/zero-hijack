@@ -12,7 +12,7 @@ namespace zh::shared {
 
 inline constexpr const char* kServiceName = "com.zerohijack.driver";
 inline constexpr uint32_t kMagic = 0x5A485342;          // 'ZHSB'
-inline constexpr uint32_t kVersion = 7;
+inline constexpr uint32_t kVersion = 8;
 inline constexpr uint32_t kRingFrames = 1u << 15;       // power of two
 inline constexpr uint32_t kChannels = 2;
 inline constexpr uint32_t kMaxClients = 64;             // per-process gain and level tables
@@ -48,6 +48,7 @@ struct alignas(128) Block {
     std::atomic<uint32_t> epoch;                        // bumped when the app restarts its time base
     std::atomic<uint32_t> requestedSafety;              // safety offset (frames) the app wants the device to declare
     std::atomic<uint64_t> appPulseHost;                 // host ticks of the app's last "I am alive" (a thread that outlives engine restarts)
+    std::atomic<uint32_t> routesVersion;                // bumped whenever the app changes gains[] (the driver caches its lookups)
 
     // --- written by the driver
     alignas(128) std::atomic<int64_t> writeEnd;         // first frame index not yet written
@@ -58,6 +59,7 @@ struct alignas(128) Block {
     std::atomic<uint32_t> lastCycleFrames;              // size of the last WriteMix chunk
     std::atomic<uint32_t> appliedSafety;                // safety offset the device currently declares
     std::atomic<uint64_t> driverPulseHost;              // host ticks of the driver's last look at this block (it stopped: the driver lost us)
+    std::atomic<uint32_t> laneMask;                     // lanes with audio in them (bit n = lanes[n]); a lane leaves it, cleared, shortly after its last write
 
     // --- written by the driver: the device's volume control (what the volume keys move)
     alignas(128) std::atomic<uint32_t> volumeScalarBits;  // bit pattern of a float, 0..1 (the slider position)

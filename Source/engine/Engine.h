@@ -1,6 +1,7 @@
 #pragma once
 
 #include <CoreAudio/CoreAudio.h>
+#include <mach/mach_time.h>
 
 #include <atomic>
 #include <functional>
@@ -56,6 +57,8 @@ struct DeviceInfo {
 struct Meters {
     std::atomic<float> inL{0.f}, inR{0.f}, outL{0.f}, outR{0.f};   // sample peak since last read (linear)
     std::atomic<float> lufsIn{-200.f}, lufsOut{-200.f};            // windowed loudness (3 s by default), -200 = silence
+    std::atomic<uint64_t> lufsAsked{0};                            // host time of the last askLoudness(); the meters sleep without it
+    void askLoudness() { lufsAsked.store(mach_absolute_time(), std::memory_order_relaxed); }
     std::atomic<float> panelOut{0.f}, iconL{0.f}, iconR{0.f};                              // same output peak, read separately by the menu-bar panel
 };
 
@@ -310,6 +313,8 @@ private:
     std::atomic<double> edgeHz_[4] = {{kMonitorEdges[0]}, {kMonitorEdges[1]}, {kMonitorEdges[2]}, {kMonitorEdges[3]}};
     std::atomic<uint32_t> edgeVersion_{1};   // starts at 1 so the first block always loads the stored edges
     uint32_t edgeApplied_ = 0;               // audio thread only
+    uint64_t loudHoldTicks_ = 0;             // how long one askLoudness() keeps the meters running
+    bool loudWasWanted_ = false;             // audio thread only
     Health health_;
 };
 

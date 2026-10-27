@@ -649,6 +649,8 @@ Error Engine::start() {
     playHead_.rate.store(rate_);
     nominalTpf_ = 1e9 / nsPerTick_ / rate_;
     publishEvery_ = uint64_t(0.1e9 / nsPerTick_);
+    loudHoldTicks_ = uint64_t(2.0e9 / nsPerTick_);
+    loudWasWanted_ = false;
     haveFirst_ = false;
     wasRunning_ = false;
     settleFrames_ = 0;
@@ -744,6 +746,7 @@ void Engine::setAppRoutes(const std::vector<AppRoute>& routes) {
         e.pid.store(r.pid, std::memory_order_release);
     }
     for (; i < shared::kMaxClients; ++i) b->gains[i].pid.store(0, std::memory_order_release);
+    b->routesVersion.fetch_add(1, std::memory_order_release);   // the driver looks its entries up again
 }
 
 std::vector<std::pair<int, float>> Engine::takeAppPeaks() {
@@ -899,6 +902,7 @@ void Engine::runSlots(const std::vector<SlotPtr>& slots, float* l, float* r, int
     for (const SlotPtr& sp : slots) {
         Slot& s = *sp;
         const float target = !bypass && s.wantActive.load(std::memory_order_relaxed) ? 1.f : 0.f;
+        if (bypass && s.wet == 0.f && s.matchState.load(std::memory_order_relaxed) == 0) continue;   // bypassed and faded out: no meters either
         const float inL = peakOf(l, frames), inR = peakOf(r, frames);
         raise(s.peakInL, inL);
         raise(s.peakInR, inR);
@@ -1053,18 +1057,25 @@ void Engine::process(AudioBufferList* out, const AudioTimeStamp* outTime) {
     }
     const uint32_t mask = shared::kRingFrames - 1;
     int silentFrames = 0;
+    // Frames the driver has written and the ring still holds form one interval [a, b) of this cycle; the rest is silence.
+    // At most two contiguous runs of the ring are deinterleaved, with no per-sample bounds check.
+    const int64_t validLo = std::clamp<int64_t>(std::max(start, writeEnd - int64_t(shared::kRingFrames)), start, start + frames);
+    const int64_t validHi = std::clamp<int64_t>(std::min(start + frames, writeEnd), validLo, start + frames);
     auto readRing = [&](const float* ring, float* l, float* r, bool count) {
-        for (int f = 0; f < frames; ++f) {
-            const int64_t s = start + f;
-            if (s >= writeEnd || s < writeEnd - int64_t(shared::kRingFrames)) {
-                l[f] = r[f] = 0.f;
-                if (count) ++silentFrames;
-                continue;
-            }
-            const size_t i = size_t(uint32_t(s) & mask) * shared::kChannels;
-            l[f] = ring[i];
-            r[f] = ring[i + 1];
+        const int head = int(validLo - start), n = int(validHi - validLo);
+        if (head > 0) { std::memset(l, 0, size_t(head) * sizeof(float)); std::memset(r, 0, size_t(head) * sizeof(float)); }
+        for (int done = 0; done < n;) {
+            const uint32_t idx = uint32_t(validLo + done) & mask;
+            const int run = std::min<int>(n - done, int(shared::kRingFrames - idx));
+            const float* src = ring + size_t(idx) * shared::kChannels;
+            float* dl = l + head + done;
+            float* dr = r + head + done;
+            for (int f = 0; f < run; ++f) { dl[f] = src[2 * f]; dr[f] = src[2 * f + 1]; }
+            done += run;
         }
+        const int tail = frames - head - n;
+        if (tail > 0) { std::memset(l + head + n, 0, size_t(tail) * sizeof(float)); std::memset(r + head + n, 0, size_t(tail) * sizeof(float)); }
+        if (count) silentFrames += frames - n;
     };
     readRing(b->ring, mainL_.data(), mainR_.data(), true);
     if (running && !settling && silentFrames) health_.silent.fetch_add(uint64_t(silentFrames), std::memory_order_relaxed);
@@ -1082,10 +1093,20 @@ void Engine::process(AudioBufferList* out, const AudioTimeStamp* outTime) {
     // every lane as it arrived.
     std::memcpy(rawL_.data(), mainL_.data(), size_t(frames) * sizeof(float));
     std::memcpy(rawR_.data(), mainR_.data(), size_t(frames) * sizeof(float));
+    // Only the lanes the driver says hold audio are read (it published the mask before the write position we just loaded).
+    const uint32_t laneBits = b->laneMask.load(std::memory_order_acquire);
     for (uint32_t lane = 0; lane < shared::kMaxLanes; ++lane) {
-        readRing(b->lanes[lane], laneL_.data(), laneR_.data(), false);
-        const bool sound = peakOf(laneL_.data(), frames) > 0.f || peakOf(laneR_.data(), frames) > 0.f;
         const bool hasChain = chain && lane < chain->lanes.size() && !chain->lanes[lane].empty();
+        const bool live = (laneBits >> lane) & 1u;
+        if (!live && !hasChain) continue;
+        bool sound = false;
+        if (live) {
+            readRing(b->lanes[lane], laneL_.data(), laneR_.data(), false);
+            sound = peakOf(laneL_.data(), frames) > 0.f || peakOf(laneR_.data(), frames) > 0.f;
+        } else {   // a chain with nothing playing into it: it still runs, on silence, so its tail rings out
+            std::memset(laneL_.data(), 0, size_t(frames) * sizeof(float));
+            std::memset(laneR_.data(), 0, size_t(frames) * sizeof(float));
+        }
         if (!sound && !hasChain) continue;
         if (sound)
             for (int f = 0; f < frames; ++f) { rawL_[size_t(f)] += laneL_[size_t(f)]; rawR_[size_t(f)] += laneR_[size_t(f)]; }
@@ -1096,10 +1117,19 @@ void Engine::process(AudioBufferList* out, const AudioTimeStamp* outTime) {
     const float pkL = peakOf(rawL_.data(), frames), pkR = peakOf(rawR_.data(), frames);
     raise(meters_.inL, pkL);
     raise(meters_.inR, pkR);
-    const int loudBlocks = loudBlocks_.load(std::memory_order_relaxed);
-    loudIn_.setBlocks(loudBlocks);
-    loudOut_.setBlocks(loudBlocks);
-    meters_.lufsIn.store(loudIn_.process(rawL_.data(), rawR_.data(), frames), std::memory_order_relaxed);
+    // The two loudness meters (5.9 us a cycle) run only while a view that shows them is asking (Meters::askLoudness()).
+    const bool loudWanted = int64_t(outTime->mHostTime - meters_.lufsAsked.load(std::memory_order_relaxed)) < int64_t(loudHoldTicks_);
+    if (loudWanted) {
+        const int loudBlocks = loudBlocks_.load(std::memory_order_relaxed);
+        loudIn_.setBlocks(loudBlocks);
+        loudOut_.setBlocks(loudBlocks);
+        if (!loudWasWanted_) { loudIn_.reset(); loudOut_.reset(); }   // what is in the window is from before it was looked at
+        meters_.lufsIn.store(loudIn_.process(rawL_.data(), rawR_.data(), frames), std::memory_order_relaxed);
+    } else if (loudWasWanted_) {
+        meters_.lufsIn.store(-200.f, std::memory_order_relaxed);
+        meters_.lufsOut.store(-200.f, std::memory_order_relaxed);
+    }
+    loudWasWanted_ = loudWanted;
     if (pkL > 1e-5f || pkR > 1e-5f) health_.signalCycles.fetch_add(1, std::memory_order_relaxed);
 
     auto writePair = [&](int pair, const float* l, const float* r) {
@@ -1157,7 +1187,7 @@ void Engine::process(AudioBufferList* out, const AudioTimeStamp* outTime) {
         raise(meters_.iconL, outPkL);
         raise(meters_.iconR, outPkR);
     }
-    meters_.lufsOut.store(loudOut_.process(mainL_.data(), mainR_.data(), frames), std::memory_order_relaxed);
+    if (loudWanted) meters_.lufsOut.store(loudOut_.process(mainL_.data(), mainR_.data(), frames), std::memory_order_relaxed);
     if (const uint32_t v = edgeVersion_.load(std::memory_order_acquire); v != edgeApplied_) {
         double edges[4];
         for (int i = 0; i < 4; ++i) edges[i] = edgeHz_[i].load(std::memory_order_relaxed);

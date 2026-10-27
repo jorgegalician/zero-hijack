@@ -1796,6 +1796,7 @@ private:
             for (int k = 0; k < win; ++k) mx = std::max(mx, hist[grp][(histPos - k + kMaxWin) % kMaxWin]);
             recent[grp] = mx;
         }
+        if (!preview) m.askLoudness();
         lufs[0] = preview ? -16.4f : m.lufsIn.load(std::memory_order_relaxed);
         lufs[1] = preview ? -13.9f : m.lufsOut.load(std::memory_order_relaxed);
         repaint();
