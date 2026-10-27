@@ -476,7 +476,13 @@ void Core::timerCallback() {
     // Plugins may change their reported latency at any time.
     {
         for (auto& s : allSlots())
-            if (s->plugin) s->latency.store(s->plugin->getLatencySamples(), std::memory_order_relaxed);
+            if (s->plugin) {
+                s->latency.store(s->plugin->getLatencySamples(), std::memory_order_relaxed);
+                double tail = s->plugin->getTailLengthSeconds();
+                if (s->plugin2) tail = std::max(tail, s->plugin2->getTailLengthSeconds());
+                if (!std::isfinite(tail) || tail > 10.0) tail = std::isfinite(tail) ? 10.0 : 2.0;   // "infinite" is taken as 2 s
+                s->sleepAfterSeconds.store(float(std::max(tail, 2.0) + 0.5), std::memory_order_relaxed);
+            }
     }
 
     // Running apps: see appsWorkerLoop(). The device the scan compares against can change with a restart.

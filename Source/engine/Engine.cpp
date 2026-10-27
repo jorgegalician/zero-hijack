@@ -893,6 +893,8 @@ void Engine::runSlots(const std::vector<SlotPtr>& slots, float* l, float* r, int
         const float inL = peakOf(l, frames), inR = peakOf(r, frames);
         raise(s.peakInL, inL);
         raise(s.peakInR, inR);
+        const bool inSilent = inL == 0.f && inR == 0.f;
+        if (inSilent) s.silentIn += frames; else s.silentIn = 0;
         int match = s.matchState.load(std::memory_order_relaxed);
         if (match == 1) {
             s.loudIn.prepare(rate_);
@@ -921,6 +923,13 @@ void Engine::runSlots(const std::vector<SlotPtr>& slots, float* l, float* r, int
         if (s.layout == Layout::DualMono && !s.plugin2) {
             raise(s.peakOutL, inL);   // the right-hand instance is not there (yet): skipped
             raise(s.peakOutR, inR);
+            measureOut();
+            continue;
+        }
+        // Silence gate: nothing came in for longer than the tail and nothing is coming out, so processing would only burn
+        // CPU. The block is already zeros; the plug-in sees the next sound as if it had been fed the silence.
+        if (inSilent && s.silentIn >= int64_t(double(s.sleepAfterSeconds.load(std::memory_order_relaxed)) * rate_) &&
+            s.quietOut >= int64_t(0.25 * rate_)) {
             measureOut();
             continue;
         }
@@ -977,8 +986,10 @@ void Engine::runSlots(const std::vector<SlotPtr>& slots, float* l, float* r, int
             }
             s.wet = g;
         }
-        raise(s.peakOutL, peakOf(l, frames));
-        raise(s.peakOutR, peakOf(r, frames));
+        const float outL = peakOf(l, frames), outR = peakOf(r, frames);
+        raise(s.peakOutL, outL);
+        raise(s.peakOutR, outR);
+        if (outL < 1e-6f && outR < 1e-6f) s.quietOut += frames; else s.quietOut = 0;   // -120 dBFS
         measureOut();
     }
 }
