@@ -121,15 +121,21 @@ void DriverLink::startPulse() {
     pulsing_ = true;
     auto* b = block_;
     pulse_ = std::thread([this, b] {
+        // Twice a second: the driver counts the app as gone after 2 s without one.
+        std::unique_lock<std::mutex> l(pulseMutex_);
         while (pulsing_.load(std::memory_order_relaxed)) {
             b->appPulseHost.store(mach_absolute_time(), std::memory_order_release);
-            std::this_thread::sleep_for(std::chrono::milliseconds(250));
+            pulseWake_.wait_for(l, std::chrono::milliseconds(500), [this] { return !pulsing_.load(std::memory_order_relaxed); });
         }
     });
 }
 
 void DriverLink::stopPulse() {
-    pulsing_ = false;
+    {
+        std::lock_guard<std::mutex> g(pulseMutex_);
+        pulsing_ = false;
+    }
+    pulseWake_.notify_all();
     if (pulse_.joinable()) pulse_.join();
 }
 

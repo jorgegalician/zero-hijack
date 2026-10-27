@@ -1,6 +1,8 @@
 #pragma once
 
 #include <atomic>
+#include <condition_variable>
+#include <mutex>
 #include <thread>
 
 #include "common/Error.h"
@@ -40,6 +42,8 @@ private:
     uint32_t ownerUid_ = 0;
     std::thread pulse_;
     std::atomic<bool> pulsing_{false};
+    std::mutex pulseMutex_;
+    std::condition_variable pulseWake_;   // stopPulse() cuts the wait short
 };
 
 }  // namespace zh::link
