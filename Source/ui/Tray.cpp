@@ -14,36 +14,13 @@ using namespace pal;
 
 namespace {
 
-constexpr int kRowH = 38;
+constexpr int kRowH = 36, kPlugH = 32;
 
-// One saved chain: radio, name, and "edited" or its plugin count. Clicking loads it.
-class ChainItem : public juce::Component {
-public:
-    std::function<void()> onPick;
-    String name, right;
-    bool on = false, rightIsState = false;
-    void paint(Graphics& g) override {
-        auto row = getLocalBounds();
-        if (on || isMouseOver()) { g.setColour(control); g.fillRoundedRectangle(row.toFloat(), 7.f); }
-        row = row.reduced(10, 0);
-        auto radio = row.removeFromLeft(14).withSizeKeepingCentre(14, 14).toFloat();
-        g.setColour(on ? accent : handle);
-        g.drawEllipse(radio.reduced(on ? 2.f : 0.75f), on ? 4.f : 1.5f);
-        row.removeFromLeft(10);
-        g.setFont(rightIsState ? fonts::sans(11.f) : fonts::mono(11.f));
-        g.setColour(rightIsState ? warn : faint);
-        const int rw = textWidth(g.getCurrentFont(), right);
-        g.drawText(right, row.removeFromRight(rw), juce::Justification::centredRight);
-        g.setColour(text);
-        g.setFont(fonts::sans(13.f, on ? 600 : 400));
-        g.drawText(name, row.withTrimmedRight(8), juce::Justification::centredLeft, true);
-    }
-    void mouseEnter(const juce::MouseEvent&) override { repaint(); }
-    void mouseExit(const juce::MouseEvent&) override { repaint(); }
-    void mouseUp(const juce::MouseEvent& e) override { if (e.mouseWasClicked() && onPick) onPick(); }
-};
+// "−3,5", "0,0", "−∞": the panel's figures carry no unit.
+String gainText(float db, bool muted) { return fmtGain(db, muted).upToLastOccurrenceOf(" dB", false, false); }
 
-// A plugin of the current chain: name, latency, open its editor, on / off.
+// A plug-in: a small card with its name, latency, open its editor, on / off. Indented under its app when it is one of the
+// app's own.
 class PluginItem : public juce::Component {
 public:
     explicit PluginItem(app::Core& c) : core(c) {
@@ -54,29 +31,33 @@ public:
         open.onClick = [this] { if (view.failed) core.retrySlot(view.id); else core.openEditor(view.id); };
         power.onClick = [this] { core.setActive(view.id, power.getToggleState()); };
     }
+    int indent = 0;
     void set(const app::SlotView& v, double r) {
         view = v;
         rate = r;
         open.setButtonText(v.failed ? tr("retry_9e2c") : tr("open_a2df"));
         power.setToggleState(v.active && !v.failed, juce::dontSendNotification);
         power.setEnabled(!v.failed);
+        power.setTitle(tr("turn_on_or_off_0d43") + u8(v.name));
         resized();
         repaint();
     }
+    juce::Rectangle<int> box() const { return getLocalBounds().withTrimmedLeft(indent); }
     void resized() override {
-        auto r = getLocalBounds().reduced(10, 0);
-        power.setBounds(r.removeFromRight(34).withSizeKeepingCentre(34, 20));
-        r.removeFromRight(10);
-        const int w = std::max(56, buttonWidth(open));
-        open.setBounds(r.removeFromRight(w).withSizeKeepingCentre(w, 26));
-        textRight = r.getRight() - 10;
+        auto r = box().withTrimmedLeft(12).withTrimmedRight(8);
+        power.setBounds(r.removeFromRight(32).withSizeKeepingCentre(32, 20));
+        r.removeFromRight(8);
+        const int w = std::max(52, buttonWidth(open));
+        open.setBounds(r.removeFromRight(w).withSizeKeepingCentre(w, 24));
+        textRight = r.getRight() - 8;
     }
     void paint(Graphics& g) override {
-        auto row = getLocalBounds().reduced(10, 0).withRight(textRight);
+        panelBox(g, box(), slot, view.failed ? themed(juce::Colour(0xff4a2626)) : slotLine, 10.f);
+        auto row = box().withTrimmedLeft(12).withRight(textRight);
         const bool on = view.active && !view.failed;
         if (view.latency > 0 && on && view.latency * 1000.0 / rate >= 1.0) {
             const String lat = num(1000.0 * view.latency / rate, 0) + " ms";
-            g.setColour(warnDim);
+            g.setColour(pal::altered);
             g.setFont(fonts::mono(11.f));
             const int lw = textWidth(fonts::mono(11.f), lat);
             g.drawText(lat, row.removeFromRight(lw), juce::Justification::centredRight);
@@ -96,16 +77,14 @@ private:
     int textRight = 0;
 };
 
-// An app: icon, name, mute, volume, value. The value column is wide enough for "−60,0 dB" and "+12,0 dB".
+// An app: its plug-ins (shown under it), icon, name, mute, solo, volume, value.
 class AppItem : public juce::Component {
 public:
     explicit AppItem(app::Core& c) : core(c) {
-        addAndMakeVisible(mute);
-        addAndMakeVisible(slider);
-        mute.setButtonText({});
-        setKind(mute, "ghost");
-        mute.getProperties().set("iconStroke", 1.8);
+        for (auto* b : std::initializer_list<juce::Component*>{&chevron, &mute, &solo, &slider}) addAndMakeVisible(b);
+        chevron.onClick = [this] { if (onToggle) onToggle(row.key); };
         mute.onClick = [this] { core.setAppMuted(row.key, !row.muted); };
+        solo.onClick = [this] { core.setAppSoloed(row.key, !row.soloed); };
         slider.thumbPx = 12.f;
         slider.onChange = [this](float db) {
             if (row.muted) core.setAppMuted(row.key, false);
@@ -113,29 +92,37 @@ public:
             repaint(valueArea);
         };
     }
-    void set(const app::AppRow& r) {
+    std::function<void(const String&)> onToggle;
+    void set(const app::AppRow& r, bool open) {
         row = r;
         slider.setDb(r.muted ? app::Core::kAppMinDb : r.gainDb);
         slider.dimmed = !r.playing;
-        mute.getProperties().set("icon", r.muted ? icons::speakerOff : icons::speaker);
-        mute.getProperties().set("textColour", int64_t(r.muted ? 0xffff8a8a : 0xff9aa1ab));
+        chevron.open = open;
+        chevron.highlighted = r.plugins > 0;
+        chevron.setTooltip((open ? tr("hide_plugins_of") : tr("show_plugins_of")) + r.name + " (" + (r.plugins ? String(r.plugins) : tr("none_lower")) + ")");
+        chevron.setTitle(chevron.getTooltip());
+        mute.on = r.muted;
+        solo.on = r.soloed;
         mute.setTooltip((r.muted ? tr("unmute_b1da") : tr("mute_2d52")) + r.name);
-        mute.repaint();
-        slider.repaint();
+        solo.setTooltip((r.soloed ? tr("unsolo_app") : tr("solo_app")) + r.name);
+        for (auto* c : std::initializer_list<juce::Component*>{&chevron, &mute, &solo, &slider}) c->repaint();
         repaint();
     }
     void setLevel(float l) { if (l != slider.level) { slider.level = l; slider.repaint(); } }
     float level() const { return slider.level; }
-    static int valueWidth() { return std::max(textWidth(fonts::mono(11.f), u8("−60,0 dB")), textWidth(fonts::mono(11.f), "+12,0 dB")) + 2; }
     void resized() override {
-        auto r = getLocalBounds().reduced(10, 0);
+        auto r = getLocalBounds().reduced(2, 0);
+        chevron.setBounds(r.removeFromLeft(22).withSizeKeepingCentre(22, 20));
+        r.removeFromLeft(6);
         iconArea = r.removeFromLeft(22);
         r.removeFromLeft(8);
-        nameArea = r.removeFromLeft(84);
+        nameArea = r.removeFromLeft(64);
         r.removeFromLeft(4);
-        mute.setBounds(r.removeFromLeft(26).withSizeKeepingCentre(26, 26));
-        r.removeFromLeft(6);
-        valueArea = r.removeFromRight(valueWidth());
+        mute.setBounds(r.removeFromLeft(22).withSizeKeepingCentre(22, 22));
+        r.removeFromLeft(4);
+        solo.setBounds(r.removeFromLeft(22).withSizeKeepingCentre(22, 22));
+        r.removeFromLeft(10);
+        valueArea = r.removeFromRight(40);
         r.removeFromRight(8);
         slider.setBounds(r.withSizeKeepingCentre(r.getWidth(), 20));
     }
@@ -149,14 +136,15 @@ public:
         if (n.endsWith(" Browser")) n = n.dropLastCharacters(8);
         g.drawText(n, nameArea, juce::Justification::centredLeft, true);
         g.setColour(row.muted ? dangerText : soft);
-        g.setFont(fonts::mono(11.f));
-        g.drawText(fmtGain(slider.getDb(), row.muted), valueArea, juce::Justification::centredRight, false);
+        g.setFont(fonts::mono(12.f));
+        g.drawText(gainText(slider.getDb(), row.muted), valueArea, juce::Justification::centredRight, false);
     }
     app::AppRow row;
 
 private:
     app::Core& core;
-    juce::TextButton mute;
+    ChevronToggle chevron;
+    LetterToggle mute{"M", dangerText, dangerBg}, solo{"S", pal::altered, onAltered};
     GainSlider slider;
     juce::Rectangle<int> iconArea, nameArea, valueArea;
 };
@@ -173,7 +161,9 @@ public:
         view.setScrollBarsShown(true, false);
         content.addAndMakeVisible(volume);
         volume.showCaption = false;
-        for (auto* b : {&bypass}) { content.addAndMakeVisible(*b); b->setButtonText({}); }
+        volume.unitless = true;
+        content.addAndMakeVisible(bypass);
+        bypass.setButtonText({});
         bypass.onClick = [this] { core.setBypass(bypass.getToggleState()); };
         content.addAndMakeVisible(deviceHit);
         deviceHit.setAlpha(0.f);
@@ -186,10 +176,18 @@ public:
             s->setFill(true);
             s->setFontSize(11.5f);
         }
-        channels.onClick = [this](int i) { static const char* k[] = {"stereo", "mono", "left", "right", "side"}; core.toggleMonitor(k[i]); };
+        channels.onClick = [this](int i) { core.toggleMonitor(kChannelKeys[i]); };
         bands.onClick = [this](int i) { static const char* k[] = {"full", "lows", "lowmids", "mids", "highs", "veryhighs"}; core.toggleMonitor(k[i]); };
-        content.addAndMakeVisible(newChain);
-        newChain.onPick = [this] { core.newChain(); };
+        content.addAndMakeVisible(chainBtn);
+        chainBtn.getProperties().set("chevron", true);
+        chainBtn.getProperties().set("spread", true);
+        chainBtn.getProperties().set("weight", 600);
+        chainBtn.onClick = [this] { chainMenu(); };
+        content.addAndMakeVisible(save);
+        save.onClick = [this] {
+            if (current.isNotEmpty()) juce::MessageManager::callAsync([c = &core, n = current] { c->saveChain(n); });
+            else if (tray) { tray->hide(true); if (tray->showWindow) tray->showWindow(); }   // naming a chain happens in the window
+        };
         for (auto* b : {&open, &feedback, &about, &quit}) addAndMakeVisible(*b);
         makeIconButton(feedback, icons::message, 1.8f);
         setKind(feedback, "");
@@ -221,21 +219,26 @@ public:
         const auto info = core.deviceInfo();
         rate = info.sampleRate > 0 ? info.sampleRate : 48000.0;
         bypass.setToggleState(core.bypass(), juce::dontSendNotification);
+        bypass.setTooltip(tr("full_bypass_6273"));
+        bypass.setTitle(tr("full_bypass_6273"));
         open.setButtonText(tr("open_zero_hijack_e6cc"));
         quit.setButtonText(tr("quit_3fff"));
         about.setTooltip(tr("about_zero_hijack_d62a"));
         feedback.setTooltip(tr("send_feedback_ccef"));
-        deviceHit.setTooltip(tr("audio_output_e1ae"));
+        deviceHit.setTooltip(tr("audio_output_and_sample_rate_111a"));
+        chainBtn.setButtonText(current.isEmpty() ? tr("unsaved_chain_e20d") : current);
+        chainBtn.setTooltip(tr("saved_chains_the_plug_ins_849c"));
+        save.setButtonText(current.isEmpty() ? tr("save_as_ac74") : tr("save_ad0f"));
+        save.setVisible(modified || current.isEmpty());
         updatePin();
 
-        // Monitoring: each group keeps its selection, amber only where it alters what you hear.
-        channels.setItems({tr("stereo_50aa"), "Mono", "L", "R", "Side"});
+        // Listening: each group keeps its selection, amber only where it alters what you hear. Same order as the window.
+        channels.setItems({tr("stereo_50aa"), "Mono", "Side", "L", "R"});
         bands.setItems({tr("full_3236"), tr("lows_9a13"), tr("l_mid_05a8"), tr("mids_bec9"), tr("highs_5f24"), tr("v_high_73f4")});
         bands.setItemTips({tr("full_range_17bc"), tr("lows_9a13"), tr("low_mids_5b6a"), tr("mids_bec9"), tr("highs_5f24"), tr("very_highs_e4f7")});
-        static const char* ck[] = {"", "mono", "left", "right", "side"};
         static const char* bk[] = {"", "lows", "lowmids", "mids", "highs", "veryhighs"};
         int ci = 0, bi = 0;
-        for (int i = 1; i < 5; ++i) if (core.monitorChannel() == ck[i]) ci = i;
+        for (int i = 1; i < 5; ++i) if (core.monitorChannel() == kChannelKeys[i]) ci = i;
         for (int i = 1; i < 6; ++i) if (core.monitorBand() == bk[i]) bi = i;
         channels.setSelected(ci);
         bands.setSelected(bi);
@@ -243,42 +246,43 @@ public:
         bands.setStyle(bi ? Seg::Style::Solo : Seg::Style::Normal);
         for (auto* s : {&channels, &bands}) s->setVisible(prefs.trayFull);
 
-        // Chains.
-        while (chainItems.size() > chains.size()) chainItems.pop_back();
-        while (chainItems.size() < chains.size()) { chainItems.push_back(std::make_unique<ChainItem>()); content.addAndMakeVisible(*chainItems.back()); }
-        for (size_t i = 0; i < chains.size(); ++i) {
-            auto& it = *chainItems[i];
-            it.name = chains[i].name;
-            it.on = chains[i].name == current;
-            it.rightIsState = it.on && modified;
-            it.right = it.rightIsState ? tr("edited_5900") : String(chains[i].plugins);
-            const String n = chains[i].name;
-            it.onPick = [this, n] { core.loadChain(n); };
-            it.repaint();
-        }
-        newChain.name = tr("new_empty_chain_50a7");
-        newChain.on = current.isEmpty() && slots.empty();
-        newChain.right = {};
-
-        // Plugins and apps.
-        const size_t nSlots = prefs.trayFull ? slots.size() : 0, nApps = prefs.trayFull ? apps.size() : 0;
-        while (pluginItems.size() > nSlots) pluginItems.pop_back();
-        while (pluginItems.size() < nSlots) { pluginItems.push_back(std::make_unique<PluginItem>(core)); content.addAndMakeVisible(*pluginItems.back()); }
-        for (size_t i = 0; i < nSlots; ++i) pluginItems[i]->set(slots[i], rate);
+        // Apps, each followed by its own plug-ins when open; then the monitor chain's plug-ins.
+        const size_t nApps = prefs.trayFull ? apps.size() : 0;
         while (appItems.size() > nApps) appItems.pop_back();
-        while (appItems.size() < nApps) { appItems.push_back(std::make_unique<AppItem>(core)); content.addAndMakeVisible(*appItems.back()); }
-        for (size_t i = 0; i < nApps; ++i) appItems[i]->set(apps[i]);
+        while (appItems.size() < nApps) {
+            appItems.push_back(std::make_unique<AppItem>(core));
+            appItems.back()->onToggle = [this](const String& key) {
+                if (!openApps.erase(key)) openApps.insert(key);
+                const int before = getHeight();
+                rebuild();
+                if (getHeight() != before && tray) tray->reposition();
+            };
+            content.addAndMakeVisible(*appItems.back());
+        }
+        std::vector<std::pair<app::SlotView, int>> wanted;   // (slot, indent)
+        appPluginCount.assign(nApps, 0);
+        for (size_t i = 0; i < nApps; ++i) {
+            const bool isOpen = openApps.count(apps[i].key) > 0;
+            appItems[i]->set(apps[i], isOpen);
+            if (!isOpen) continue;
+            for (auto& v : core.appSlots(apps[i].key)) { wanted.push_back({v, 28}); ++appPluginCount[i]; }
+        }
+        if (prefs.trayFull)
+            for (auto& v : slots) wanted.push_back({v, 0});
+        while (pluginItems.size() > wanted.size()) pluginItems.pop_back();
+        while (pluginItems.size() < wanted.size()) { pluginItems.push_back(std::make_unique<PluginItem>(core)); content.addAndMakeVisible(*pluginItems.back()); }
+        for (size_t i = 0; i < wanted.size(); ++i) { pluginItems[i]->indent = wanted[i].second; pluginItems[i]->set(wanted[i].first, rate); }
 
         // As tall as the content, but never taller than the screen below the menu bar.
         const int natural = layoutContent(kInnerW);
         const int screenH = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay()->userBounds.toNearestInt().getHeight();
-        const int want = natural + kFoot + 28 + (snapshotMode ? 38 : 0);
-        setSize(380, std::min(want, std::max(320, screenH - 40)));
+        const int want = natural + kFoot + 28 + 10 + (snapshotMode ? kMenuBarH + 6 : 0);
+        setSize(kWidth, std::min(want, std::max(320, screenH - 40)));
         resized();
         repaint();
     }
 
-    juce::Rectangle<int> card() const { return getLocalBounds().withTrimmedTop(snapshotMode ? 38 : 0).reduced(10, 0).withTrimmedBottom(10); }
+    juce::Rectangle<int> card() const { return getLocalBounds().withTrimmedTop(snapshotMode ? kMenuBarH + 6 : 0).reduced(10, 0).withTrimmedBottom(10); }
 
     void resized() override {
         auto r = card().reduced(14);
@@ -286,7 +290,7 @@ public:
         quit.setBounds(foot.removeFromRight(buttonWidth(quit)));
         foot.removeFromRight(8);
         about.setBounds(foot.removeFromRight(32));
-        foot.removeFromRight(4);
+        foot.removeFromRight(8);
         feedback.setBounds(foot.removeFromRight(32));
         foot.removeFromRight(8);
         open.setBounds(foot);
@@ -302,7 +306,7 @@ public:
         if (snapshotMode) paintMenuBarMock(g);
         g.setColour(juce::Colours::black.withAlpha(0.35f));
         g.fillRoundedRectangle(c.translated(0, 6), 12.f);
-        panelBox(g, card(), themed(juce::Colour(0xff14161a)), ctlLine, 12.f);
+        panelBox(g, card(), themed(juce::Colour(0xff14161a)), ctlLine, 16.f);
         auto r = card().reduced(14);
         g.setColour(line);
         g.fillRect(r.getX(), footLine, r.getWidth(), 1);
@@ -327,10 +331,11 @@ public:
     bool snapshotMode = false;
 
 private:
-    static constexpr int kFoot = 32 + 26;
-    static constexpr int kInnerW = 380 - 20 - 28;   // panel width minus the card's margins and padding
+    static constexpr int kWidth = 440, kFoot = 32 + 26, kMenuBarH = 24;
+    static constexpr int kInnerW = kWidth - 20 - 28;   // panel width minus the card's margins and padding
+    static inline const char* const kChannelKeys[] = {"stereo", "mono", "side", "left", "right"};   // as the buttons are ordered
 
-    // The scrolling part: header, volume, bypass, chains, plugins, apps, monitoring.
+    // The scrolling part: header, volume, apps, monitor chain, listening.
     class Content : public juce::Component {
     public:
         explicit Content(Panel& p) : owner(p) {}
@@ -341,40 +346,42 @@ private:
     // Lays the rows out at a width; returns the height they need.
     int layoutContent(int w) {
         int y = 0;
-        headerArea = {0, y, w, 40};
-        pin.setBounds(w - 28, y + 6, 28, 28);
-        deviceHit.setBounds(0, y, w - 160, 40);
-        y += 40 + 12;
+        headerArea = {0, y, w, 48};
+        pin.setBounds(w - 26, y + 11, 26, 26);
+        bypass.setBounds(w - 26 - 6 - 34, y + 14, 34, 20);
+        deviceHit.setBounds(0, y, w - 200, 48);
+        y += 48 + 8;
         volumeRow = {0, y, w, 44};
         volume.setBounds(volumeRow.reduced(12, 0).withTrimmedLeft(70).withSizeKeepingCentre(volumeRow.getWidth() - 24 - 70, 30));
-        y += 44 + 8;
-        bypassRow = {0, y, w, 44};
-        bypass.setBounds(bypassRow.reduced(12, 0).removeFromRight(34).withSizeKeepingCentre(34, 20));
-        y += 44 + 12;
-        chainsTop = y;
-        y += 18;
-        for (auto& c : chainItems) { c->setBounds(0, y, w, kRowH); y += kRowH; }
-        newChain.setBounds(0, y, w, kRowH);
-        y += kRowH + 12;
-        pluginsTop = y;
-        if (!pluginItems.empty()) {
-            y += 18;
-            for (auto& p : pluginItems) { p->setBounds(0, y, w, kRowH); y += kRowH; }
-            y += 12;
-        }
-        appsTop = y;
+        y += 44;
+        size_t p = 0;
+        appsTop = y + 14;
         if (!appItems.empty()) {
-            y += 18;
-            for (auto& a : appItems) { a->setBounds(0, y, w, kRowH); y += kRowH; }
-            y += 12;
+            y += 14 + 14 + 6;
+            for (size_t i = 0; i < appItems.size(); ++i) {
+                appItems[i]->setBounds(0, y, w, kRowH);
+                y += kRowH;
+                for (int k = 0; k < appPluginCount[i]; ++k, ++p) { pluginItems[p]->setBounds(0, y, w, kPlugH); y += kPlugH + 6; }
+            }
         }
-        listenTop = y;
+        y += 14;
+        chainRow = {0, y, w, 32};
+        {
+            auto r = chainRow;
+            if (save.isVisible()) { const int sw = buttonWidth(save); save.setBounds(r.removeFromRight(sw)); r.removeFromRight(10); }
+            if (modified && current.isNotEmpty()) { editedDot = r.removeFromRight(7).withSizeKeepingCentre(7, 7); r.removeFromRight(10); }
+            else editedDot = {};
+            chainBtn.setBounds(r.removeFromRight(156));
+        }
+        y += 32;
+        for (; p < pluginItems.size(); ++p) { y += 8; pluginItems[p]->setBounds(0, y, w, kPlugH); y += kPlugH; }
+        listenTop = y + 14;
         if (prefs.trayFull) {
-            y += 20;
-            channels.setBounds(0, y, w, 34);
-            y += 34 + 6;
-            bands.setBounds(0, y, w, 34);
-            y += 34 + 4;
+            y += 14 + 14 + 6;
+            channels.setBounds(0, y, w, 32);
+            y += 32 + 6;
+            bands.setBounds(0, y, w, 32);
+            y += 32 + 4;
         }
         content.setSize(w, y);
         return y;
@@ -382,59 +389,79 @@ private:
 
     void paintContent(Graphics& g) {
         const int w = content.getWidth();
-        // Header: status, device (opens the output menu), latency, pin.
-        auto head = headerArea.withTrimmedRight(36);
+        // Header: status, device (opens the output menu), latency, bypass, pin.
+        auto head = headerArea.withTrimmedRight(26 + 6 + 34 + 10);
         const bool running = core.running();
         g.setColour(running ? green : warn);
         g.fillEllipse(juce::Rectangle<float>(float(head.getX()), float(head.getCentreY()) - 4.f, 8.f, 8.f));
-        auto lat = head.removeFromRight(110);
-        const double total = core.totalFrames();
+        auto lat = head.removeFromRight(110).reduced(0, 3);
         g.setColour(text);
         g.setFont(fonts::mono(20.f, 600));
-        g.drawText(fmtMs(total, rate), lat.removeFromTop(24), juce::Justification::bottomRight);
+        g.drawText(fmtMs(core.totalFrames(), rate), lat.removeFromTop(24), juce::Justification::bottomRight);
         g.setColour(muted);
         g.setFont(fonts::sans(11.f));
         g.drawText(tr("total_latency_115c"), lat, juce::Justification::topRight);
-        auto t = head.withTrimmedLeft(18);
+        auto t = head.withTrimmedLeft(18).reduced(0, 4);
         const String dev = core.statusLine();
         auto nameRow = t.removeFromTop(21);
-        const int nw = std::min(nameRow.getWidth() - 16, textWidth(fonts::sans(14.f, 600), dev));
+        const int nw = std::min(nameRow.getWidth() - 16, textWidth(fonts::sans(15.f, 600), dev));
         g.setColour(text);
-        g.setFont(fonts::sans(14.f, 600));
+        g.setFont(fonts::sans(15.f, 600));
         g.drawText(dev, nameRow.withWidth(nw), juce::Justification::bottomLeft, true);
-        icon(g, icons::chevron, juce::Rectangle<float>(float(nameRow.getX() + nw + 3), float(nameRow.getBottom() - 13), 11.f, 11.f), muted, 2.f);
+        icon(g, icons::chevron, juce::Rectangle<float>(float(nameRow.getX() + nw + 4), float(nameRow.getBottom() - 13), 11.f, 11.f), muted, 2.f);
         g.setColour(muted);
         g.setFont(fonts::mono(11.f));
         const auto info = core.deviceInfo();
         if (running)
             g.drawText(fmtRate(rate) + u8(" · ") + String(info.bufferFrames) + u8(" · ") + String(core.engine().health().late.load()) + tr("dropouts_5edc"), t, juce::Justification::topLeft, true);
 
-        // Volume and bypass rows.
-        panelBox(g, volumeRow, control, line, 9.f);
+        panelBox(g, volumeRow, slot, slotLine, 10.f);
         drawLabel(g, tr("volume_32ea"), volumeRow.reduced(12, 0).withWidth(70));
-        panelBox(g, bypassRow, control, line, 9.f);
-        g.setColour(core.bypass() ? warn : text);
-        g.setFont(fonts::sans(13.f, 600).withExtraKerningFactor(0.04f));
-        g.drawText(tr("full_bypass_6273"), bypassRow.reduced(12, 0), juce::Justification::centredLeft);
 
-        drawLabel(g, tr("chain_b5a2"), {2, chainsTop, w, 14});
-        if (!pluginItems.empty()) drawLabel(g, "Plugins", {2, pluginsTop, w, 14});
-        if (!appItems.empty()) drawLabel(g, tr("apps_0ff1"), {2, appsTop, w, 14});
-        if (prefs.trayFull) drawLabel(g, tr("monitor_be06"), {2, listenTop, w, 14});
+        if (!appItems.empty()) drawLabel(g, tr("apps_0ff1"), {2, appsTop, w, 14}, muted, juce::Justification::centredLeft, 13.f);
+        drawLabel(g, tr("monitor_chain"), chainRow.withTrimmedLeft(2).withRight(chainBtn.getX() - 8), muted, juce::Justification::centredLeft, 13.f);
+        if (!editedDot.isEmpty()) { g.setColour(warn); g.fillEllipse(editedDot.toFloat()); }
+        if (prefs.trayFull) drawLabel(g, tr("listen_label"), {2, listenTop, w, 14});
     }
 
+    // The menu-bar item above the panel, as production draws it (StatusItem.mm): two level bars over faint tracks, the
+    // output's symbol and the total latency, white on the menu bar, no pill.
     void paintMenuBarMock(Graphics& g) {
-        g.fillAll(themed(juce::Colour(0xff07080a)));
-        const String lat = latencyText();
-        const int w = 18 + 6 + textWidth(fonts::mono(12.f, 600), lat) + 16;
-        auto m = juce::Rectangle<int>(getWidth() - 50 - w, 10, w, 22);
-        g.setColour(ctlLine);
-        g.fillRoundedRectangle(m.toFloat(), 5.f);
-        g.setColour(text);
-        const float hh[5] = {5, 11, 15, 10, 6};
-        for (int i = 0; i < 5; ++i) g.fillRoundedRectangle(float(m.getX() + 8) + i * 3.4f, float(m.getCentreY()) - hh[i] / 2, 2.2f, hh[i], 1.1f);
-        g.setFont(fonts::mono(12.f, 600));
-        g.drawText(lat, m.withTrimmedLeft(30), juce::Justification::centredLeft);
+        g.fillAll(themed(juce::Colour(0xff08090b)));
+        auto bar = getLocalBounds().removeFromTop(kMenuBarH);
+        g.setColour(juce::Colour(0xff232428));
+        g.fillRect(bar);
+        g.setColour(juce::Colours::black);
+        g.fillRect(bar.removeFromBottom(1));
+        const String lat = core.bypass() ? String("BYPASS") : latencyText();
+        const auto titleFont = juce::FontOptions(12.f, juce::Font::bold);
+        const int tw = textWidth(juce::Font(titleFont), lat);
+        auto item = juce::Rectangle<int>(getWidth() - 40 - (6 + 14 + 4 + 20 + 7 + tw + 6), 1, 6 + 14 + 4 + 20 + 7 + tw + 6, 22);
+        auto r = item.reduced(6, 0);
+        const auto bars = r.removeFromLeft(14).withSizeKeepingCentre(14, 18).toFloat();
+        const float levels[2] = {10.f / 14.f, 12.f / 14.f};
+        for (int i = 0; i < 2; ++i) {
+            const auto track = juce::Rectangle<float>(bars.getX() + 2.f + 6.f * float(i), bars.getY() + 2.f, 4.f, 14.f);
+            g.setColour(juce::Colours::white.withAlpha(0.28f));
+            g.fillRoundedRectangle(track, 1.f);
+            g.setColour(juce::Colours::white);
+            g.fillRoundedRectangle(track.withTop(track.getBottom() - track.getHeight() * levels[i]), 1.f);
+        }
+        r.removeFromLeft(4);
+        {   // hifispeaker.2: two cabinets, a woofer and a tweeter each
+            const auto sp = r.removeFromLeft(20).withSizeKeepingCentre(20, 16).toFloat();
+            g.setColour(juce::Colours::white);
+            for (int i = 0; i < 2; ++i) {
+                const float x = sp.getX() + 10.f * float(i);
+                g.drawRoundedRectangle(x + 0.75f, sp.getY() + 0.75f, 8.5f, 14.5f, 2.f, 1.5f);
+                g.drawEllipse(x + 2.5f, sp.getY() + 7.9f, 5.f, 5.f, 1.5f);
+                g.fillEllipse(x + 3.8f, sp.getY() + 3.2f, 2.4f, 2.4f);
+            }
+        }
+        r.removeFromLeft(7);
+        g.setColour(juce::Colours::white);
+        g.setFont(juce::Font(titleFont));
+        g.drawText(lat, r, juce::Justification::centredLeft);
     }
 
     void deviceMenu() {
@@ -444,8 +471,27 @@ private:
         const String active = core.activeDevice();
         for (size_t i = 0; i < devices.size(); ++i)
             m.addItem(int(i) + 1, devices[i], true, devices[i] == active || (active.isNotEmpty() && devices[i].startsWith(active)));
-        m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&deviceHit), [this, devices](int r) {
+        const auto rates = core.running() ? core.sampleRates() : std::vector<double>{};
+        if (!rates.empty()) {
+            m.addSectionHeader(tr("sample_rate_84e5"));
+            for (size_t i = 0; i < rates.size(); ++i) m.addItem(kRateBase + int(i), fmtRate(rates[i]), true, rates[i] == rate);
+        }
+        m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&deviceHit), [this, devices, rates](int r) {
             if (r > 0 && r <= int(devices.size())) core.setOutputDevice(devices[size_t(r - 1)]);
+            else if (r >= kRateBase && r - kRateBase < int(rates.size())) core.setSampleRate(rates[size_t(r - kRateBase)]);
+        });
+    }
+
+    // The saved monitor chains, as the window's selector lists them.
+    void chainMenu() {
+        juce::PopupMenu m;
+        for (size_t i = 0; i < chains.size(); ++i) m.addItem(int(i) + 1, chains[i].name, true, chains[i].name == current);
+        if (chains.empty()) m.addItem(-10, tr("no_saved_chains_yet_2234"), false);
+        m.addSeparator();
+        m.addItem(1000, tr("new_empty_chain_50a7"), true, current.isEmpty() && slots.empty());
+        m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&chainBtn).withMinimumWidth(chainBtn.getWidth()), [this, names = chains](int r) {
+            if (r > 0 && r <= int(names.size())) core.loadChain(names[size_t(r - 1)].name);
+            else if (r == 1000) core.newChain();
         });
     }
 
@@ -486,9 +532,12 @@ private:
     app::Core& core;
     Tray* tray;
     app::UiPrefs prefs;
+    static constexpr int kRateBase = 1000;
     std::vector<app::ChainInfo> chains;
     std::vector<app::SlotView> slots;
     std::vector<app::AppRow> apps;
+    std::set<String> openApps;
+    std::vector<int> appPluginCount;   // plug-in rows shown under each app
     String current;
     bool modified = false;
     double rate = 48000;
@@ -496,14 +545,12 @@ private:
     Content content{*this};
     MasterVolume volume;
     juce::ToggleButton bypass;
-    juce::TextButton deviceHit, pin, open, feedback, about, quit;
+    juce::TextButton deviceHit, pin, chainBtn, save, open, feedback, about, quit;
     Seg channels, bands;
-    ChainItem newChain;
-    std::vector<std::unique_ptr<ChainItem>> chainItems;
     std::vector<std::unique_ptr<PluginItem>> pluginItems;
     std::vector<std::unique_ptr<AppItem>> appItems;
-    juce::Rectangle<int> headerArea, volumeRow, bypassRow;
-    int chainsTop = 0, pluginsTop = 0, appsTop = 0, listenTop = 0, footLine = 0;
+    juce::Rectangle<int> headerArea, volumeRow, chainRow, editedDot;
+    int appsTop = 0, listenTop = 0, footLine = 0;
 };
 
 namespace {

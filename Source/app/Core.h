@@ -4,6 +4,7 @@
 
 #include <array>
 #include <map>
+#include <set>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -33,7 +34,6 @@ struct MeterSettings {
 // turns it off: it is still measured and applied.
 struct UiPrefs {
     int language = 0;   // 0 as the system, 1 Spanish, 2 English
-    int theme = 1;      // 0 as the system, 1 dark, 2 light (dark is the design's own)
     bool latencyBreakdown = true, samples = true, delta = true, lufs = true, outsideRows = true, appLevel = true;
     bool driverHealth = false, rawCopyInChain = true, crossovers = false, formatMaker = true, trayFull = true;
     bool trayMeter = true;   // the menu-bar icon's bars follow the output level
@@ -49,6 +49,8 @@ struct AppRow {
     bool viaDriver = false;  // its audio goes through Zero Hijack
     float gainDb = 0.f;      // -60 or below is silence
     bool muted = false;
+    bool soloed = false;     // while any app is soloed, only soloed apps are heard
+    int plugins = 0;         // plug-ins in the app's own chain
 };
 
 struct SlotView {
@@ -72,8 +74,10 @@ public:
     void startPreview();   // no engine, demo data: used to render the UI offline (`--preview`)
     void shutdown();
 
-    // ---- chain (message thread unless noted)
-    void addPlugin(const juce::PluginDescription& d, int afterId = -1);   // -1: at the end
+    // ---- chain (message thread unless noted). Slot ids are unique across the monitor chain and every app's chain, so
+    // everything that takes an id works on either.
+    // `appKey` empty: the monitor chain; else that app's own chain (see AppRow::key).
+    void addPlugin(const juce::PluginDescription& d, int afterId = -1, const juce::String& appKey = {});   // -1: at the end
     void retrySlot(int id);   // loads a failed plugin again, in place
     void removeSlot(int id);
     void moveSlot(int id, int delta);
@@ -82,7 +86,14 @@ public:
     void setActive(int id, bool active);   // message thread
     bool toggleActive(int id);             // message thread; returns the new state
     void setAllActive(bool active);        // message thread
-    std::vector<SlotView> slots() const;   // any thread
+    std::vector<SlotView> slots() const;   // the monitor chain; any thread
+    // ---- app chains: an app's own plug-ins, run on its audio before it joins the mix and the monitor chain. Kept by the
+    // app's key (bundle id), so they survive app restarts. At most kMaxAppChains apps have one (the driver's lanes).
+    std::vector<SlotView> appSlots(const juce::String& appKey) const;
+    int appChainCount() const;
+    bool canAddToApp(const juce::String& appKey) const;   // it has a chain already, or there is room for one more
+    void removeAppChain(const juce::String& appKey);
+    static constexpr int kMaxAppChains = int(shared::kMaxLanes);
 
     // ---- plugin browser
     juce::StringArray favoritePlugins() const { return favorites_; }   // fileOrIdentifier
@@ -93,8 +104,9 @@ public:
     bool safeMode() const { return !blocked_.isEmpty(); }
     void unblockPlugins();
     int totalLatencySamples() const;       // active plugins only; any thread
-    // Linear in / out peak of each slot (by id) since the last call. Message thread.
-    std::map<int, std::pair<float, float>> takeSlotPeaks();
+    // Linear in / out peak per channel of each slot (by id) since the last call. Message thread.
+    struct SlotPeaks { float inL = 0, inR = 0, outL = 0, outR = 0; };
+    std::map<int, SlotPeaks> takeSlotPeaks();
 
     // ---- isolated listening (main output, after the whole chain; never persisted)
     // Names: mono left right side | lows lowmids mids highs veryhighs. Pressing the active one again turns it off;
@@ -133,6 +145,7 @@ public:
     std::vector<platform::AudioApp> outsideApps() const;    // playing, but not through Zero Hijack
     void setAppGain(const juce::String& key, float db);
     void setAppMuted(const juce::String& key, bool muted);
+    void setAppSoloed(const juce::String& key, bool soloed);   // not saved: every session starts with nothing soloed
     void setAppPinned(const juce::String& key, const juce::String& name, const juce::String& bundleID, bool pinned);
     std::map<juce::String, float> takeAppPeaks();           // linear peak per app (by AppRow::key) since the last call (shared by window and panel)
     static constexpr float kAppMinDb = -60.f, kAppMaxDb = 12.f;
@@ -260,6 +273,12 @@ private:
     void timerCallback() override;
     void reconcile();
     void rebuildChainFrom(std::vector<engine::SlotPtr> slots);
+    // Where a slot lives: "" the monitor chain, else the app's key. False when no slot has that id.
+    bool ownerOf(int id, juce::String& owner) const;
+    std::vector<engine::SlotPtr> listOf(const juce::String& owner) const;
+    void setList(const juce::String& owner, std::vector<engine::SlotPtr> slots);   // publishes; marks the monitor chain edited
+    std::vector<engine::SlotPtr> allSlots() const;
+    std::vector<std::vector<engine::SlotPtr>> laneChains() const;   // under lock_
     void markDirty() { stateDirty_ = true; }
     void setError(Err code, const juce::String& detail = {});
     juce::String describe(const Error& e) const;
@@ -289,8 +308,12 @@ private:
     engine::Engine engine_;
     std::unique_ptr<hosting::PluginHost> host_;
 
-    mutable juce::CriticalSection lock_;   // guards chain_
+    mutable juce::CriticalSection lock_;   // guards chain_, appChains_ and appLanes_
     std::shared_ptr<engine::Chain> chain_ = std::make_shared<engine::Chain>();
+    std::map<juce::String, std::vector<engine::SlotPtr>> appChains_;   // by app key; never empty lists
+    std::map<juce::String, int> appLanes_;   // the driver lane of each app chain; kept while it exists so audio never jumps
+    std::set<juce::String> soloed_;
+    std::map<juce::String, std::vector<SlotView>> demoAppSlots_;
     int nextId_ = 1;
 
     struct SavedSlot {
@@ -299,6 +322,7 @@ private:
         juce::MemoryBlock state;
         bool active;
         juce::String alias;
+        juce::String appKey;   // "" the monitor chain
     };
     std::vector<SavedSlot> pending_;   // slots still being instantiated at startup
 

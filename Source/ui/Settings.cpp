@@ -380,6 +380,7 @@ public:
             addAndMakeVisible(e);
             e.setFont(fonts::mono(13.f));
             e.setJustification(juce::Justification::centred);
+            e.setIndents(0, 0);   // the default indents push the digits right and down
             e.setSelectAllWhenFocused(true);
             e.onReturnKey = [this] { apply(); };
             e.onFocusLost = [this] { apply(); };
@@ -607,9 +608,7 @@ class InterfacePage : public Page {
 public:
     explicit InterfacePage(app::Core& c) : Page(c) {
         addAndMakeVisible(language);
-        addAndMakeVisible(theme);
-        language.onClick = [this](int i) { auto p = core.uiPrefs(); p.language = i; core.setUiPrefs(p); };
-        theme.onClick = [this](int i) { auto p = core.uiPrefs(); p.theme = i; core.setUiPrefs(p); };
+        language.onPick = [this](int i) { auto p = core.uiPrefs(); p.language = i; core.setUiPrefs(p); };
         for (int i = 0; i < kSwitches; ++i) {
             makeSwitch(*this, sw[i]);
             sw[i].onClick = [this, i] {
@@ -628,13 +627,9 @@ public:
             int n = 0;
             const auto* langs = languages(n);
             for (int i = 0; i < n; ++i) names.add(u8(langs[i].nativeName));
-            language.setItems(names);
+            language.set(names, prefs.language);
         }
-        language.setSelected(prefs.language);
         language.setTitle(tr("a11y_language"));
-        theme.setTitle(tr("a11y_appearance"));
-        theme.setItems({tr("like_the_system_9c86"), tr("dark_8521"), tr("light_1ac4")});
-        theme.setSelected(prefs.theme);
         for (int i = 0; i < kSwitches; ++i) sw[i].setToggleState(*flag(prefs, i), juce::dontSendNotification);
         resized();
     }
@@ -642,12 +637,7 @@ public:
         title(tr("interface_b570"), tr("which_technical_information_you_c45c"));
         // Language, in its own box.
         langBox = {x0, y, w, 64};
-        const int lw = language.preferredWidth();
-        language.setBounds(langBox.getRight() - 16 - lw, langBox.getCentreY() - 17, lw, 34);
-        y += 64 + 12;
-        themeBox = {x0, y, w, 64};
-        const int tw = theme.preferredWidth();
-        theme.setBounds(themeBox.getRight() - 16 - tw, themeBox.getCentreY() - 17, tw, 34);
+        language.setBounds(langBox.getRight() - 16 - kSelectW, langBox.getCentreY() - 16, kSelectW, 32);
         y += 64 + 22;
         const int colW = (w - 36) / 2;
         const int top = y;
@@ -661,7 +651,7 @@ public:
         y = std::max(y, leftEnd);
     }
     void paintExtra(Graphics& g) override {
-        auto box = [&](juce::Rectangle<int> area, const Seg& sel, const String& head, const String& body) {
+        auto box = [&](juce::Rectangle<int> area, const juce::Component& sel, const String& head, const String& body) {
             panelBox(g, area, control, ctlLine, 10.f);
             auto l = area.reduced(16, 12).withTrimmedRight(sel.getWidth() + 16);
             g.setColour(text);
@@ -671,9 +661,7 @@ public:
             g.setFont(fonts::sans(12.f));
             g.drawText(body, l, juce::Justification::centredLeft, true);
         };
-        box(langBox, language, tr("language_6951"), tr("applies_at_once_including_the_735b"));
-        box(themeBox, theme, tr("appearance_08bc"), tr("dark_or_light_like_the_35bc"));
-    }
+        box(langBox, language, tr("language_6951"), tr("applies_at_once_including_the_735b"));    }
 
 private:
     static constexpr int kSwitches = 13;
@@ -699,10 +687,11 @@ private:
         default: return {tr("total_latency_in_the_menu_097d"), tr("next_to_the_icon_bypass_89ed")};
         }
     }
-    Seg language, theme;
+    static constexpr int kSelectW = 220;
+    Select language;
     juce::ToggleButton sw[kSwitches];
     app::UiPrefs prefs;
-    juce::Rectangle<int> langBox, themeBox;
+    juce::Rectangle<int> langBox;
 };
 
 // ------------------------------------------------------------------ Advanced

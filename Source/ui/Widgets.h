@@ -216,9 +216,10 @@ class PowerButton : public juce::Button {
 public:
     enum class State { Off, On, Error };
     PowerButton() : juce::Button("power") {}
+    float diameter = 30.f;
     void setState(State s) { if (s != state) { state = s; repaint(); } }
     void paintButton(juce::Graphics& g, bool over, bool) override {
-        auto r = getLocalBounds().toFloat().withSizeKeepingCentre(30.f, 30.f);
+        auto r = getLocalBounds().toFloat().withSizeKeepingCentre(diameter, diameter);
         juce::Colour fill = pal::themed(juce::Colour(0xff15181c)), border = pal::themed(juce::Colour(0xff2e333b)), fg = pal::fainter;
         if (state == State::On) { fill = pal::themed(juce::Colour(0xff10241a)); border = pal::themed(juce::Colour(0xff2a5a43)); fg = pal::green; }
         if (state == State::Error) { fill = pal::themed(juce::Colour(0xff241212)); border = pal::themed(juce::Colour(0xff5a2a2a)); fg = pal::themed(juce::Colour(0xffff7a7a)); }
@@ -230,11 +231,55 @@ public:
         g.fillEllipse(r);
         g.setColour(border);
         g.drawEllipse(r.reduced(0.5f), 1.f);
-        icon(g, icons::power, r.withSizeKeepingCentre(14.f, 14.f), fg, 2.4f);
+        icon(g, icons::power, r.withSizeKeepingCentre(diameter * 0.45f, diameter * 0.45f), fg, 2.4f);
     }
 
 private:
     State state = State::Off;
+};
+
+// Mute (M) and solo (S) of an app: a small lettered square, red when muted, amber when soloed.
+class LetterToggle : public juce::Button {
+public:
+    LetterToggle(const juce::String& letter, juce::Colour onFill, juce::Colour onText) : juce::Button(letter), fill(onFill), fg(onText) {}
+    bool on = false;
+    void paintButton(juce::Graphics& g, bool over, bool) override {
+        auto r = getLocalBounds().toFloat().reduced(0.5f);
+        const bool lit = on || over;
+        g.setColour(lit ? (on ? fill : fill.withAlpha(0.25f)) : pal::control);
+        g.fillRoundedRectangle(r, 6.f);
+        g.setColour(lit ? fill : pal::ctlLine);
+        g.drawRoundedRectangle(r, 6.f, 1.f);
+        g.setColour(on ? fg : pal::dim);
+        g.setFont(fonts::mono(r.getHeight() < 23.f ? 10.f : 11.f, 600));
+        g.drawText(getName(), getLocalBounds(), juce::Justification::centred);
+    }
+
+private:
+    juce::Colour fill, fg;
+};
+
+// Show / hide an app's plug-ins: a chevron that turns down when open, highlighted when the app has plug-ins.
+class ChevronToggle : public juce::Button {
+public:
+    ChevronToggle() : juce::Button("plug-ins") {}
+    bool open = false, highlighted = false;
+    void paintButton(juce::Graphics& g, bool over, bool) override {
+        auto r = getLocalBounds().toFloat();
+        if (highlighted || over) {
+            g.setColour(highlighted ? pal::tagBg : pal::control);
+            g.fillRoundedRectangle(r, 6.f);
+        }
+        juce::Path p;
+        p.startNewSubPath(9.f, 6.f);
+        p.lineTo(15.f, 12.f);
+        p.lineTo(9.f, 18.f);
+        const float scale = 14.f / 24.f;
+        p.applyTransform(juce::AffineTransform::scale(scale).followedBy(juce::AffineTransform::rotation(open ? juce::MathConstants<float>::halfPi : 0.f, 7.f, 7.f))
+                             .translated(r.getCentreX() - 7.f, r.getCentreY() - 7.f));
+        g.setColour(highlighted ? pal::accent : pal::faint);
+        g.strokePath(p, juce::PathStrokeType(2.4f * scale * 1.7f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    }
 };
 
 // A TextButton drawn as an icon only (".ibtn").

@@ -12,15 +12,18 @@ namespace zh::shared {
 
 inline constexpr const char* kServiceName = "com.zerohijack.driver";
 inline constexpr uint32_t kMagic = 0x5A485342;          // 'ZHSB'
-inline constexpr uint32_t kVersion = 6;
+inline constexpr uint32_t kVersion = 7;
 inline constexpr uint32_t kRingFrames = 1u << 15;       // power of two
 inline constexpr uint32_t kChannels = 2;
 inline constexpr uint32_t kMaxClients = 64;             // per-process gain and level tables
+inline constexpr uint32_t kMaxLanes = 8;                // apps with a chain of their own
 
-// Gain the app wants for one process (pid 0 = free entry). Written by the app: gain first, then pid.
+// Gain the app wants for one process (pid 0 = free entry), and the lane its audio goes to. Written by the app: gain and
+// lane first, then pid.
 struct AppGain {
     std::atomic<int32_t> pid;
     std::atomic<uint32_t> gainBits;                     // bit pattern of a float, linear
+    std::atomic<int32_t> lane;                          // -1: into the mix; 0..kMaxLanes-1: kept out of it, in lanes[lane]
 };
 
 // Peak of one client of the device since the app last took it. Written by the driver, reset by the app.
@@ -65,7 +68,11 @@ struct alignas(128) Block {
     alignas(128) AppGain gains[kMaxClients];            // written by the app
     alignas(128) ClientPeak peaks[kMaxClients];         // written by the driver
 
-    alignas(128) float ring[kRingFrames * kChannels];
+    alignas(128) float ring[kRingFrames * kChannels];   // the mix of every app without a lane
+
+    // --- written by the driver: an app with a chain of its own plays here instead of into the mix, at the same sample
+    // numbers as the ring (valid up to writeEnd), so the app can run its chain and add it to the mix.
+    alignas(128) float lanes[kMaxLanes][kRingFrames * kChannels];
 };
 
 // Attach message: the app sends one complex message with the memory entry and a reply port; size 0 and a null port

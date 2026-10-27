@@ -45,7 +45,7 @@ private:
 // Adds a plugin from the installed list: a dialog over the main window.
 class PluginBrowser : public juce::Component, private juce::TextEditor::Listener {
 public:
-    PluginBrowser(app::Core& c, int afterSlot);
+    PluginBrowser(app::Core& c, int afterSlot, juce::String appKey = {}, juce::String appName = {});   // appKey: into that app's own chain
     ~PluginBrowser() override;
     std::function<void()> onClose;
     void paint(juce::Graphics&) override;
@@ -67,6 +67,7 @@ private:
 
     app::Core& core;
     int afterSlot;
+    juce::String appKey, appName;
     juce::TextEditor search;
     juce::TextButton chipAll, chipAU, chipVST3, scan, refresh, close;
     std::unique_ptr<List> list;

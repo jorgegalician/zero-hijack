@@ -818,8 +818,39 @@ OSStatus EndIOOperation(AudioServerPlugInDriverRef, AudioObjectID, UInt32, UInt3
     return kAudioHardwareNoError;
 }
 
-// One client's audio before the mix: apply the gain the app set for its process and measure the result.
-void processClient(Block* b, UInt32 clientID, float* data, UInt32 frames) {
+// IO cycle in which each lane was last written. A lane nobody played into this cycle is cleared at WriteMix time, so a
+// lane never plays stale audio. IO thread only.
+UInt64 gLaneCycle[kMaxLanes] = {};
+
+// Adds one client's audio into its lane at the cycle's sample times; the first client of a cycle clears the span first.
+void addToLane(Block* b, uint32_t lane, const float* data, UInt32 frames, const AudioServerPlugInIOCycleInfo* info) {
+    if (!info || !std::isfinite(info->mOutputTime.mSampleTime) || frames > kRingFrames) return;
+    float* ring = b->lanes[lane];
+    const bool first = gLaneCycle[lane] != info->mIOCycleCounter;
+    gLaneCycle[lane] = info->mIOCycleCounter;
+    const uint32_t mask = kRingFrames - 1;
+    const int64_t start = int64_t(info->mOutputTime.mSampleTime);
+    for (UInt32 f = 0; f < frames; ++f) {
+        float* dst = &ring[size_t(uint32_t(start + f) & mask) * kChannels];
+        for (UInt32 ch = 0; ch < kChannels; ++ch) dst[ch] = first ? data[f * kChannels + ch] : dst[ch] + data[f * kChannels + ch];
+    }
+}
+
+// WriteMix: lanes no client played into this cycle get silence over the cycle's span.
+void clearIdleLanes(Block* b, int64_t start, uint32_t frames, UInt64 cycle) {
+    const uint32_t mask = kRingFrames - 1;
+    const uint32_t idx = uint32_t(start) & mask;
+    const uint32_t first = std::min<uint32_t>(frames, kRingFrames - idx);
+    for (uint32_t l = 0; l < kMaxLanes; ++l) {
+        if (gLaneCycle[l] == cycle) continue;
+        std::memset(&b->lanes[l][size_t(idx) * kChannels], 0, size_t(first) * kChannels * sizeof(float));
+        if (first < frames) std::memset(&b->lanes[l][0], 0, size_t(frames - first) * kChannels * sizeof(float));
+    }
+}
+
+// One client's audio before the mix: apply the gain the app set for its process and measure the result. A process the
+// app gave a lane goes there instead of into the mix.
+void processClient(Block* b, UInt32 clientID, float* data, UInt32 frames, const AudioServerPlugInIOCycleInfo* info) {
     int slot = -1;
     for (int i = 0; i < int(kMaxClients); ++i)
         if (gClients[i].id.load(std::memory_order_relaxed) == clientID) { slot = i; break; }
@@ -827,8 +858,13 @@ void processClient(Block* b, UInt32 clientID, float* data, UInt32 frames) {
     Client& c = gClients[slot];
     const pid_t pid = c.pid.load(std::memory_order_relaxed);
     float want = 1.f;
+    int32_t lane = -1;
     for (auto& g : b->gains)
-        if (g.pid.load(std::memory_order_acquire) == pid) { want = floatFromBits(g.gainBits.load(std::memory_order_relaxed)); break; }
+        if (g.pid.load(std::memory_order_acquire) == pid) {
+            want = floatFromBits(g.gainBits.load(std::memory_order_relaxed));
+            lane = g.lane.load(std::memory_order_relaxed);
+            break;
+        }
     if (!(want >= 0.f && want <= 8.f)) want = 1.f;
 
     float peak = 0.f;
@@ -854,14 +890,19 @@ void processClient(Block* b, UInt32 clientID, float* data, UInt32 frames) {
     } else if (peak > floatFromBits(p.peakBits.load(std::memory_order_relaxed))) {
         p.peakBits.store(bitsFromFloat(peak), std::memory_order_release);
     }
+    if (lane >= 0 && lane < int32_t(kMaxLanes)) {
+        addToLane(b, uint32_t(lane), data, frames, info);
+        std::memset(data, 0, size_t(frames) * kChannels * sizeof(float));   // out of the mix: the app adds it after its chain
+    }
 }
+
 
 OSStatus DoIOOperation(AudioServerPlugInDriverRef, AudioObjectID, AudioObjectID, UInt32 clientID, UInt32 op, UInt32 frames,
                        const AudioServerPlugInIOCycleInfo* info, void* main, void*) {
     Block* b = gBlock.load(std::memory_order_acquire);
     if (!b || !main) return kAudioHardwareNoError;
     if (op == kAudioServerPlugInIOOperationProcessOutput) {
-        processClient(b, clientID, static_cast<float*>(main), frames);
+        processClient(b, clientID, static_cast<float*>(main), frames, info);
         return kAudioHardwareNoError;
     }
     if (op != kAudioServerPlugInIOOperationWriteMix) return kAudioHardwareNoError;
@@ -880,6 +921,7 @@ OSStatus DoIOOperation(AudioServerPlugInDriverRef, AudioObjectID, AudioObjectID,
     std::memcpy(&b->ring[size_t(idx) * kChannels], in, size_t(first) * kChannels * sizeof(float));
     if (first < frames)
         std::memcpy(&b->ring[0], in + size_t(first) * kChannels, size_t(frames - first) * kChannels * sizeof(float));
+    clearIdleLanes(b, start, frames, info->mIOCycleCounter);
     b->lastCycleFrames.store(frames, std::memory_order_relaxed);
     b->cyclesWritten.fetch_add(1, std::memory_order_relaxed);
     b->writeEnd.store(start + frames, std::memory_order_release);

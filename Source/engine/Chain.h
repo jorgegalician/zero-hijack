@@ -50,7 +50,8 @@ struct Slot {
 
     std::atomic<bool> wantActive{true};   // set from UI / Stream Deck, read by the audio thread
     std::atomic<int> latency{0};          // plugin-reported samples, refreshed off the audio thread
-    std::atomic<float> peakIn{0.f}, peakOut{0.f};   // linear peak entering / leaving this slot since the UI last read it
+    // Linear peak per channel entering / leaving this slot since the UI last read it.
+    std::atomic<float> peakInL{0.f}, peakInR{0.f}, peakOutL{0.f}, peakOutR{0.f};
 
     // Audio thread only.
     float wet = 1.f;                      // 0 = bypassed (plugin skipped), 1 = fully processed
@@ -69,9 +70,11 @@ struct Slot {
 
 using SlotPtr = std::shared_ptr<Slot>;
 
-// Immutable once published to the engine.
+// Immutable once published to the engine. `slots` is the monitor chain; `lanes[i]` is the chain of the app the driver
+// plays into lane i, run before its audio joins the mix (empty: nothing routed there).
 struct Chain {
     std::vector<SlotPtr> slots;
+    std::vector<std::vector<SlotPtr>> lanes;
 };
 
 }  // namespace zh::engine

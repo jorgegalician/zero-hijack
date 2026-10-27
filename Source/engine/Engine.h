@@ -135,9 +135,11 @@ public:
     void setBypass(bool on) { bypass_.store(on, std::memory_order_relaxed); }
     bool bypass() const { return bypass_.load(std::memory_order_relaxed); }
 
-    // Per-app gain, applied by the driver to each client before it mixes them. Any thread.
-    // Linear gains keyed by process id; processes not listed play at unity.
-    void setAppGains(const std::vector<std::pair<int, float>>& gains);
+    // Per-app gain, applied by the driver to each client before it mixes them, and the lane of an app with a chain of its
+    // own (the driver keeps it out of the mix; the engine runs Chain::lanes[lane] on it and adds it back). Message thread.
+    // Processes not listed play at unity, into the mix.
+    struct AppRoute { int pid = 0; float gain = 1.f; int lane = -1; };
+    void setAppRoutes(const std::vector<AppRoute>& routes);
     // Peak of each client process since the last call (linear), as the driver measured it after its gain.
     std::vector<std::pair<int, float>> takeAppPeaks();
 
@@ -202,6 +204,7 @@ private:
                            AudioBufferList*, const AudioTimeStamp*, void*);
     static OSStatus hardwareListener(AudioObjectID, UInt32, const AudioObjectPropertyAddress*, void*);
     void process(AudioBufferList* out, const AudioTimeStamp* outTime);
+    void runSlots(const std::vector<SlotPtr>& slots, float* l, float* r, int frames, bool bypass);
     void addListeners();
     void removeListeners();
     bool setDriverRate(double rate);   // true once the driver reports `rate`
@@ -240,7 +243,7 @@ private:
     std::mutex chainMutex_;
 
     // Audio-thread scratch.
-    std::vector<float> mainL_, mainR_, rawL_, rawR_;
+    std::vector<float> mainL_, mainR_, rawL_, rawR_, laneL_, laneR_;
     bool wasRunning_ = false;          // margin readings are meaningless right after the driver (re)starts
     int64_t prevWriteEnd_ = 0, settleFrames_ = 0;
     double rate_ = 48000;
@@ -268,7 +271,7 @@ private:
     AudioObjectID linkedDriver_ = kAudioObjectUnknown;   // driver device the shared block was handed to
     uint32_t learntSafety_ = 0, estimate_ = 0, tunerBound_ = 0;   // audio thread: current gain, ramped towards the driver's
     bool setControl(AudioClassID cls, AudioObjectPropertySelector sel, const void* data, UInt32 size);   // the copy's device is the main one: it goes out of a pair of this IOProc
-    std::vector<std::pair<int, float>> appGains_;   // message thread; re-sent to every new driver block
+    std::vector<AppRoute> appRoutes_;   // message thread; re-sent to every new driver block
     std::atomic<double> edgeHz_[4] = {{kMonitorEdges[0]}, {kMonitorEdges[1]}, {kMonitorEdges[2]}, {kMonitorEdges[3]}};
     std::atomic<uint32_t> edgeVersion_{1};   // starts at 1 so the first block always loads the stored edges
     uint32_t edgeApplied_ = 0;               // audio thread only

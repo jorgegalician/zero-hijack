@@ -164,6 +164,9 @@ void Core::startPreview() {
     appPrefs_["com.brave.Browser"] = {"com.brave.Browser", "Brave Browser", true, 0.f, false};
     appPrefs_["com.apple.Music"] = {"com.apple.Music", "Music", true, 0.f, false};
     appPrefs_["org.mozilla.firefox"] = {"org.mozilla.firefox", "Firefox", false, -8.f, false};
+    demoAppSlots_["com.brave.Browser"] = {{11, "Loudness match", "Youlean Loudness Meter 2", "Youlean", "VST3", true, 0, false}};
+    demoAppSlots_["com.spotify.client"] = {{12, "Vocal tilt", "FabFilter Pro-Q 4", "FabFilter", "AudioUnit", true, 0, false},
+                                           {13, "Pro-C 2", "Pro-C 2", "FabFilter", "AudioUnit", true, 64, false}};
     chainName_ = u8("Headphones");
     chainModified_ = true;
     if (juce::SystemStats::getEnvironmentVariable("ZH_PREVIEW_FIRSTRUN", {}) == "1") onboarded_ = false;   // renders the first-run sheet
@@ -223,7 +226,7 @@ void Core::restartEngine() {
         juce::ScopedLock sl(lock_);
         chain = chain_;
     }
-    for (auto& s : chain->slots) {
+    for (auto& s : allSlots()) {
         if (s->plugin) s->plugin->setPlayHead(&engine_.playHead());
         // Same rate (another output, a device event): the plugins are ready as they are; preparing them again takes
         // time and makes some reset their state.
@@ -354,7 +357,6 @@ void Core::timerCallback() {
         restartEngine();
     }
 
-    if (ui_.theme == 0) applyTheme();   // follows macOS' appearance
     markerFile().setLastModificationTime(juce::Time::getCurrentTime());   // crash time reference
 
     // Keep the driver's lead just above what the interface needs (see SafetyTuner). A reading taken while the driver
@@ -381,8 +383,7 @@ void Core::timerCallback() {
 
     // Plugins may change their reported latency at any time.
     {
-        juce::ScopedLock sl(lock_);
-        for (auto& s : chain_->slots)
+        for (auto& s : allSlots())
             if (s->plugin) s->latency.store(s->plugin->getLatencySamples(), std::memory_order_relaxed);
     }
 
@@ -430,10 +431,75 @@ std::shared_ptr<Chain> Core::chainCopy() const {
 }
 
 SlotPtr Core::findSlot(int id) const {
-    juce::ScopedLock sl(lock_);
-    for (auto& s : chain_->slots)
+    for (auto& s : allSlots())
         if (s->id == id) return s;
     return nullptr;
+}
+
+std::vector<SlotPtr> Core::allSlots() const {
+    juce::ScopedLock sl(lock_);
+    auto all = chain_->slots;
+    for (auto& [key, list] : appChains_) all.insert(all.end(), list.begin(), list.end());
+    return all;
+}
+
+bool Core::ownerOf(int id, juce::String& owner) const {
+    juce::ScopedLock sl(lock_);
+    for (auto& s : chain_->slots)
+        if (s->id == id) { owner = {}; return true; }
+    for (auto& [key, list] : appChains_)
+        for (auto& s : list)
+            if (s->id == id) { owner = key; return true; }
+    return false;
+}
+
+std::vector<SlotPtr> Core::listOf(const juce::String& owner) const {
+    juce::ScopedLock sl(lock_);
+    if (owner.isEmpty()) return chain_->slots;
+    auto it = appChains_.find(owner);
+    return it == appChains_.end() ? std::vector<SlotPtr>() : it->second;
+}
+
+void Core::setList(const juce::String& owner, std::vector<SlotPtr> slots) {
+    if (owner.isEmpty()) {
+        { juce::ScopedLock sl(lock_); chainModified_ = true; }
+        rebuildChainFrom(std::move(slots));
+        return;
+    }
+    // The app is listed by its settings while it is quiet: make sure it has them, with the name it plays under.
+    if (!slots.empty() && appPrefs_[owner].name.isEmpty()) {
+        auto& pref = appPrefs_[owner];
+        for (auto& app : audioApps())
+            if (prefKey(u8(app.bundleID), u8(app.name)) == owner) { pref.name = u8(app.name); pref.bundleID = u8(app.bundleID); }
+        if (pref.name.isEmpty()) pref.name = owner;
+    }
+    std::vector<SlotPtr> master;
+    {
+        juce::ScopedLock sl(lock_);
+        if (slots.empty()) {
+            appChains_.erase(owner);
+            appLanes_.erase(owner);
+        } else {
+            appChains_[owner] = std::move(slots);
+            if (!appLanes_.count(owner)) {
+                for (int lane = 0; lane < kMaxAppChains; ++lane) {
+                    bool used = false;
+                    for (auto& [k, l] : appLanes_) used = used || l == lane;
+                    if (!used) { appLanes_[owner] = lane; break; }
+                }
+            }
+        }
+        master = chain_->slots;
+    }
+    rebuildChainFrom(std::move(master));
+    pushAppGains();   // the app goes into its lane, or back into the mix
+}
+
+std::vector<std::vector<SlotPtr>> Core::laneChains() const {
+    std::vector<std::vector<SlotPtr>> lanes(static_cast<size_t>(kMaxAppChains));
+    for (auto& [key, lane] : appLanes_)
+        if (auto it = appChains_.find(key); it != appChains_.end() && lane >= 0 && lane < kMaxAppChains) lanes[size_t(lane)] = it->second;
+    return lanes;
 }
 
 void Core::rebuildChainFrom(std::vector<SlotPtr> slots) {
@@ -441,6 +507,7 @@ void Core::rebuildChainFrom(std::vector<SlotPtr> slots) {
     fresh->slots = std::move(slots);
     {
         juce::ScopedLock sl(lock_);
+        fresh->lanes = laneChains();
         chain_ = fresh;
     }
     engine_.publishChain(fresh);
@@ -479,12 +546,13 @@ Error Core::prepareSlot(engine::Slot& s, double rate) {
     return s.preparePair(rate, engine::Engine::kMaxBlock);
 }
 
-void Core::addPlugin(const juce::PluginDescription& d, int afterId) {
+void Core::addPlugin(const juce::PluginDescription& d, int afterId, const juce::String& appKey) {
+    if (appKey.isNotEmpty() && !canAddToApp(appKey)) return;
     recents_.removeString(d.fileOrIdentifier);
     recents_.insert(0, d.fileOrIdentifier);
     while (recents_.size() > 12) recents_.remove(recents_.size() - 1);
     const double rate = engine_.deviceInfo().sampleRate > 0 ? engine_.deviceInfo().sampleRate : 48000.0;
-    host_->instantiate(d, rate, engine::Engine::kMaxBlock, [this, d, rate, afterId](std::unique_ptr<juce::AudioPluginInstance> p, const Error& err) {
+    host_->instantiate(d, rate, engine::Engine::kMaxBlock, [this, d, rate, afterId, appKey](std::unique_ptr<juce::AudioPluginInstance> p, const Error& err) {
         if (!p) {
             lastError_ = err.code == Err::PluginIntelOnly ? Error{Err::PluginIntelOnly, d.name.toStdString()} : Error{Err::PluginLoad, (d.name + ": " + u8(err.detail)).toStdString()};
             changed();
@@ -504,13 +572,13 @@ void Core::addPlugin(const juce::PluginDescription& d, int afterId) {
             juce::ScopedLock sl(lock_);
             slot->id = nextId_++;
         }
-        auto slots = chainCopy()->slots;
+        if (appKey.isNotEmpty() && !canAddToApp(appKey)) return;   // the last free chain went while it loaded
+        auto slots = listOf(appKey);
         auto at = std::find_if(slots.begin(), slots.end(), [&](auto& s) { return s->id == afterId; });
         slots.insert(at == slots.end() ? slots.end() : at + 1, slot);
         clearError();
         noteRisk(slot);
-        { juce::ScopedLock sl(lock_); chainModified_ = true; }
-        rebuildChainFrom(std::move(slots));
+        setList(appKey, std::move(slots));
     });
 }
 
@@ -534,11 +602,14 @@ void Core::retrySlot(int id) {
         slot->plugin->setPlayHead(&engine_.playHead());
         slot->wantActive.store(old->wantActive.load());
         if (prepareSlot(*slot, rate)) slot->maxBlock = 0;
-        auto slots = chainCopy()->slots;
+        juce::String owner;
+        if (!ownerOf(old->id, owner)) return;
+        auto slots = listOf(owner);
         for (auto& s : slots)
             if (s->id == old->id) s = slot;
         clearError();
-        rebuildChainFrom(std::move(slots));
+        if (owner.isEmpty()) rebuildChainFrom(std::move(slots));   // the same plug-in again: not an edit
+        else setList(owner, std::move(slots));
     });
 }
 
@@ -558,23 +629,30 @@ void Core::unblockPlugins() {
 }
 
 void Core::removeSlot(int id) {
+    juce::String owner;
+    if (!ownerOf(id, owner)) return;
     editors_.erase(id);
-    auto slots = chainCopy()->slots;
+    auto slots = listOf(owner);
     slots.erase(std::remove_if(slots.begin(), slots.end(), [&](auto& s) { return s->id == id; }), slots.end());
-    { juce::ScopedLock sl(lock_); chainModified_ = true; }
-    rebuildChainFrom(std::move(slots));
+    setList(owner, std::move(slots));
+}
+
+void Core::removeAppChain(const juce::String& appKey) {
+    for (auto& s : listOf(appKey)) editors_.erase(s->id);
+    setList(appKey, {});
 }
 
 void Core::moveSlot(int id, int delta) {
-    auto slots = chainCopy()->slots;
+    juce::String owner;
+    if (!ownerOf(id, owner)) return;
+    auto slots = listOf(owner);
     for (size_t i = 0; i < slots.size(); ++i) {
         if (slots[i]->id != id) continue;
         const size_t j = size_t(std::clamp<int>(int(i) + delta, 0, int(slots.size()) - 1));
         std::swap(slots[i], slots[j]);
         break;
     }
-    { juce::ScopedLock sl(lock_); chainModified_ = true; }
-    rebuildChainFrom(std::move(slots));
+    setList(owner, std::move(slots));
 }
 
 void Core::openEditor(int id) {
@@ -594,7 +672,7 @@ void Core::setAlias(int id, const juce::String& alias) {
     const std::string a = alias.trim().toStdString();
     if (a == s->alias || (a == s->name && s->alias.empty())) return;
     s->alias = a == s->name ? std::string() : a;
-    {
+    if (juce::String owner; ownerOf(id, owner) && owner.isEmpty()) {
         juce::ScopedLock sl(lock_);
         if (chainName_.isNotEmpty()) chainModified_ = true;
     }
@@ -663,15 +741,45 @@ std::vector<SlotView> Core::slots() const {
     return v;
 }
 
-std::map<int, std::pair<float, float>> Core::takeSlotPeaks() {
-    std::map<int, std::pair<float, float>> out;
+namespace {
+std::vector<SlotView> viewsOf(const std::vector<SlotPtr>& list) {
+    std::vector<SlotView> v;
+    for (auto& s : list)
+        v.push_back({s->id, s->alias.empty() ? s->name : s->alias, s->name, s->description.manufacturerName.toStdString(), s->description.pluginFormatName.toStdString(),
+                     s->wantActive.load(), s->latency.load(), s->maxBlock == 0});
+    return v;
+}
+}  // namespace
+
+std::vector<SlotView> Core::appSlots(const juce::String& appKey) const {
+    if (preview_) { auto it = demoAppSlots_.find(appKey); return it == demoAppSlots_.end() ? std::vector<SlotView>() : it->second; }
+    return viewsOf(listOf(appKey));
+}
+
+int Core::appChainCount() const {
+    if (preview_) return int(demoAppSlots_.size());
+    juce::ScopedLock sl(lock_);
+    return int(appChains_.size());
+}
+
+bool Core::canAddToApp(const juce::String& appKey) const {
+    if (appKey.isEmpty()) return true;
+    if (preview_) return true;
+    juce::ScopedLock sl(lock_);
+    return appChains_.count(appKey) || int(appChains_.size()) < kMaxAppChains;
+}
+
+std::map<int, Core::SlotPeaks> Core::takeSlotPeaks() {
+    std::map<int, SlotPeaks> out;
     if (preview_) {
         const float demo[][2] = {{0.32f, 0.36f}, {0.36f, 0.49f}, {0.49f, 0.49f}, {0.49f, 0.49f}};
-        for (size_t i = 0; i < demoSlots_.size() && i < 4; ++i) out[demoSlots_[i].id] = {demo[i][0], demo[i][1]};
+        for (size_t i = 0; i < demoSlots_.size() && i < 4; ++i)
+            out[demoSlots_[i].id] = {demo[i][0], demo[i][0] * 0.8f, demo[i][1], demo[i][1] * 0.8f};
+        for (auto& [key, list] : demoAppSlots_) for (auto& v : list) out[v.id] = {0.4f, 0.32f, 0.4f, 0.32f};
         return out;
     }
-    auto chain = chainCopy();
-    for (auto& s : chain->slots) out[s->id] = {s->peakIn.exchange(0.f), s->peakOut.exchange(0.f)};
+    for (auto& s : allSlots())
+        out[s->id] = {s->peakInL.exchange(0.f), s->peakInR.exchange(0.f), s->peakOutL.exchange(0.f), s->peakOutR.exchange(0.f)};
     return out;
 }
 
@@ -1034,7 +1142,7 @@ void Core::applyLanguage() {
 }
 
 void Core::applyTheme(bool force) {
-    const bool light = ui_.theme == 2 || (ui_.theme == 0 && !platform::systemPrefersDark());
+    const bool light = false;   // the app is dark only
     if (light == lightShown_ && !force) return;
     lightShown_ = light;
     if (onTheme) onTheme(light);
@@ -1078,8 +1186,12 @@ std::vector<AppRow> Core::appRows() const {
     const auto apps = audioApps();
     for (auto& a : apps)
         if (a.viaDriver) playing[prefKey(u8(a.bundleID), u8(a.name))] = &a;
+    // An app with a chain of its own stays listed like a pinned one: its plug-ins have to be reachable while it is quiet.
+    std::set<juce::String> withChain;
+    if (preview_) for (auto& [k, v] : demoAppSlots_) withChain.insert(k);
+    else { juce::ScopedLock sl(lock_); for (auto& [k, v] : appChains_) withChain.insert(k); }
     for (auto& [key, p] : appPrefs_) {
-        if (!p.pinned) continue;
+        if (!p.pinned && !withChain.count(key)) continue;
         AppRow r;
         r.key = key;
         r.name = p.name.isNotEmpty() ? p.name : key;
@@ -1092,11 +1204,12 @@ std::vector<AppRow> Core::appRows() const {
             r.name = u8(it->second->name);   // today's name, in today's language
             if (r.bundleID.isEmpty()) r.bundleID = u8(it->second->bundleID);
         }
+        r.pinned = p.pinned;
         pinned.push_back(r);
     }
     for (auto& [key, a] : playing) {
         auto it = appPrefs_.find(key);
-        if (it != appPrefs_.end() && it->second.pinned) continue;
+        if (it != appPrefs_.end() && (it->second.pinned || withChain.count(key))) continue;
         AppRow r;
         r.key = key;
         r.name = u8(a->name);
@@ -1106,6 +1219,10 @@ std::vector<AppRow> Core::appRows() const {
         loose.push_back(r);
     }
     pinned.insert(pinned.end(), loose.begin(), loose.end());
+    for (auto& r : pinned) {
+        r.soloed = soloed_.count(r.key) > 0;
+        r.plugins = int(appSlots(r.key).size());
+    }
     return pinned;
 }
 
@@ -1130,6 +1247,12 @@ void Core::setAppMuted(const juce::String& key, bool muted) {
     changed();
 }
 
+void Core::setAppSoloed(const juce::String& key, bool on) {
+    if (on) soloed_.insert(key); else soloed_.erase(key);
+    pushAppGains();
+    changed();
+}
+
 void Core::setAppPinned(const juce::String& key, const juce::String& name, const juce::String& bundleID, bool pinned) {
     auto& p = appPrefs_[key];
     p.pinned = pinned;
@@ -1141,16 +1264,26 @@ void Core::setAppPinned(const juce::String& key, const juce::String& name, const
 
 void Core::pushAppGains() {
     if (preview_) return;
-    std::vector<std::pair<int, float>> gains;
-    for (auto& a : audioApps()) {
-        auto it = appPrefs_.find(prefKey(u8(a.bundleID), u8(a.name)));
-        if (it == appPrefs_.end()) continue;
-        const auto& p = it->second;
-        const float g = p.muted || p.gainDb <= kAppMinDb ? 0.f : juce::Decibels::decibelsToGain(p.gainDb);
-        if (g == 1.f) continue;
-        for (int pid : a.pids) gains.push_back({pid, g});
+    std::map<juce::String, int> lanes;
+    {
+        juce::ScopedLock sl(lock_);
+        lanes = appLanes_;
     }
-    engine_.setAppGains(gains);
+    std::vector<engine::Engine::AppRoute> routes;
+    for (auto& a : audioApps()) {
+        const auto key = prefKey(u8(a.bundleID), u8(a.name));
+        float g = 1.f;
+        if (auto it = appPrefs_.find(key); it != appPrefs_.end()) {
+            const auto& p = it->second;
+            g = p.muted || p.gainDb <= kAppMinDb ? 0.f : juce::Decibels::decibelsToGain(p.gainDb);
+        }
+        if (!soloed_.empty() && !soloed_.count(key)) g = 0.f;
+        const auto lane = lanes.find(key);
+        const int l = lane == lanes.end() ? -1 : lane->second;
+        if (g == 1.f && l < 0) continue;
+        for (int pid : a.pids) routes.push_back({pid, g, l});
+    }
+    engine_.setAppRoutes(routes);
 }
 
 std::map<juce::String, float> Core::takeAppPeaks() {
@@ -1383,7 +1516,6 @@ void Core::saveState() {
     {
         juce::DynamicObject::Ptr u = new juce::DynamicObject();
         u->setProperty("language", ui_.language);
-        u->setProperty("theme", ui_.theme);
         const std::pair<const char*, bool> flags[] = {
             {"latencyBreakdown", ui_.latencyBreakdown}, {"samples", ui_.samples}, {"delta", ui_.delta}, {"lufs", ui_.lufs},
             {"outsideRows", ui_.outsideRows}, {"appLevel", ui_.appLevel}, {"driverHealth", ui_.driverHealth},
@@ -1399,7 +1531,7 @@ void Core::saveState() {
     {
         juce::Array<juce::var> apps;
         for (auto& [key, p] : appPrefs_) {
-            if (!p.pinned && p.gainDb == 0.f && !p.muted) continue;
+            if (!p.pinned && p.gainDb == 0.f && !p.muted && !appChains_.count(key)) continue;
             juce::DynamicObject::Ptr a = new juce::DynamicObject();
             a->setProperty("name", p.name);
             a->setProperty("bundleID", p.bundleID);
@@ -1427,10 +1559,26 @@ void Core::saveState() {
             }
             slotsVar.add(juce::var(o.get()));
         }
+        for (auto& [key, list] : appChains_)
+            for (auto& s : list) {
+                juce::DynamicObject::Ptr o = new juce::DynamicObject();
+                o->setProperty("id", s->id);
+                o->setProperty("app", key);
+                o->setProperty("active", s->wantActive.load());
+                if (!s->alias.empty()) o->setProperty("alias", u8(s->alias));
+                if (auto xml = s->description.createXml()) o->setProperty("description", xml->toString());
+                if (s->plugin) {
+                    juce::MemoryBlock state;
+                    s->plugin->getStateInformation(state);
+                    o->setProperty("state", state.toBase64Encoding());
+                }
+                slotsVar.add(juce::var(o.get()));
+            }
         // Slots that have not finished loading yet must survive a quit.
         for (auto& p : pending_) {
             juce::DynamicObject::Ptr o = new juce::DynamicObject();
             o->setProperty("id", p.id);
+            if (p.appKey.isNotEmpty()) o->setProperty("app", p.appKey);
             o->setProperty("active", p.active);
             if (p.alias.isNotEmpty()) o->setProperty("alias", p.alias);
             o->setProperty("description", p.descriptionXml);
@@ -1505,7 +1653,6 @@ void Core::loadState() {
     recents_.removeEmptyStrings();
     if (auto* u = o->getProperty("ui").getDynamicObject()) {
         ui_.language = int(u->getProperty("language"));
-        if (u->hasProperty("theme")) ui_.theme = int(u->getProperty("theme"));
         auto flag = [&](const char* k, bool& v) { if (u->hasProperty(k)) v = bool(u->getProperty(k)); };
         flag("latencyBreakdown", ui_.latencyBreakdown); flag("samples", ui_.samples); flag("delta", ui_.delta); flag("lufs", ui_.lufs);
         flag("outsideRows", ui_.outsideRows); flag("appLevel", ui_.appLevel); flag("driverHealth", ui_.driverHealth);
@@ -1531,6 +1678,7 @@ void Core::loadState() {
             s.descriptionXml = sv["description"].toString();
             s.state.fromBase64Encoding(sv["state"].toString());
             s.alias = sv["alias"].toString();
+            s.appKey = sv["app"].toString();
             pending_.push_back(std::move(s));
         }
 }
@@ -1543,12 +1691,28 @@ void Core::instantiateSaved() {
     auto order = std::make_shared<std::vector<int>>();
     for (auto& s : pending_) order->push_back(s.id);
 
-    auto finish = [this, loaded, order] {
+    std::map<int, juce::String> owners;
+    for (auto& s : pending_) owners[s.id] = s.appKey;
+    auto finish = [this, loaded, order, owners] {
         std::vector<SlotPtr> slots;
-        for (int id : *order)
-            if (loaded->count(id)) slots.push_back((*loaded)[id]);
+        std::map<juce::String, std::vector<SlotPtr>> apps;
+        for (int id : *order) {
+            if (!loaded->count(id)) continue;
+            const auto& owner = owners.at(id);
+            (owner.isEmpty() ? slots : apps[owner]).push_back((*loaded)[id]);
+        }
         pending_.clear();
+        {
+            juce::ScopedLock sl(lock_);
+            int lane = 0;
+            for (auto& [key, list] : apps) {
+                if (lane >= kMaxAppChains) break;
+                appChains_[key] = std::move(list);
+                appLanes_[key] = lane++;
+            }
+        }
         rebuildChainFrom(std::move(slots));
+        pushAppGains();
         if (engine_.state() == engine::State::Running) restartEngine();   // prepare the late arrivals
     };
 
@@ -1794,6 +1958,13 @@ juce::String Core::diagnostics() const {
     }
     t << "\nChain:\n";
     for (auto& sl : slots()) t << "  " << u8(sl.name) << " (" << u8(sl.format) << ", " << u8(sl.maker) << ")" << (sl.active ? " on" : " off") << (sl.failed ? " FAILED" : "") << ", latency " << sl.latency << "\n";
+    {
+        juce::ScopedLock sl(lock_);
+        for (auto& [key, list] : appChains_) {
+            t << "App chain " << key << " (lane " << (appLanes_.count(key) ? appLanes_.at(key) : -1) << "):\n";
+            for (auto& s : list) t << "  " << u8(s->name) << (s->wantActive.load() ? " on" : " off") << (s->maxBlock == 0 ? " FAILED" : "") << ", latency " << s->latency.load() << "\n";
+        }
+    }
     t << "\nState:\n" << statusJson(false) << "\n";
     return t;
 }

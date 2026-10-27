@@ -115,6 +115,8 @@ Engine::Engine() {
     mainR_.assign(kMaxBlock, 0.f);
     rawL_.assign(kMaxBlock, 0.f);
     rawR_.assign(kMaxBlock, 0.f);
+    laneL_.assign(kMaxBlock, 0.f);
+    laneR_.assign(kMaxBlock, 0.f);
 }
 
 Engine::~Engine() { stop(); }
@@ -569,7 +571,7 @@ Error Engine::start() {
     } else {
         link_.bumpEpoch();
     }
-    setAppGains(std::vector<std::pair<int, float>>(appGains_));   // a fresh block starts with an empty table
+    setAppRoutes(std::vector<AppRoute>(appRoutes_));   // a fresh block starts with an empty table
     if (uint32_t want = config().bufferFrames) {
         // Held for as long as this process lives, which is how a DAW at 64 samples drives the interface too.
         AudioObjectPropertyAddress ba{kAudioDevicePropertyBufferFrameSize, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
@@ -675,19 +677,20 @@ void Engine::stop() {
     state_ = State::Stopped;
 }
 
-void Engine::setAppGains(const std::vector<std::pair<int, float>>& gains) {
-    appGains_ = gains;
+void Engine::setAppRoutes(const std::vector<AppRoute>& routes) {
+    appRoutes_ = routes;
     auto* b = link_.block();
     if (!b) return;
     size_t i = 0;
-    for (auto& [pid, gain] : gains) {
+    for (auto& r : routes) {
         if (i == shared::kMaxClients) break;
         uint32_t bits;
-        std::memcpy(&bits, &gain, sizeof bits);
+        std::memcpy(&bits, &r.gain, sizeof bits);
         auto& e = b->gains[i++];
-        if (e.pid.load(std::memory_order_relaxed) != pid) e.pid.store(0, std::memory_order_release);
+        if (e.pid.load(std::memory_order_relaxed) != r.pid) e.pid.store(0, std::memory_order_release);
         e.gainBits.store(bits, std::memory_order_relaxed);
-        e.pid.store(pid, std::memory_order_release);
+        e.lane.store(r.lane >= 0 && r.lane < int(shared::kMaxLanes) ? r.lane : -1, std::memory_order_relaxed);
+        e.pid.store(r.pid, std::memory_order_release);
     }
     for (; i < shared::kMaxClients; ++i) b->gains[i].pid.store(0, std::memory_order_release);
 }
@@ -794,6 +797,83 @@ OSStatus Engine::ioProc(AudioObjectID, const AudioTimeStamp*, const AudioBufferL
     return noErr;
 }
 
+// Runs `slots` in place over l / r. Bypassed or inactive slots fade out over 5 ms and are then skipped, with their latency.
+void Engine::runSlots(const std::vector<SlotPtr>& slots, float* l, float* r, int frames, bool bypass) {
+    const float step = float(1.0 / (0.005 * rate_));   // 5 ms bypass fade
+    for (const SlotPtr& sp : slots) {
+        Slot& s = *sp;
+        const float target = !bypass && s.wantActive.load(std::memory_order_relaxed) ? 1.f : 0.f;
+        const float inL = peakOf(l, frames), inR = peakOf(r, frames);
+        raise(s.peakInL, inL);
+        raise(s.peakInR, inR);
+        if ((s.wet == 0.f && target == 0.f) || !s.plugin || s.maxBlock < frames) {
+            raise(s.peakOutL, inL);   // skipped: what leaves is what came in
+            raise(s.peakOutR, inR);
+            continue;                 // bypassed: no processing, no plugin latency
+        }
+        if (s.layout == Layout::DualMono && !s.plugin2) {
+            raise(s.peakOutL, inL);   // the right-hand instance is not there (yet): skipped
+            raise(s.peakOutR, inR);
+            continue;
+        }
+        if (const uint32_t wv = workgroupVersion_.load(std::memory_order_acquire); s.workgroupSeen != wv) {
+            // Said on the audio thread, as the plug-in API asks. (JUCE 8.0.15's AU and VST3 wrappers ignore it; plug-ins
+            // that implement it, and later JUCE versions, make use of it.)
+            s.plugin->audioWorkgroupContextChanged(workgroup_);
+            if (s.plugin2) s.plugin2->audioWorkgroupContextChanged(workgroup_);
+            s.workgroupSeen = wv;
+        }
+        const size_t bytes = size_t(frames) * sizeof(float);
+        float* w0 = s.work.getWritePointer(0);
+        switch (s.layout) {
+        case Layout::Stereo:
+        case Layout::StereoToMono:
+            std::memcpy(w0, l, bytes);
+            std::memcpy(s.work.getWritePointer(1), r, bytes);
+            break;
+        case Layout::DualMono:
+            std::memcpy(w0, l, bytes);
+            std::memset(s.work.getWritePointer(1), 0, bytes);
+            break;
+        case Layout::MonoToStereo:
+            for (int f = 0; f < frames; ++f) w0[f] = 0.5f * (l[f] + r[f]);
+            std::memset(s.work.getWritePointer(1), 0, bytes);
+            break;
+        }
+        for (int c = 2; c < s.work.getNumChannels(); ++c) std::memset(s.work.getWritePointer(c), 0, bytes);
+        s.midi.clear();
+        juce::AudioBuffer<float> view(s.work.getArrayOfWritePointers(), s.work.getNumChannels(), frames);
+        s.plugin->processBlock(view, s.midi);
+        const float* wl = s.work.getReadPointer(0);
+        const float* wr = s.work.getReadPointer(1);
+        if (s.layout == Layout::DualMono) {
+            float* v0 = s.work2.getWritePointer(0);
+            std::memcpy(v0, r, bytes);
+            for (int c = 1; c < s.work2.getNumChannels(); ++c) std::memset(s.work2.getWritePointer(c), 0, bytes);
+            s.midi2.clear();
+            juce::AudioBuffer<float> view2(s.work2.getArrayOfWritePointers(), s.work2.getNumChannels(), frames);
+            s.plugin2->processBlock(view2, s.midi2);
+            wr = s.work2.getReadPointer(0);
+        } else if (s.layout == Layout::StereoToMono) {
+            wr = wl;
+        }
+        if (s.wet == 1.f && target == 1.f) {
+            std::memcpy(l, wl, size_t(frames) * sizeof(float));
+            std::memcpy(r, wr, size_t(frames) * sizeof(float));
+        } else {
+            float g = s.wet;
+            for (int f = 0; f < frames; ++f) {
+                g = target > g ? std::min(target, g + step) : std::max(target, g - step);
+                l[f] += (wl[f] - l[f]) * g;
+                r[f] += (wr[f] - r[f]) * g;
+            }
+            s.wet = g;
+        }
+        raise(s.peakOutL, peakOf(l, frames));
+        raise(s.peakOutR, peakOf(r, frames));
+    }
+}
+
 void Engine::process(AudioBufferList* out, const AudioTimeStamp* outTime) {
     const uint64_t t0 = mach_absolute_time();
     juce::ScopedNoDenormals noDenormals;
@@ -844,22 +924,50 @@ void Engine::process(AudioBufferList* out, const AudioTimeStamp* outTime) {
     }
     const uint32_t mask = shared::kRingFrames - 1;
     int silentFrames = 0;
-    for (int f = 0; f < frames; ++f) {
-        const int64_t s = start + f;
-        if (s >= writeEnd || s < writeEnd - int64_t(shared::kRingFrames)) {
-            mainL_[f] = mainR_[f] = 0.f;
-            ++silentFrames;
-            continue;
+    auto readRing = [&](const float* ring, float* l, float* r, bool count) {
+        for (int f = 0; f < frames; ++f) {
+            const int64_t s = start + f;
+            if (s >= writeEnd || s < writeEnd - int64_t(shared::kRingFrames)) {
+                l[f] = r[f] = 0.f;
+                if (count) ++silentFrames;
+                continue;
+            }
+            const size_t i = size_t(uint32_t(s) & mask) * shared::kChannels;
+            l[f] = ring[i];
+            r[f] = ring[i + 1];
         }
-        const size_t i = size_t(uint32_t(s) & mask) * shared::kChannels;
-        mainL_[f] = b->ring[i];
-        mainR_[f] = b->ring[i + 1];
-    }
+    };
+    readRing(b->ring, mainL_.data(), mainR_.data(), true);
     if (running && !settling && silentFrames) health_.silent.fetch_add(uint64_t(silentFrames), std::memory_order_relaxed);
-    const float pkL = peakOf(mainL_.data(), frames), pkR = peakOf(mainR_.data(), frames);
+
+    // Plugin chains. The audio thread announces which chain it is in so the control thread can retire old ones.
+    const Chain* chain;
+    do {
+        chain = current_.load(std::memory_order_acquire);
+        inUse_.store(chain, std::memory_order_seq_cst);
+    } while (chain != current_.load(std::memory_order_seq_cst));
+    const bool bypass = bypass_.load(std::memory_order_relaxed);
+
+    // Apps with a chain of their own play into lanes, out of the mix: each lane runs its app's chain and joins the mix
+    // here, before the monitor chain. What the apps played, untouched (meters, the unprocessed copy), is the mix plus
+    // every lane as it arrived.
+    std::memcpy(rawL_.data(), mainL_.data(), size_t(frames) * sizeof(float));
+    std::memcpy(rawR_.data(), mainR_.data(), size_t(frames) * sizeof(float));
+    for (uint32_t lane = 0; lane < shared::kMaxLanes; ++lane) {
+        readRing(b->lanes[lane], laneL_.data(), laneR_.data(), false);
+        const bool sound = peakOf(laneL_.data(), frames) > 0.f || peakOf(laneR_.data(), frames) > 0.f;
+        const bool hasChain = chain && lane < chain->lanes.size() && !chain->lanes[lane].empty();
+        if (!sound && !hasChain) continue;
+        if (sound)
+            for (int f = 0; f < frames; ++f) { rawL_[size_t(f)] += laneL_[size_t(f)]; rawR_[size_t(f)] += laneR_[size_t(f)]; }
+        if (hasChain) runSlots(chain->lanes[lane], laneL_.data(), laneR_.data(), frames, bypass);   // also while silent: tails ring out
+        for (int f = 0; f < frames; ++f) { mainL_[size_t(f)] += laneL_[size_t(f)]; mainR_[size_t(f)] += laneR_[size_t(f)]; }
+    }
+
+    const float pkL = peakOf(rawL_.data(), frames), pkR = peakOf(rawR_.data(), frames);
     raise(meters_.inL, pkL);
     raise(meters_.inR, pkR);
-    meters_.lufsIn.store(loudIn_.process(mainL_.data(), mainR_.data(), frames), std::memory_order_relaxed);
+    meters_.lufsIn.store(loudIn_.process(rawL_.data(), rawR_.data(), frames), std::memory_order_relaxed);
     if (pkL > 1e-5f || pkR > 1e-5f) health_.signalCycles.fetch_add(1, std::memory_order_relaxed);
 
     auto writePair = [&](int pair, const float* l, const float* r) {
@@ -883,88 +991,12 @@ void Engine::process(AudioBufferList* out, const AudioTimeStamp* outTime) {
     // Unprocessed copy, taken before any plugin touches the signal.
     const int mainPair = mainOut_.load(std::memory_order_relaxed);
     const int rawPair = analyzerOut_.load(std::memory_order_relaxed);
-    if (sideOn_.load(std::memory_order_relaxed)) side_.push(mainL_.data(), mainR_.data(), frames);
+    if (sideOn_.load(std::memory_order_relaxed)) side_.push(rawL_.data(), rawR_.data(), frames);
     else if (analyzerOn_.load(std::memory_order_relaxed) && copyHere_.load(std::memory_order_relaxed) && rawPair != mainPair)
-        writePair(rawPair, mainL_.data(), mainR_.data());
+        writePair(rawPair, rawL_.data(), rawR_.data());
 
-    // Plugin chain. The audio thread announces which chain it is in so the control thread can retire old ones.
-    const Chain* chain;
-    do {
-        chain = current_.load(std::memory_order_acquire);
-        inUse_.store(chain, std::memory_order_seq_cst);
-    } while (chain != current_.load(std::memory_order_seq_cst));
-    if (chain) {
-        const float step = float(1.0 / (0.005 * rate_));   // 5 ms bypass fade
-        const bool bypass = bypass_.load(std::memory_order_relaxed);
-        for (const SlotPtr& sp : chain->slots) {
-            Slot& s = *sp;
-            const float target = !bypass && s.wantActive.load(std::memory_order_relaxed) ? 1.f : 0.f;
-            const float inPeak = std::max(peakOf(mainL_.data(), frames), peakOf(mainR_.data(), frames));
-            raise(s.peakIn, inPeak);
-            if ((s.wet == 0.f && target == 0.f) || !s.plugin || s.maxBlock < frames) {
-                raise(s.peakOut, inPeak);   // skipped: what leaves is what came in
-                continue;                   // bypassed: no processing, no plugin latency
-            }
-            if (s.layout == Layout::DualMono && !s.plugin2) {
-                raise(s.peakOut, inPeak);   // the right-hand instance is not there (yet): skipped
-                continue;
-            }
-            if (const uint32_t wv = workgroupVersion_.load(std::memory_order_acquire); s.workgroupSeen != wv) {
-                // Said on the audio thread, as the plug-in API asks. (JUCE 8.0.15's AU and VST3 wrappers ignore it; plug-ins
-                // that implement it, and later JUCE versions, make use of it.)
-                s.plugin->audioWorkgroupContextChanged(workgroup_);
-                if (s.plugin2) s.plugin2->audioWorkgroupContextChanged(workgroup_);
-                s.workgroupSeen = wv;
-            }
-            const size_t bytes = size_t(frames) * sizeof(float);
-            float* w0 = s.work.getWritePointer(0);
-            switch (s.layout) {
-            case Layout::Stereo:
-            case Layout::StereoToMono:
-                std::memcpy(w0, mainL_.data(), bytes);
-                std::memcpy(s.work.getWritePointer(1), mainR_.data(), bytes);
-                break;
-            case Layout::DualMono:
-                std::memcpy(w0, mainL_.data(), bytes);
-                std::memset(s.work.getWritePointer(1), 0, bytes);
-                break;
-            case Layout::MonoToStereo:
-                for (int f = 0; f < frames; ++f) w0[f] = 0.5f * (mainL_[size_t(f)] + mainR_[size_t(f)]);
-                std::memset(s.work.getWritePointer(1), 0, bytes);
-                break;
-            }
-            for (int c = 2; c < s.work.getNumChannels(); ++c) std::memset(s.work.getWritePointer(c), 0, bytes);
-            s.midi.clear();
-            juce::AudioBuffer<float> view(s.work.getArrayOfWritePointers(), s.work.getNumChannels(), frames);
-            s.plugin->processBlock(view, s.midi);
-            const float* wl = s.work.getReadPointer(0);
-            const float* wr = s.work.getReadPointer(1);
-            if (s.layout == Layout::DualMono) {
-                float* v0 = s.work2.getWritePointer(0);
-                std::memcpy(v0, mainR_.data(), bytes);
-                for (int c = 1; c < s.work2.getNumChannels(); ++c) std::memset(s.work2.getWritePointer(c), 0, bytes);
-                s.midi2.clear();
-                juce::AudioBuffer<float> view2(s.work2.getArrayOfWritePointers(), s.work2.getNumChannels(), frames);
-                s.plugin2->processBlock(view2, s.midi2);
-                wr = s.work2.getReadPointer(0);
-            } else if (s.layout == Layout::StereoToMono) {
-                wr = wl;
-            }
-            if (s.wet == 1.f && target == 1.f) {
-                std::memcpy(mainL_.data(), wl, size_t(frames) * sizeof(float));
-                std::memcpy(mainR_.data(), wr, size_t(frames) * sizeof(float));
-            } else {
-                float g = s.wet;
-                for (int f = 0; f < frames; ++f) {
-                    g = target > g ? std::min(target, g + step) : std::max(target, g - step);
-                    mainL_[f] += (wl[f] - mainL_[f]) * g;
-                    mainR_[f] += (wr[f] - mainR_[f]) * g;
-                }
-                s.wet = g;
-            }
-            raise(s.peakOut, std::max(peakOf(mainL_.data(), frames), peakOf(mainR_.data(), frames)));
-        }
-    }
+    // The monitor chain, over everything.
+    if (chain) runSlots(chain->slots, mainL_.data(), mainR_.data(), frames, bypass);
     inUse_.store(nullptr, std::memory_order_release);
 
     // Meters see the chain's output; isolated listening only changes what reaches the monitors.

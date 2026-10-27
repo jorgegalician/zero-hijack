@@ -107,7 +107,7 @@ private:
     PluginBrowser& owner;
 };
 
-PluginBrowser::PluginBrowser(app::Core& c, int after) : core(c), afterSlot(after) {
+PluginBrowser::PluginBrowser(app::Core& c, int after, juce::String key, juce::String name) : core(c), afterSlot(after), appKey(std::move(key)), appName(std::move(name)) {
     list = std::make_unique<List>(*this);
     addAndMakeVisible(*list);
     addAndMakeVisible(search);
@@ -214,7 +214,7 @@ void PluginBrowser::refilter() {
 void PluginBrowser::addSelected(bool afterSelected) {
     if (selected < 0 || selected >= shown.size()) return;
     // Opened from a plugin's menu, ⌥↵ (or the plain button) puts the new one right after it.
-    core.addPlugin(shown[selected], afterSelected || afterSlot >= 0 ? afterSlot : -1);
+    core.addPlugin(shown[selected], afterSelected || afterSlot >= 0 ? afterSlot : -1, appKey);
     if (onClose) onClose();
 }
 
@@ -350,8 +350,8 @@ void PluginBrowser::paint(Graphics& g) {
     g.setFont(fonts::sans(12.f));
     g.drawText(countText(), f, juce::Justification::centredLeft, true);
     juce::AttributedString as;
-    String where = tr("added_at_the_end_of_a209");
-    for (auto& sv : core.slots())
+    String where = appKey.isEmpty() ? tr("added_at_the_end_of_a209") : tr("added_to_app_chain") + appName + u8(" · ");
+    for (auto& sv : appKey.isEmpty() ? core.slots() : core.appSlots(appKey))
         if (sv.id == afterSlot) where = tr("added_after_104d") + u8(sv.name) + tr("text_f4e1");
     as.append(where, fonts::sans(12.f), muted);
     as.append(u8("⌥↵"), fonts::sans(12.f, 500), soft);

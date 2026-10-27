@@ -234,6 +234,10 @@ void Look::drawButtonBackground(juce::Graphics& g, juce::Button& b, const juce::
     const float radius = float(b.getProperties().getWithDefault("radius", 7.0));
     g.setColour(fill);
     g.fillRoundedRectangle(r, radius);
+    if (b.getProperties()["dashed"]) {   // "add something here": a dashed outline
+        dashedBox(g, r, handle, radius);
+        return;
+    }
     if (!border.isTransparent()) {
         g.setColour(border);
         g.drawRoundedRectangle(r, radius, 1.f);

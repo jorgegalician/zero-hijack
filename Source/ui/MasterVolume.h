@@ -21,7 +21,8 @@ public:
         poll();
     }
 
-    bool showCaption = true;   // "VOLUMEN" above (main window); the panel draws its own label
+    bool showCaption = true;
+    bool unitless = false;      // the menu-bar panel leaves "dB" out of its figures   // "VOLUMEN" above (main window); the panel draws its own label
     float level = -1.f;        // 0..1 output meter under the track; < 0 hides it
     void setLevel(float l) { if (l != level) { level = l; repaint(); } }
     int valueWidth() const { return textWidth(fonts::mono(12.f), u8("−64,0 dB")) + 4; }
@@ -61,7 +62,7 @@ public:
         g.setFont(fonts::mono(12.f));
         // The device's own volume has no dB scale we can rely on: show the slider position.
         const juce::String text = hardware ? juce::String(juce::roundToInt(value * 100.f)) + " %"
-                                           : muted || db < -999.f ? u8("−∞ dB") : num(db, 1) + " dB";
+                                           : (muted || db < -999.f ? u8("−∞") : num(db, 1)) + (unitless ? "" : " dB");
         g.drawText(text, valueArea, juce::Justification::centredRight, false);
     }
 

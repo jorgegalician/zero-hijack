@@ -186,8 +186,14 @@ public:
             g.setColour(txt);
             g.setFont(fonts::sans(13.f, 600));
             g.drawText(tr("lat_total_title_7a21"), head, juce::Justification::centredLeft);
-            g.setFont(fonts::mono(18.f, 600));
+            const auto big = fonts::mono(18.f, 600);
+            g.setFont(big);
             g.drawText(ms(total), head, juce::Justification::centredRight);
+            if (d.samples) {
+                g.setColour(dim);
+                g.setFont(fonts::mono(11.5f));
+                g.drawText(samplesText(total), head.withTrimmedRight(textWidth(big, ms(total)) + 10), juce::Justification::centredRight);
+            }
         }
         g.setColour(dim);
         g.setFont(fonts::sans(11.5f));
@@ -294,7 +300,7 @@ public:
     std::function<void()> onHover, onLeave, onClick;
     void mouseEnter(const juce::MouseEvent&) override { startTimer(180); }
     void mouseExit(const juce::MouseEvent&) override { stopTimer(); if (onLeave) onLeave(); }
-    void mouseDown(const juce::MouseEvent&) override { stopTimer(); if (onLeave) onLeave(); if (onClick) onClick(); }
+    void mouseDown(const juce::MouseEvent&) override { stopTimer(); if (onClick) onClick(); }
 private:
     void timerCallback() override { stopTimer(); if (onHover) onHover(); }
 };
@@ -316,8 +322,20 @@ public:
         cutsHit.setAlpha(0.f);
         addAndMakeVisible(totalHit);
         totalHit.setMouseCursor(juce::MouseCursor::PointingHandCursor);
+        // Hovering the total shows its breakdown; a click keeps it open until the next click anywhere else.
         totalHit.onHover = [this] { showCard(); };
-        totalHit.onLeave = [this] { hideCard(); };
+        totalHit.onLeave = [this] { if (!cardPinned) hideCard(); };
+        totalHit.onClick = [this] {
+            cardPinned = !cardPinned;
+            if (cardPinned) { showCard(); juce::Desktop::getInstance().addGlobalMouseListener(&clickAway); }
+            else unpinCard();
+            repaint();
+        };
+        clickAway.onDown = [this](const juce::MouseEvent& e) {
+            if (!cardPinned || e.eventComponent == &totalHit) return;
+            if (card && (e.eventComponent == card.get() || card->isParentOf(e.eventComponent))) return;
+            juce::MessageManager::callAsync([safe = juce::Component::SafePointer<Header>(this)] { if (safe) { safe->unpinCard(); safe->repaint(); } });
+        };
         addAndMakeVisible(outputHit);
         outputHit.setMouseCursor(juce::MouseCursor::PointingHandCursor);
         outputHit.setAlpha(0.f);
@@ -328,7 +346,7 @@ public:
         bypass.setButtonText("BYPASS");
         bypass.setAlpha(0.f);   // the face is painted by the header; the button only takes the clicks
     }
-    ~Header() override { hideCard(); }
+    ~Header() override { unpinCard(); }
     std::function<void()> onSettings;
 
     void update() {
@@ -416,8 +434,13 @@ public:
                 const String v = msOnly(total);
                 const int vw = textWidth(fonts::mono(22.f, 600), v) + 4 + textWidth(fonts::mono(12.f), "ms");
                 const int uy = statsArea.getY() + 45;
-                g.setColour(muted);
-                for (int dx = 0; dx < vw; dx += 3) g.fillRect(totalHit.getX() + dx, uy, 1, 1);
+                if (cardPinned) {
+                    g.setColour(accent);
+                    g.fillRect(totalHit.getX(), uy, vw, 1);
+                } else {
+                    g.setColour(muted);
+                    for (int dx = 0; dx < vw; dx += 3) g.fillRect(totalHit.getX() + dx, uy, 1, 1);
+                }
             }
             stat(tr("dropouts_313a"), String(late), {}, late > 0 ? dangerText : text, false);
         }
@@ -501,6 +524,17 @@ public:
         card->toFront(false);
     }
     void hideCard() { card.reset(); }
+    void unpinCard() {
+        cardPinned = false;
+        juce::Desktop::getInstance().removeGlobalMouseListener(&clickAway);
+        if (!totalHit.isMouseOver()) hideCard();
+    }
+    // Any click while the card is pinned: one outside it and the total unpins it.
+    struct ClickAway : juce::MouseListener {
+        std::function<void(const juce::MouseEvent&)> onDown;
+        void mouseDown(const juce::MouseEvent& e) override { if (onDown) onDown(e); }
+    } clickAway;
+    bool cardPinned = false;
 
     juce::TextButton settings;
 
@@ -765,270 +799,16 @@ juce::AttributedString rich(BannerView::Kind k, std::initializer_list<std::pair<
     return as;
 }
 
-// ================================================================== apps
+// ================================================================== signal chain: apps, their own chains, the monitor chain
 
-class AppRowView : public juce::Component {
-public:
-    explicit AppRowView(app::Core& c) : core(c) {
-        for (auto* b : {&pin, &mute}) addAndMakeVisible(*b);
-        addAndMakeVisible(slider);
-        makeIconButton(pin, icons::star, 1.8f);
-        makeIconButton(mute, icons::speaker, 1.8f);
-        pin.onClick = [this] { core.setAppPinned(row.key, row.name, row.bundleID, !row.pinned); };
-        mute.onClick = [this] { core.setAppMuted(row.key, !row.muted); };
-        slider.onChange = [this](float db) {
-            row.gainDb = db;
-            if (row.muted) core.setAppMuted(row.key, false);
-            core.setAppGain(row.key, db);
-            repaint();
-        };
-        slider.setWantsKeyboardFocus(true);
-    }
-
-    void set(const app::AppRow& r, bool showLevel) {
-        row = r;
-        pin.getProperties().set("iconFill", r.pinned);
-        pin.getProperties().set("textColour", int64_t(r.pinned ? 0xffe7e9ec : 0xff5b626c));
-        pin.setTooltip(r.pinned ? tr("unpin_c426") + r.name + tr("text_55d8") : tr("pin_8a3e") + r.name);
-        mute.getProperties().set("icon", r.muted ? icons::speakerOff : icons::speaker);
-        mute.getProperties().set("textColour", int64_t(r.muted ? 0xffff8a8a : 0xff9aa1ab));
-        mute.setTooltip((r.muted ? tr("unmute_b1da") : tr("mute_2d52")) + r.name);
-        slider.setDb(r.muted ? app::Core::kAppMinDb : r.gainDb);
-        slider.dimmed = !r.playing;
-        if (!showLevel) slider.level = -1.f;
-        else if (slider.level < 0.f) slider.level = 0.f;
-        pin.repaint();
-        mute.repaint();
-        slider.repaint();
-        repaint();
-    }
-    void setLevel(float lin) {
-        if (slider.level < 0.f) return;
-        const float v = lin <= 0.f ? 0.f : juce::jlimit(0.f, 1.f, (20.f * std::log10(lin) + 60.f) / 60.f);
-        slider.level = std::max(v, slider.level * 0.85f);
-        slider.repaint();
-    }
-
-    void resized() override {
-        auto r = getLocalBounds().withTrimmedLeft(4).withTrimmedRight(12);
-        pin.setBounds(r.removeFromLeft(28).withSizeKeepingCentre(28, 28));
-        r.removeFromLeft(10);
-        iconArea = r.removeFromLeft(28);
-        r.removeFromLeft(10);
-        nameArea = r.removeFromLeft(nameWidth);
-        r.removeFromLeft(10);
-        mute.setBounds(r.removeFromLeft(32).withSizeKeepingCentre(32, 32));
-        r.removeFromLeft(10);
-        valueArea = r.removeFromRight(72);
-        r.removeFromRight(10);
-        slider.setBounds(r.withSizeKeepingCentre(r.getWidth(), 28));
-    }
-
-    void paint(Graphics& g) override {
-        drawAppIcon(g, row.bundleID, row.name, iconArea.withSizeKeepingCentre(28, 28).toFloat());
-        // Pinned shows in the star, playing in the meter and the dimmed slider: the name is all the row needs.
-        g.setColour(row.playing ? strong : muted);
-        g.setFont(fonts::sans(14.f, 500));
-        g.drawText(row.name, nameArea, juce::Justification::centredLeft, true);
-        g.setColour(soft);
-        g.setFont(fonts::mono(12.f));
-        g.drawText(fmtGain(slider.getDb(), row.muted), valueArea, juce::Justification::centredRight);
-    }
-
-    app::AppRow row;
-    int nameWidth = 200;
-
-private:
-    app::Core& core;
-    juce::TextButton pin, mute;
-    GainSlider slider;
-    juce::Rectangle<int> iconArea, nameArea, valueArea;
-};
-
-class OutsideRowView : public juce::Component {
-public:
-    OutsideRowView() {
-        addAndMakeVisible(how);
-        makeGhost(how);
-        how.getProperties().set("textColour", int64_t(0xff8fd8ee));
-        how.onClick = [this] { routingHelp(u8(app.name)); };
-    }
-    void set(const platform::AudioApp& a) {
-        app = a;
-        how.setButtonText(tr("how_to_route_it_df6b"));
-        resized();
-        repaint();
-    }
-    void resized() override {
-        auto r = getLocalBounds().withTrimmedRight(8);
-        const int w = buttonWidth(how);
-        how.setBounds(r.removeFromRight(w).withSizeKeepingCentre(w, 28));
-    }
-    void paint(Graphics& g) override {
-        g.setOpacity(0.8f);
-        auto r = getLocalBounds().withTrimmedLeft(4 + 28 + 10);
-        drawAppIcon(g, u8(app.bundleID), u8(app.name), r.removeFromLeft(28).withSizeKeepingCentre(28, 28).toFloat());
-        r.removeFromLeft(10);
-        auto n = r.removeFromLeft(nameWidth);
-        g.setColour(strong.withAlpha(0.8f));
-        g.setFont(fonts::sans(14.f, 500));
-        g.drawText(u8(app.name), n.removeFromTop(n.getHeight() / 2 + 2).withTrimmedTop(3), juce::Justification::bottomLeft, true);
-        g.setColour(warn.withAlpha(0.85f));
-        g.setFont(fonts::sans(11.f));
-        g.drawText(app.viaInterface ? tr("straight_to_the_interface_d5d5") : u8(app.otherDevice), n.withTrimmedTop(2), juce::Justification::topLeft, true);
-        r.removeFromLeft(10);
-        r.setRight(how.getX() - 10);
-        g.setColour(muted.withAlpha(0.8f));
-        g.setFont(fonts::sans(12.f));
-        g.drawText(app.viaInterface ? tr("doesn_t_go_through_zero_0db5")
-                                    : tr("doesn_t_go_through_zero_605f"),
-                   r, juce::Justification::centredLeft, true);
-    }
-    platform::AudioApp app;
-    int nameWidth = 190;
-
-private:
-    juce::TextButton how;
-};
-
-class AppsSection : public juce::Component, private juce::Timer {
-public:
-    explicit AppsSection(app::Core& c) : core(c) {
-        addAndMakeVisible(pinApp);
-        pinApp.getProperties().set("icon", icons::star);
-        pinApp.getProperties().set("chevron", true);
-        pinApp.onClick = [this] { pinMenu(); };
-        startTimerHz(30);
-    }
-
-    void update() {
-        prefs = core.uiPrefs();
-        auto rowsNow = core.appRows();
-        auto outside = core.outsideApps();
-        pinApp.setButtonText(tr("pin_app_50fe"));
-        // Reuse row components so a slider being dragged keeps its mouse.
-        while (rows.size() > rowsNow.size()) rows.pop_back();
-        while (rows.size() < rowsNow.size()) { rows.push_back(std::make_unique<AppRowView>(core)); addAndMakeVisible(*rows.back()); }
-        for (size_t i = 0; i < rowsNow.size(); ++i) { rows[i]->nameWidth = prefs.appLevel ? 190 : 200; rows[i]->set(rowsNow[i], prefs.appLevel); }
-        const size_t nOut = prefs.outsideRows ? outside.size() : 0;
-        while (outRows.size() > nOut) outRows.pop_back();
-        while (outRows.size() < nOut) { outRows.push_back(std::make_unique<OutsideRowView>()); addAndMakeVisible(*outRows.back()); }
-        for (size_t i = 0; i < nOut; ++i) outRows[i]->set(outside[i]);
-        outsideNames.clear();
-        for (auto& a : outside) outsideNames.add(u8(a.name));
-        resized();
-        repaint();
-    }
-
-    int preferredHeight() const {
-        int h = 14 + 40 + 6 + int(std::max<size_t>(1, rows.size()) + outRows.size()) * 42 + 10;
-        if (footerVisible()) h += 34;
-        return h;
-    }
-
-    void resized() override {
-        auto r = getLocalBounds().reduced(16, 0).withTrimmedTop(14);
-        auto head = r.removeFromTop(40);
-        const int w = buttonWidth(pinApp);
-        pinApp.setBounds(head.removeFromRight(w).withSizeKeepingCentre(w, 32));
-        titleArea = head;
-        r.removeFromTop(6);
-        for (auto& row : rows) row->setBounds(r.removeFromTop(42));
-        if (rows.empty()) emptyArea = r.removeFromTop(42); else emptyArea = {};
-        for (auto& row : outRows) row->setBounds(r.removeFromTop(42));
-        footerArea = footerVisible() ? r.removeFromTop(34) : juce::Rectangle<int>();
-    }
-
-    void paint(Graphics& g) override {
-        panelBox(g, getLocalBounds());
-        auto t = titleArea;
-        g.setColour(text);
-        g.setFont(fonts::sans(16.f, 600));
-        g.drawText(tr("apps_0ff1"), t, juce::Justification::centredLeft);
-        if (!emptyArea.isEmpty()) {
-            g.setColour(faint);
-            g.setFont(fonts::sans(13.f));
-            g.drawText(tr("no_app_is_playing_through_be7b"), emptyArea.withTrimmedLeft(4), juce::Justification::centredLeft, true);
-        }
-        if (!footerArea.isEmpty()) {
-            g.setColour(panelLine);
-            g.fillRect(footerArea.getX(), footerArea.getY() + 6, footerArea.getWidth(), 1);
-            auto f = footerArea.withTrimmedTop(8).reduced(4, 0);
-            const String hint = tr("double_click_a_slider_to_16ff");
-            g.setFont(fonts::sans(12.f));
-            g.setColour(faint);
-            const int hw = textWidth(fonts::sans(12.f), hint);
-            g.drawText(hint, f.removeFromRight(hw), juce::Justification::centredRight);
-            if (!outsideNames.isEmpty() && !prefs.outsideRows) {
-                g.setColour(warn);
-                g.fillEllipse(juce::Rectangle<float>(float(f.getX()), float(f.getCentreY()) - 3.f, 6.f, 6.f));
-                g.setColour(muted);
-                const String n = String(outsideNames.size());
-                g.drawText((outsideNames.size() == 1 ? tr("1_app_outside_the_chain_b14b")
-                                                     : n + tr("apps_outside_the_chain_can_f0f0")) +
-                               outsideNames.joinIntoString(", "),
-                           f.withTrimmedLeft(14).withTrimmedRight(12), juce::Justification::centredLeft, true);
-            }
-        }
-    }
-
-private:
-    bool footerVisible() const { return !rows.empty() && !prefs.appLevel; }
-    void timerCallback() override {
-        if (!isShowing()) return;
-        auto peaks = core.takeAppPeaks();
-        for (auto& r : rows) r->setLevel(peaks.count(r->row.key) ? peaks[r->row.key] : 0.f);
-    }
-    void pinMenu() {
-        juce::PopupMenu m;
-        auto open = platform::regularApps();
-        std::set<String> listed;
-        for (auto& r : core.appRows()) if (r.pinned) listed.insert(r.name);
-        int id = 1;
-        std::vector<platform::NamedApp> items;
-        for (auto& a : open) {
-            if (listed.count(u8(a.name))) continue;
-            items.push_back(a);
-            auto img = appIcon(u8(a.bundleID), u8(a.name));
-            m.addItem(juce::PopupMenu::Item(u8(a.name)).setID(id++).setImage(img.isValid() ? std::make_unique<juce::DrawableImage>(img) : nullptr));
-        }
-        if (items.empty()) m.addItem(-1, tr("no_other_open_apps_d143"), false);
-        m.addSeparator();
-        m.addItem(10000, tr("other_app_f6fa"));
-        m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&pinApp), [this, items](int r) {
-            if (r > 0 && r <= int(items.size())) core.setAppPinned(u8(items[size_t(r - 1)].bundleID), u8(items[size_t(r - 1)].name), u8(items[size_t(r - 1)].bundleID), true);
-            if (r == 10000) chooseApp();
-        });
-    }
-    void chooseApp() {
-        chooser = std::make_unique<juce::FileChooser>(tr("choose_an_app_to_pin_8507"), juce::File("/Applications"), "*.app");
-        chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [this](const juce::FileChooser& fc) {
-            const auto f = fc.getResult();
-            if (f == juce::File()) return;
-            const auto a = platform::appAt(f.getFullPathName().toStdString());
-            if (a.bundleID.empty()) return;
-            core.setAppPinned(u8(a.bundleID), u8(a.name), u8(a.bundleID), true);
-        });
-    }
-
-    app::Core& core;
-    app::UiPrefs prefs;
-    juce::TextButton pinApp;
-    std::unique_ptr<juce::FileChooser> chooser;
-    std::vector<std::unique_ptr<AppRowView>> rows;
-    std::vector<std::unique_ptr<OutsideRowView>> outRows;
-    juce::StringArray outsideNames;
-    juce::Rectangle<int> titleArea, footerArea, emptyArea;
-};
-
-// ================================================================== chain
-
+// One plug-in. Full size in the monitor chain (drag handle, latency in samples and ms); compact inside an app's card.
 class SlotRow : public juce::Component {
 public:
-    explicit SlotRow(app::Core& c) : core(c) {
+    SlotRow(app::Core& c, bool isCompact) : core(c), compact(isCompact) {
         addAndMakeVisible(power);
         addAndMakeVisible(open);
         addAndMakeVisible(more);
+        if (compact) { power.diameter = 26.f; open.getProperties().set("size", 13.0); }
         makeIconButton(more, "M5 12m-1.8 0a1.8 1.8 0 1 0 3.6 0a1.8 1.8 0 1 0-3.6 0M12 12m-1.8 0a1.8 1.8 0 1 0 3.6 0a1.8 1.8 0 1 0-3.6 0M19 12m-1.8 0a1.8 1.8 0 1 0 3.6 0a1.8 1.8 0 1 0-3.6 0", 1.f, true);
         power.onClick = [this] { if (!view.failed) core.setActive(view.id, !view.active); };
         open.onClick = [this] {
@@ -1053,6 +833,20 @@ public:
     }
 
     void resized() override {
+        if (compact) {
+            auto r = getLocalBounds().withTrimmedLeft(12).withTrimmedRight(8);
+            r.removeFromLeft(14 + 10);
+            power.setBounds(r.removeFromLeft(26).withSizeKeepingCentre(26, 26));
+            more.setBounds(r.removeFromRight(28).withSizeKeepingCentre(28, 28));
+            r.removeFromRight(6);
+            const int w = buttonWidth(open);
+            open.setBounds(r.removeFromRight(w).withSizeKeepingCentre(w, 28));
+            r.removeFromRight(10);
+            meterArea = r.removeFromRight(18).withSizeKeepingCentre(18, 24);
+            r.removeFromRight(10);
+            textRight = r.getRight();
+            return;
+        }
         auto r = getLocalBounds().withTrimmedLeft(8).withTrimmedRight(12);
         r.removeFromLeft(14 + 12 + 16 + 12);
         power.setBounds(r.removeFromLeft(30).withSizeKeepingCentre(30, 30));
@@ -1063,12 +857,13 @@ public:
         const int w = buttonWidth(open);
         open.setBounds(buttonSlot.removeFromRight(w).withSizeKeepingCentre(w, 32));
         r.removeFromRight(12);
-        meterArea = r.removeFromRight(18).withSizeKeepingCentre(18, 30);
+        meterArea = r.removeFromRight(22).withSizeKeepingCentre(22, 30);
         r.removeFromRight(14);
         textRight = r.getRight();
     }
 
     void paint(Graphics& g) override {
+        if (compact) { paintCompact(g); return; }
         panelBox(g, getLocalBounds(), slot, view.failed ? themed(juce::Colour(0xff4a2626)) : slotLine, 10.f);
         auto r = getLocalBounds().withTrimmedLeft(8);
         // Drag handle: six dots.
@@ -1081,24 +876,7 @@ public:
         g.setFont(fonts::mono(12.f));
         g.drawText(String(n), r.removeFromLeft(16), juce::Justification::centred);
         r.removeFromLeft(12 + 30 + 12);
-        // In / out meters just before the latency.
-        for (int k = 0; k < 2; ++k) {
-            const auto b = juce::Rectangle<float>(float(meterArea.getX() + k * 8), float(meterArea.getY()), 5.f, float(meterArea.getHeight()));
-            g.setColour(meterBg);
-            g.fillRoundedRectangle(b, 1.5f);
-            const float v = k == 0 ? meterIn : meterOut;
-            if (v > 0.f) {
-                const float yG = 48.f / 60.f, yY = 57.f / 60.f;   // -12 dB and -3 dB
-                juce::Graphics::ScopedSaveState ss(g);
-                g.reduceClipRegion(b.withTop(b.getBottom() - b.getHeight() * v).toNearestInt());
-                g.setColour(green);
-                g.fillRect(b.withTop(b.getBottom() - b.getHeight() * yG));
-                g.setColour(altered);
-                g.fillRect(b.withTop(b.getBottom() - b.getHeight() * yY).withBottom(b.getBottom() - b.getHeight() * yG));
-                g.setColour(danger);
-                g.fillRect(b.withBottom(b.getBottom() - b.getHeight() * yY));
-            }
-        }
+        paintMeters(g, 4.f, 5.f, 13.f);
         r.setRight(textRight);
 
         // Latency on the right.
@@ -1140,6 +918,56 @@ public:
         g.drawText(subtitle(), r.withTrimmedTop(1), juce::Justification::topLeft, true);
     }
 
+    // An app's plug-in: one line, name and maker side by side, latency in ms.
+    void paintCompact(Graphics& g) {
+        panelBox(g, getLocalBounds(), panel, view.failed ? themed(juce::Colour(0xff4a2626)) : slotLine, 8.f);
+        auto r = getLocalBounds().withTrimmedLeft(12);
+        g.setColour(muted);
+        g.setFont(fonts::mono(12.f));
+        g.drawText(String(n), r.removeFromLeft(14), juce::Justification::centred);
+        r.removeFromLeft(10 + 26 + 10);
+        paintMeters(g, 3.f, 4.f, 11.f);
+        r.setRight(textRight);
+        const bool counts = view.active && !view.failed;
+        const String lat = view.failed ? u8("—") : fmtMs(view.latency, rate);
+        g.setFont(fonts::mono(12.f));
+        g.setColour(view.failed ? dangerText : !counts ? faint : view.latency > 0 && view.latency * 1000.0 / rate >= 3.0 ? warn : dim);
+        const int lw = textWidth(fonts::mono(12.f), lat);
+        g.drawText(lat, r.removeFromRight(lw), juce::Justification::centredRight);
+        r.removeFromRight(10);
+        const String name = u8(view.name);
+        const int nw = std::min(r.getWidth(), textWidth(fonts::sans(13.f, 600), name) + 2);
+        g.setColour(view.failed ? dangerText : view.active ? strong : muted);
+        g.setFont(fonts::sans(13.f, 600));
+        g.drawText(name, r.removeFromLeft(nw), juce::Justification::centredLeft, true);
+        r.removeFromLeft(10);
+        g.setColour(muted);
+        g.setFont(fonts::sans(12.f));
+        g.drawText(subtitle(), r, juce::Justification::centredLeft, true);
+    }
+
+    // Input L R, then output L R: two stereo pairs, `pairAt` apart, so they don't read as one L/R meter.
+    void paintMeters(Graphics& g, float barW, float pitch, float pairAt) {
+        for (int k = 0; k < 4; ++k) {
+            const float x = float(meterArea.getX()) + (k / 2) * pairAt + (k % 2) * pitch;
+            const auto b = juce::Rectangle<float>(x, float(meterArea.getY()), barW, float(meterArea.getHeight()));
+            g.setColour(meterBg);
+            g.fillRoundedRectangle(b, 1.f);
+            const float v = meter[k];
+            if (v > 0.f) {
+                const float yG = 48.f / 60.f, yY = 57.f / 60.f;   // -12 dB and -3 dB
+                juce::Graphics::ScopedSaveState ss(g);
+                g.reduceClipRegion(b.withTop(b.getBottom() - b.getHeight() * v).toNearestInt());
+                g.setColour(green);
+                g.fillRect(b.withTop(b.getBottom() - b.getHeight() * yG));
+                g.setColour(altered);
+                g.fillRect(b.withTop(b.getBottom() - b.getHeight() * yY).withBottom(b.getBottom() - b.getHeight() * yG));
+                g.setColour(danger);
+                g.fillRect(b.withBottom(b.getBottom() - b.getHeight() * yY));
+            }
+        }
+    }
+
     String subtitle() const {
         const String fmt = view.format == "AudioUnit" ? "AU" : u8(view.format);
         String sub = view.name != view.pluginName ? u8(view.pluginName) : u8(view.maker);
@@ -1153,19 +981,19 @@ public:
     int n = 0;
 
     // Little in / out meters: fast attack, slow fall, like the Levels panel.
-    void setPeaks(float in, float out) {
+    void setPeaks(const app::Core::SlotPeaks& p) {
         auto pos = [](float lin) { return lin <= 0.f ? 0.f : juce::jlimit(0.f, 1.f, (20.f * std::log10(lin) + 60.f) / 60.f); };
-        meterIn = std::max(pos(in), meterIn * 0.86f);
-        meterOut = std::max(pos(out), meterOut * 0.86f);
+        const float lin[4] = {p.inL, p.inR, p.outL, p.outR};
+        for (int k = 0; k < 4; ++k) meter[k] = std::max(pos(lin[k]), meter[k] * 0.86f);
         repaint(meterArea);
     }
 
-    // The whole row (outside its buttons) can be dragged to reorder; the chain section does the work.
+    // The whole row (outside its buttons) can be dragged to reorder; the section does the work. Monitor chain only.
     std::function<void(const juce::MouseEvent&, int phase)> onDrag;   // 0 down, 1 drag, 2 up
     void mouseDown(const juce::MouseEvent& e) override { if (onDrag) onDrag(e, 0); }
     void mouseDrag(const juce::MouseEvent& e) override { if (onDrag) onDrag(e, 1); }
     void mouseUp(const juce::MouseEvent& e) override { if (onDrag) onDrag(e, 2); }
-    void mouseEnter(const juce::MouseEvent&) override { setMouseCursor(juce::MouseCursor::DraggingHandCursor); }
+    void mouseEnter(const juce::MouseEvent&) override { if (onDrag) setMouseCursor(juce::MouseCursor::DraggingHandCursor); }
 
 private:
     void menu() {
@@ -1193,31 +1021,198 @@ public:
 
 private:
     app::Core& core;
+    bool compact;
     app::UiPrefs prefs;
     double rate = 48000;
     PowerButton power;
     juce::TextButton open, more;
     int textRight = 0;
     juce::Rectangle<int> meterArea;
-    float meterIn = 0.f, meterOut = 0.f;
+    float meter[4] = {};   // in L, in R, out L, out R
 };
 
-class ChainSection : public juce::Component, private juce::Timer {
+// An app: its row (plug-ins toggle, pin, icon, name, mute, solo, volume) and, open, its own chain from top to bottom.
+class AppCard : public juce::Component {
 public:
-    explicit ChainSection(app::Core& c) : core(c), preset(c) {
-        startTimerHz(30);
-        addAndMakeVisible(preset);
-        addAndMakeVisible(add);
+    explicit AppCard(app::Core& c) : core(c) {
+        for (auto* b : std::initializer_list<juce::Component*>{&chevron, &pin, &mute, &solo, &slider}) addAndMakeVisible(b);
+        makeIconButton(pin, icons::star, 1.8f);
+        chevron.onClick = [this] { if (onToggle) onToggle(row.key); };
+        pin.onClick = [this] { core.setAppPinned(row.key, row.name, row.bundleID, !row.pinned); };
+        mute.onClick = [this] { core.setAppMuted(row.key, !row.muted); };
+        solo.onClick = [this] { core.setAppSoloed(row.key, !row.soloed); };
+        slider.onChange = [this](float db) {
+            row.gainDb = db;
+            if (row.muted) core.setAppMuted(row.key, false);
+            core.setAppGain(row.key, db);
+            repaint(valueArea);
+        };
+        slider.setWantsKeyboardFocus(true);
+        addChildComponent(add);
+        add.getProperties().set("dashed", true);
+        add.getProperties().set("icon", icons::plus);
+        add.getProperties().set("iconStroke", 2.4);
+        makeGhost(add);
+        add.onClick = [this] {
+            if (!core.canAddToApp(row.key)) {
+                juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::InfoIcon, tr("app_chain_limit_title"), tr("app_chain_limit_pre") + row.name + tr("app_chain_limit_post"));
+                return;
+            }
+            if (onAdd) onAdd(row.key, row.name, -1);
+        };
+    }
+    std::function<void(const String&)> onToggle;
+    std::function<void(const String& key, const String& name, int after)> onAdd;
+
+    void set(const app::AppRow& r, bool isOpen, bool showLevel, double rt, const app::UiPrefs& p) {
+        row = r;
+        open = isOpen;
+        rate = rt;
+        prefs = p;
+        const auto views = core.appSlots(r.key);
+        chevron.open = open;
+        chevron.highlighted = !views.empty();
+        const String count = views.empty() ? tr("none_lower") : String(int(views.size()));
+        chevron.setTooltip((open ? tr("hide_plugins_of") : tr("show_plugins_of")) + r.name + " (" + count + ")");
+        chevron.setTitle(chevron.getTooltip());
+        pin.getProperties().set("iconFill", r.pinned);
+        pin.getProperties().set("textColour", int64_t(r.pinned ? 0xffc3c8cf : 0xff7f8691));
+        pin.setTooltip(r.pinned ? tr("unpin_c426") + r.name + tr("text_55d8") : tr("pin_8a3e") + r.name);
+        mute.on = r.muted;
+        solo.on = r.soloed;
+        mute.setTooltip((r.muted ? tr("unmute_b1da") : tr("mute_2d52")) + r.name);
+        solo.setTooltip((r.soloed ? tr("unsolo_app") : tr("solo_app")) + r.name);
+        slider.setDb(r.muted ? app::Core::kAppMinDb : r.gainDb);
+        slider.dimmed = !r.playing;
+        if (!showLevel) slider.level = -1.f;
+        else if (slider.level < 0.f) slider.level = 0.f;
+        add.setButtonText(tr("add_plugin_to") + r.name);
+        add.setVisible(open);
+
+        const size_t n = open ? views.size() : 0;
+        while (rows.size() > n) rows.pop_back();
+        while (rows.size() < n) {
+            rows.push_back(std::make_unique<SlotRow>(core, true));
+            rows.back()->onAddAfter = [this](int id) { if (onAdd) onAdd(row.key, row.name, id); };
+            addAndMakeVisible(*rows.back());
+        }
+        for (size_t i = 0; i < n; ++i) { rows[i]->total = int(views.size()); rows[i]->set(views[i], int(i) + 1, rate, prefs); }
+        empty = open && views.empty();
+        for (auto* c : std::initializer_list<juce::Component*>{&chevron, &pin, &mute, &solo, &slider}) c->repaint();
+        resized();
+        repaint();
+    }
+
+    void setLevel(float lin) {
+        if (slider.level < 0.f) return;
+        const float v = lin <= 0.f ? 0.f : juce::jlimit(0.f, 1.f, (20.f * std::log10(lin) + 60.f) / 60.f);
+        slider.level = std::max(v, slider.level * 0.85f);
+        slider.repaint();
+    }
+    void setPeaks(const std::map<int, app::Core::SlotPeaks>& peaks) {
+        for (auto& r : rows)
+            if (auto it = peaks.find(r->view.id); it != peaks.end()) r->setPeaks(it->second);
+            else r->setPeaks({});
+    }
+
+    static constexpr int kHead = 44, kSlot = 40, kGap = 6, kAdd = 32, kEmpty = 20;
+    int preferredHeight() const {
+        if (!open) return kHead;
+        return kHead + int(rows.size()) * (kSlot + kGap) + (empty ? kEmpty + kGap : 0) + kAdd + 10;
+    }
+
+    void resized() override {
+        auto r = getLocalBounds();
+        auto head = r.removeFromTop(kHead).withTrimmedLeft(6).withTrimmedRight(10);
+        chevron.setBounds(head.removeFromLeft(28).withSizeKeepingCentre(28, 28));
+        head.removeFromLeft(4);
+        pin.setBounds(head.removeFromLeft(24).withSizeKeepingCentre(24, 24));
+        head.removeFromLeft(6);
+        iconArea = head.removeFromLeft(28);
+        head.removeFromLeft(10);
+        nameArea = head.removeFromLeft(136);
+        mute.setBounds(head.removeFromLeft(24).withSizeKeepingCentre(24, 24));
+        head.removeFromLeft(4);
+        solo.setBounds(head.removeFromLeft(24).withSizeKeepingCentre(24, 24));
+        head.removeFromLeft(12);
+        valueArea = head.removeFromRight(64);
+        head.removeFromRight(6);
+        slider.setBounds(head.withSizeKeepingCentre(head.getWidth(), 28));
+
+        auto body = r.withTrimmedLeft(50).withTrimmedRight(10);
+        for (auto& row : rows) { row->setBounds(body.removeFromTop(kSlot)); body.removeFromTop(kGap); }
+        emptyArea = empty ? body.removeFromTop(kEmpty) : juce::Rectangle<int>();
+        if (empty) body.removeFromTop(kGap);
+        const int w = buttonWidth(add) + 4;
+        add.setBounds(body.removeFromTop(kAdd).withWidth(w));
+    }
+
+    void paint(Graphics& g) override {
+        panelBox(g, getLocalBounds(), slot, open ? ctlLine : slotLine, 10.f);
+        {
+            juce::Graphics::ScopedSaveState s(g);
+            if (!row.playing) g.setOpacity(0.7f);
+            drawAppIcon(g, row.bundleID, row.name, iconArea.withSizeKeepingCentre(28, 28).toFloat());
+        }
+        g.setColour(row.playing ? text : muted);
+        g.setFont(fonts::sans(14.f, 500));
+        g.drawText(row.name, nameArea, juce::Justification::centredLeft, true);
+        g.setColour(row.muted ? dangerText : soft);
+        g.setFont(fonts::mono(12.f));
+        g.drawText(fmtGain(slider.getDb(), row.muted), valueArea, juce::Justification::centredRight);
+        if (open) {
+            // The rail the audio runs down, from the row to the last plug-in.
+            g.setColour(ctlLine);
+            g.fillRoundedRectangle(19.f, float(kHead), 2.f, float(getHeight() - kHead - 18), 1.f);
+            if (!emptyArea.isEmpty()) {
+                g.setColour(muted);
+                g.setFont(fonts::sans(12.f));
+                g.drawText(tr("no_plugins_yet_pre") + row.name + tr("goes_straight_to_mix"), emptyArea.withTrimmedLeft(2), juce::Justification::centredLeft, true);
+            }
+        }
+    }
+
+    app::AppRow row;
+
+private:
+    app::Core& core;
+    app::UiPrefs prefs;
+    bool open = false, empty = false;
+    double rate = 48000;
+    ChevronToggle chevron;
+    juce::TextButton pin, add;
+    LetterToggle mute{"M", dangerText, dangerBg}, solo{"S", pal::altered, onAltered};
+    GainSlider slider;
+    std::vector<std::unique_ptr<SlotRow>> rows;
+    juce::Rectangle<int> iconArea, nameArea, valueArea, emptyArea;
+};
+
+// The whole path, top to bottom: the apps (each one opens on its own chain), then the monitor chain, then the output.
+class SignalSection : public juce::Component, private juce::Timer {
+public:
+    explicit SignalSection(app::Core& c) : core(c), content(*this), preset(c) {
+        addAndMakeVisible(view);
+        view.setViewedComponent(&content, false);
+        view.setScrollBarsShown(true, false);
+        view.setScrollBarThickness(8);
+        for (auto* b : std::initializer_list<juce::Component*>{&pinApp, &how, &preset, &add}) content.addAndMakeVisible(b);
+        pinApp.getProperties().set("icon", icons::star);
+        pinApp.getProperties().set("chevron", true);
+        pinApp.onClick = [this] { pinMenu(); };
+        makeGhost(how);
+        how.getProperties().set("textColour", int64_t(0xff8fd8ee));
+        how.getProperties().set("size", 12.0);
+        how.onClick = [this] { routingHelp(outsideNames.joinIntoString(", ")); };
         makePrimary(add);
         add.getProperties().set("icon", icons::plus);
         add.getProperties().set("iconStroke", 2.4);
-        addChildComponent(emptyAdd);
-        addChildComponent(emptyLoad);
+        add.onClick = [this] { if (onAdd) onAdd(-1, {}, {}); };
+        content.addChildComponent(emptyAdd);
+        content.addChildComponent(emptyLoad);
         makePrimary(emptyAdd);
         emptyAdd.getProperties().set("icon", icons::plus);
         emptyAdd.getProperties().set("iconStroke", 2.4);
-        add.onClick = [this] { if (onAdd) onAdd(-1); };
-        emptyAdd.onClick = [this] { if (onAdd) onAdd(-1); };
+        emptyAdd.onClick = [this] { if (onAdd) onAdd(-1, {}, {}); };
         emptyLoad.onClick = [this] {
             juce::PopupMenu m;
             auto infos = core.chainInfos();
@@ -1225,39 +1220,55 @@ public:
             if (infos.empty()) m.addItem(-1, tr("no_saved_chains_yet_2234"), false);
             m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&emptyLoad), [this, infos](int r) { if (r > 0) core.loadChain(infos[size_t(r - 1)].name); });
         };
+        startTimerHz(30);
     }
-    std::function<void(int)> onAdd;   // after slot id, -1 = at the end
+    ~SignalSection() override { view.setViewedComponent(nullptr, false); }
+
+    // A plug-in goes after slot `after` (-1 at the end) of the monitor chain, or of the app `appKey`.
+    std::function<void(int after, const String& appKey, const String& appName)> onAdd;
 
     void update() {
         prefs = core.uiPrefs();
-        auto s = core.slots();
         const auto info = core.deviceInfo();
         rate = info.sampleRate > 0 ? info.sampleRate : 48000.0;
         cfg = core.engineConfig();
         device = deviceShort(core);
-        driverFrames = core.driverAddedFrames();
-        chainSamples = core.totalLatencySamples();
         safety = core.engine().driverSafety();
         cycle = core.engine().driverCycleFrames();
         const int64_t m = core.engine().health().minMargin.load();
         margin = m == INT64_MAX ? 0 : m;
+        pinApp.setButtonText(tr("pin_app_50fe"));
         add.setButtonText(tr("add_plug_in_a669"));
-        preset.update();
         emptyAdd.setButtonText(tr("add_plug_in_a669"));
         emptyLoad.setButtonText(tr("load_chain_d14f"));
+        preset.update();
+
+        // Apps. Cards are reused so a slider being dragged keeps its mouse.
+        const auto appRows = core.appRows();
+        while (cards.size() > appRows.size()) cards.pop_back();
+        while (cards.size() < appRows.size()) {
+            cards.push_back(std::make_unique<AppCard>(core));
+            cards.back()->onToggle = [this](const String& key) { if (!openApps.erase(key)) openApps.insert(key); update(); };
+            cards.back()->onAdd = [this](const String& key, const String& name, int after) { openApps.insert(key); if (onAdd) onAdd(after, key, name); };
+            content.addAndMakeVisible(*cards.back());
+        }
+        for (size_t i = 0; i < appRows.size(); ++i) cards[i]->set(appRows[i], openApps.count(appRows[i].key) > 0, prefs.appLevel, rate, prefs);
+        outsideNames.clear();
+        if (prefs.outsideRows)
+            for (auto& a : core.outsideApps()) outsideNames.add(u8(a.name));
+        how.setButtonText(outsideNames.size() == 1 ? tr("how_to_route_it_df6b") : tr("how_to_route_them"));
+        how.setVisible(!outsideNames.isEmpty());
+
+        // Monitor chain.
+        const auto s = core.slots();
         while (rows.size() > s.size()) rows.pop_back();
         while (rows.size() < s.size()) {
-            rows.push_back(std::make_unique<SlotRow>(core));
-            rows.back()->onAddAfter = [this](int id) { if (onAdd) onAdd(id); };
-            rows.back()->onDrag = [this, row = rows.back().get()](const juce::MouseEvent& e, int phase) { dragRow(row, e.getEventRelativeTo(this), phase); };
-            addAndMakeVisible(*rows.back());
+            rows.push_back(std::make_unique<SlotRow>(core, false));
+            rows.back()->onAddAfter = [this](int id) { if (onAdd) onAdd(id, {}, {}); };
+            rows.back()->onDrag = [this, row = rows.back().get()](const juce::MouseEvent& e, int phase) { dragRow(row, e.getEventRelativeTo(&content), phase); };
+            content.addAndMakeVisible(*rows.back());
         }
-        active = 0;
-        for (size_t i = 0; i < s.size(); ++i) {
-            rows[i]->total = int(s.size());
-            rows[i]->set(s[i], int(i) + 1, rate, prefs);
-            active += s[i].active && !s[i].failed;
-        }
+        for (size_t i = 0; i < s.size(); ++i) { rows[i]->total = int(s.size()); rows[i]->set(s[i], int(i) + 1, rate, prefs); }
         emptyAdd.setVisible(s.empty());
         emptyLoad.setVisible(s.empty());
         resized();
@@ -1266,90 +1277,103 @@ public:
 
     void resized() override {
         if (dragIndex >= 0 && moved) return;   // a layout pass would snap the dragged row back
-        auto r = getLocalBounds().reduced(16, 14);
-        auto head = r.removeFromTop(40);
-        const int w = buttonWidth(add);
-        add.setBounds(head.removeFromRight(w).withSizeKeepingCentre(w, 32));
-        head.removeFromRight(16);
-        // The saved-chain selector sits to the right of the title, as long as it leaves the title its room.
-        const int pw = std::min(preset.preferredWidth(), std::max(0, head.getWidth() - 300));
-        preset.setBounds(head.removeFromRight(pw).withSizeKeepingCentre(pw, 34));
-        head.removeFromRight(16);
-        titleArea = head;
-        r.removeFromTop(prefs.latencyBreakdown ? 10 : 12);
-        const int gap = prefs.latencyBreakdown ? 7 : 8, slotH = prefs.latencyBreakdown ? 50 : 54, nodeH = prefs.latencyBreakdown ? 38 : 40;
-        healthArea = prefs.driverHealth ? r.removeFromBottom(26) : juce::Rectangle<int>();
-        inputArea = prefs.latencyBreakdown || prefs.rawCopyInChain ? r.removeFromTop(nodeH) : juce::Rectangle<int>();
-        if (!inputArea.isEmpty()) r.removeFromTop(gap);
+        view.setBounds(getLocalBounds().reduced(1).withTrimmedTop(9).withTrimmedBottom(9));
+        const int w = view.getWidth() - 2 * kPadX;
+        if (layout(w + 2 * kPadX) > view.getHeight()) layout(w + 2 * kPadX - view.getScrollBarThickness());
+    }
+
+    void paint(Graphics& g) override { panelBox(g, getLocalBounds()); }
+
+private:
+    static constexpr int kPadX = 11, kGap = 4, kHeadH = 40, kSlotH = 48, kNodeH = 38, kArrowH = 14;
+
+    class Content : public juce::Component {
+    public:
+        explicit Content(SignalSection& s) : owner(s) {}
+        void paint(Graphics& g) override { owner.paintContent(g); }
+        SignalSection& owner;
+    };
+
+    // Lays everything out at a width; returns the height it needs.
+    int layout(int width) {
+        auto r = juce::Rectangle<int>(kPadX, 0, width - 2 * kPadX, 100000);
+        // APPS: title, pin, and the apps that play outside the chain.
+        auto head = r.removeFromTop(kHeadH);
+        appsTitle = head.removeFromLeft(textWidth(fonts::sans(13.f, 600).withExtraKerningFactor(0.08f), tr("apps_0ff1").toUpperCase()) + 4);
+        head.removeFromLeft(12);
+        // Pin sits at the right edge, in line with the monitor chain's Add plug-in.
+        const int pw = buttonWidth(pinApp);
+        pinApp.setBounds(head.removeFromRight(pw).withSizeKeepingCentre(pw, 32));
+        head.removeFromRight(12);
+        if (how.isVisible()) {
+            const int hw = buttonWidth(how);
+            how.setBounds(head.removeFromRight(hw).withSizeKeepingCentre(hw, 28));
+            head.removeFromRight(2);
+        }
+        outsideArea = head;
+        r.removeFromTop(kGap);
+        for (auto& c : cards) { c->setBounds(r.removeFromTop(c->preferredHeight())); r.removeFromTop(kGap); }
+        noAppsArea = cards.empty() ? r.removeFromTop(36) : juce::Rectangle<int>();
+        if (cards.empty()) r.removeFromTop(kGap);
+        arrowArea = r.removeFromTop(kArrowH);
+        r.removeFromTop(kGap);
+
+        // MONITOR CHAIN: title, saved chain, add.
+        auto mh = r.removeFromTop(kHeadH);
+        const int aw = buttonWidth(add);
+        add.setBounds(mh.removeFromRight(aw).withSizeKeepingCentre(aw, 32));
+        mh.removeFromRight(12);
+        const int prw = std::min(preset.preferredWidth(), std::max(0, mh.getWidth() - 200));
+        preset.setBounds(mh.removeFromRight(prw).withSizeKeepingCentre(prw, 34));
+        monitorTitle = mh;
+        r.removeFromTop(kGap);
+
         emptyArea = {};
         if (rows.empty()) {
             emptyArea = r.removeFromTop(96);
-            r.removeFromTop(gap);
+            r.removeFromTop(kGap);
             auto e = emptyArea.reduced(24, 0);
-            const int lw = buttonWidth(emptyLoad), aw = buttonWidth(emptyAdd);
+            const int lw = buttonWidth(emptyLoad), ew = buttonWidth(emptyAdd);
             emptyLoad.setBounds(e.removeFromRight(lw).withSizeKeepingCentre(lw, 32));
             e.removeFromRight(10);
-            emptyAdd.setBounds(e.removeFromRight(aw).withSizeKeepingCentre(aw, 32));
+            emptyAdd.setBounds(e.removeFromRight(ew).withSizeKeepingCentre(ew, 32));
             emptyTextRight = e.getRight() - 20;
         }
-        // Rows scroll out of sight rather than overlapping when the window is short: keep the output node visible.
-        const int avail = r.getHeight() - nodeH - gap;
-        const int fit = std::max(0, (avail + gap) / (slotH + gap));
-        for (size_t i = 0; i < rows.size(); ++i) {
-            rows[i]->setVisible(int(i) < fit);
-            if (int(i) < fit) { rows[i]->setBounds(r.removeFromTop(slotH)); r.removeFromTop(gap); }
-        }
-        hiddenRows = std::max(0, int(rows.size()) - fit);
-        firstY = rows.empty() ? 0 : rows[0]->getY();
-        outputArea = r.removeFromTop(nodeH);
-        slotHeight = slotH + gap;
+        firstY = r.getY();
+        for (auto& row : rows) { row->setBounds(r.removeFromTop(kSlotH)); r.removeFromTop(kGap); }
+        outputArea = r.removeFromTop(kNodeH);
+        healthArea = prefs.driverHealth ? r.removeFromTop(30).withTrimmedTop(4) : juce::Rectangle<int>();
+        const int h = (healthArea.isEmpty() ? outputArea : healthArea).getBottom() + 2;
+        content.setSize(width, h);
+        return h;
     }
 
-    void paint(Graphics& g) override {
-        panelBox(g, getLocalBounds());
-        auto t = titleArea;
-        g.setColour(text);
-        g.setFont(fonts::sans(16.f, 600));
-        g.drawText(tr("signal_chain_a332"), t, juce::Justification::centredLeft);
-
-        auto node = [&](juce::Rectangle<int> r, const String& cap) {
-            dashedBox(g, r.toFloat(), ctlLine, 10.f);
-            auto in = r.reduced(12, 0);
-            drawLabel(g, cap, in.removeFromLeft(62));
-            in.removeFromLeft(12);
-            return in;
-        };
-        if (!inputArea.isEmpty()) {
-            auto in = node(inputArea, tr("input_286b"));
-            if (prefs.latencyBreakdown) {
-                const String right = "+" + samplesText(driverFrames) + u8(" · ") + fmtMs(driverFrames, rate);
-                g.setFont(fonts::mono(12.f));
-                g.setColour(muted);
-                const int rw = textWidth(fonts::mono(12.f), right);
-                g.drawText(right, in.removeFromRight(rw), juce::Justification::centredRight);
-                in.removeFromRight(12);
-            }
-            g.setFont(fonts::sans(13.f));
-            g.setColour(dim);
-            const String drv = tr("zero_hijack_driver_65fe");
-            const int dw = textWidth(fonts::sans(13.f), drv);
-            g.drawText(drv, in.removeFromLeft(dw), juce::Justification::centredLeft);
-            if (prefs.rawCopyInChain && cfg.analyzerEnabled) {
-                in.removeFromLeft(12);
-                String raw = u8("↳ ") + tr("unprocessed_copy_to_ead6");
-                const String copyDev = core.analyzerDevice();
-                if (copyDev.isNotEmpty() && copyDev != core.activeDevice()) {
-                    raw += (copyDev.contains(" (") ? copyDev.upToFirstOccurrenceOf(" (", false, false) : copyDev) + u8(" · ") + pairName(cfg.analyzerOut);
-                    if (!core.engine().analyzerOnSideDevice() && !core.isPreview()) raw += tr("disconnected_c99a");
-                } else {
-                    raw += pairName(cfg.analyzerOut);
-                    if (chainSamples > 0) raw += u8(", ") + fmtMs(chainSamples, rate) + tr("ahead_b6a1");
-                }
-                g.setColour(violet);
-                g.setFont(fonts::sans(12.f));
-                g.drawText(raw, in, juce::Justification::centredLeft, true);
-            }
+    void paintContent(Graphics& g) {
+        drawLabel(g, tr("apps_0ff1"), appsTitle, text, juce::Justification::centredLeft, 13.f);
+        if (!outsideNames.isEmpty()) {
+            const String note = outsideNames.joinIntoString(", ") + (outsideNames.size() == 1 ? tr("doesnt_go_through_note") : tr("dont_go_through_note"));
+            g.setColour(muted);
+            g.setFont(fonts::sans(12.f));
+            g.drawText(note, outsideArea, juce::Justification::centredRight, true);
         }
+        if (!noAppsArea.isEmpty()) {
+            g.setColour(faint);
+            g.setFont(fonts::sans(13.f));
+            g.drawText(tr("no_app_is_playing_through_be7b"), noAppsArea.withTrimmedLeft(6), juce::Justification::centredLeft, true);
+        }
+        {   // the apps flow into the monitor chain
+            juce::Path p;
+            const float cx = float(arrowArea.getCentreX()), y0 = float(arrowArea.getY());
+            p.startNewSubPath(cx, y0);
+            p.lineTo(cx, y0 + 12.f);
+            p.startNewSubPath(cx - 4.f, y0 + 8.f);
+            p.lineTo(cx, y0 + 12.f);
+            p.lineTo(cx + 4.f, y0 + 8.f);
+            g.setColour(handle);
+            g.strokePath(p, juce::PathStrokeType(1.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        }
+        drawLabel(g, tr("monitor_chain"), monitorTitle.withTrimmedLeft(2), text, juce::Justification::centredLeft, 13.f);
+
         if (!emptyArea.isEmpty()) {
             dashedBox(g, emptyArea.toFloat(), ctlLine, 12.f);
             auto e = emptyArea.reduced(24, 0);
@@ -1359,7 +1383,6 @@ public:
             icon(g, icons::layers, ic.toFloat().withSizeKeepingCentre(22.f, 22.f), accent, 2.f);
             e.removeFromLeft(20);
             e.setRight(emptyTextRight);
-            // Title and text as one block, centred vertically in the box.
             const String body = tr("add_an_audio_unit_or_394d");
             const int bodyH = wrappedHeight(body, e.getWidth(), fonts::sans(13.f));
             auto block = e.withSizeKeepingCentre(e.getWidth(), 22 + 4 + bodyH);
@@ -1369,14 +1392,12 @@ public:
             block.removeFromTop(4);
             wrapped(g, body, block, fonts::sans(13.f), muted);
         }
-        if (hiddenRows > 0) {
-            g.setColour(faint);
-            g.setFont(fonts::sans(12.f));
-            g.drawText(u8("+ ") + String(hiddenRows) + tr("more_make_the_window_taller_2469"),
-                       outputArea.withY(outputArea.getY() - 6).withHeight(0).expanded(0, 6).translated(0, -2), juce::Justification::centredRight);
-        }
-        auto out = node(outputArea, tr("output_c3c5"));
-        g.setColour(dim);
+
+        dashedBox(g, outputArea.toFloat(), ctlLine, 10.f);
+        auto out = outputArea.reduced(16, 0);
+        drawLabel(g, tr("output_c3c5"), out.removeFromLeft(62));
+        out.removeFromLeft(12);
+        g.setColour(text);
         g.setFont(fonts::sans(13.f));
         g.drawText(device + u8(" · ") + pairName(cfg.mainOut), out, juce::Justification::centredLeft, true);
 
@@ -1397,8 +1418,8 @@ public:
         }
         if (dragIndex >= 0 && moved) {
             g.setColour(accent);
-            const int y = firstY + dropIndex * slotHeight - 4;
-            g.fillRoundedRectangle(float(titleArea.getX()), float(y) - 1.f, float(getWidth() - 32), 2.f, 1.f);
+            const int y = firstY + dropIndex * (kSlotH + kGap) - kGap / 2 - 1;
+            g.fillRoundedRectangle(float(kPadX), float(y) - 1.f, float(content.getWidth() - 2 * kPadX), 2.f, 1.f);
         }
     }
 
@@ -1406,17 +1427,24 @@ public:
         if (!isShowing() && !previewMeters) return;
         const auto peaks = core.takeSlotPeaks();
         for (auto& row : rows)
-            if (auto it = peaks.find(row->view.id); it != peaks.end()) row->setPeaks(it->second.first, it->second.second);
-            else row->setPeaks(0.f, 0.f);
+            if (auto it = peaks.find(row->view.id); it != peaks.end()) row->setPeaks(it->second);
+            else row->setPeaks({});
+        const auto appPeaks = core.takeAppPeaks();
+        for (auto& c : cards) {
+            c->setPeaks(peaks);
+            c->setLevel(appPeaks.count(c->row.key) ? appPeaks.at(c->row.key) : 0.f);
+        }
     }
 
 public:
     bool previewMeters = false;
     void tick() { timerCallback(); }
+    void openApp(const String& key) { openApps.insert(key); update(); }
 
 private:
-    // Reorder: the dragged row follows the mouse and a line shows where it will land.
+    // Reorder the monitor chain: the dragged row follows the mouse and a line shows where it will land.
     void dragRow(SlotRow* row, const juce::MouseEvent& e, int phase) {
+        const int pitch = kSlotH + kGap;
         if (phase == 0) {
             dragIndex = -1;
             for (size_t i = 0; i < rows.size(); ++i) if (rows[i].get() == row) dragIndex = int(i);
@@ -1430,11 +1458,9 @@ private:
             if (!moved && e.getDistanceFromDragStart() < 4) return;
             moved = true;
             row->toFront(false);
-            const int top = rows[0]->getY() - (dragIndex == 0 ? 0 : 0);
-            row->setTopLeftPosition(row->getX(), juce::jlimit(firstY - 10, firstY + (int(rows.size()) - 1) * slotHeight + 10, e.y - grabOffset));
-            juce::ignoreUnused(top);
-            dropIndex = juce::jlimit(0, int(rows.size()), (e.y - firstY + slotHeight / 2) / std::max(1, slotHeight));
-            repaint();
+            row->setTopLeftPosition(row->getX(), juce::jlimit(firstY - 10, firstY + (int(rows.size()) - 1) * pitch + 10, e.y - grabOffset));
+            dropIndex = juce::jlimit(0, int(rows.size()), (e.y - firstY + pitch / 2) / pitch);
+            content.repaint();
             return;
         }
         const int from = dragIndex, to = dropIndex;
@@ -1445,23 +1471,59 @@ private:
             for (int k = 0; k < std::abs(target - from); ++k) core.moveSlot(id, target > from ? 1 : -1);
         }
         resized();
-        repaint();
+        content.repaint();
     }
 
-private:
+    void pinMenu() {
+        juce::PopupMenu m;
+        auto open = platform::regularApps();
+        std::set<String> listed;
+        for (auto& r : core.appRows()) if (r.pinned) listed.insert(r.name);
+        int id = 1;
+        std::vector<platform::NamedApp> items;
+        for (auto& a : open) {
+            if (listed.count(u8(a.name))) continue;
+            items.push_back(a);
+            auto img = appIcon(u8(a.bundleID), u8(a.name));
+            m.addItem(juce::PopupMenu::Item(u8(a.name)).setID(id++).setImage(img.isValid() ? std::make_unique<juce::DrawableImage>(img) : nullptr));
+        }
+        if (items.empty()) m.addItem(-1, tr("no_other_open_apps_d143"), false);
+        m.addSeparator();
+        m.addItem(10000, tr("other_app_f6fa"));
+        m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&pinApp), [this, items](int r) {
+            if (r > 0 && r <= int(items.size())) core.setAppPinned(u8(items[size_t(r - 1)].bundleID), u8(items[size_t(r - 1)].name), u8(items[size_t(r - 1)].bundleID), true);
+            if (r == 10000) chooseApp();
+        });
+    }
+    void chooseApp() {
+        chooser = std::make_unique<juce::FileChooser>(tr("choose_an_app_to_pin_8507"), juce::File("/Applications"), "*.app");
+        chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [this](const juce::FileChooser& fc) {
+            const auto f = fc.getResult();
+            if (f == juce::File()) return;
+            const auto a = platform::appAt(f.getFullPathName().toStdString());
+            if (a.bundleID.empty()) return;
+            core.setAppPinned(u8(a.bundleID), u8(a.name), u8(a.bundleID), true);
+        });
+    }
+
     app::Core& core;
     app::UiPrefs prefs;
     engine::Config cfg;
+    juce::Viewport view;
+    Content content;
     PresetBar preset;
-    juce::TextButton add, emptyAdd, emptyLoad;
+    juce::TextButton pinApp, how, add, emptyAdd, emptyLoad;
+    std::unique_ptr<juce::FileChooser> chooser;
+    std::vector<std::unique_ptr<AppCard>> cards;
     std::vector<std::unique_ptr<SlotRow>> rows;
-    juce::Rectangle<int> titleArea, inputArea, outputArea, healthArea, emptyArea;
+    std::set<String> openApps;
+    juce::StringArray outsideNames;
+    juce::Rectangle<int> appsTitle, outsideArea, noAppsArea, arrowArea, monitorTitle, emptyArea, outputArea, healthArea;
     String device;
-    double rate = 48000, driverFrames = 0, chainSamples = 0;
-    int active = 0, hiddenRows = 0, slotHeight = 62, emptyTextRight = 0;
+    double rate = 48000;
     uint32_t safety = 0, cycle = 0;
     int64_t margin = 0;
-    int dragIndex = -1, dropIndex = -1, grabOffset = 0, firstY = 0;
+    int emptyTextRight = 0, dragIndex = -1, dropIndex = -1, grabOffset = 0, firstY = 0;
     bool moved = false;
 };
 
@@ -1700,7 +1762,7 @@ public:
         altered = ch.isNotEmpty() || band.isNotEmpty();
         channels.setTitle(tr("a11y_monitor_channel"));
         bands.setTitle(tr("a11y_monitor_band"));
-        channels.setItems({tr("stereo_50aa"), "Mono", "L", "R", "Side"});
+        channels.setItems({tr("stereo_50aa"), "Mono", "Side", "L", "R"});
         if (prefs.crossovers || prefs.latencyBreakdown)
             bands.setItems({tr("full_3236"), tr("lows_9a13"), tr("low_mids_4f07"), tr("mids_bec9"), tr("highs_5f24"), tr("very_highs_90fd")});
         else
@@ -1711,9 +1773,9 @@ public:
                            tr("below_32a2") + hz(e[0]), hz(e[0]) + u8(" – ") + hz(e[1]), hz(e[1]) + u8(" – ") + hz(e[2]),
                            hz(e[2]) + u8(" – ") + hz(e[3]), tr("above_09af") + hz(e[3])});
         channels.setItemTips({tr("full_stereo_bcc1"), tr("l_r_sum_what_a_4427"),
+                              tr("only_the_l_r_difference_0dcb"),
                               tr("left_channel_only_in_both_f6af"),
-                              tr("right_channel_only_in_both_4c25"),
-                              tr("only_the_l_r_difference_0dcb")});
+                              tr("right_channel_only_in_both_4c25")});
         int ci = 0, bi = 0;
         for (int i = 1; i < 5; ++i) if (ch == kChannels[i]) ci = i;
         for (int i = 1; i < 6; ++i) if (band == kBands[i]) bi = i;
@@ -1755,7 +1817,7 @@ public:
         g.fillAll(altered ? themed(juce::Colour(0xff1a170c)) : bar);
         g.setColour(altered ? themed(juce::Colour(0xff4a3d12)) : edge);
         g.fillRect(0, 0, getWidth(), 1);
-        drawLabel(g, tr("monitor_be06"), getLocalBounds().reduced(20, 0).removeFromLeft(84), altered ? juce::Colour(altered_c) : muted);
+        drawLabel(g, tr("listen_label"), getLocalBounds().reduced(20, 0).withTrimmedLeft(12).removeFromLeft(84), altered ? juce::Colour(altered_c) : muted);
         if (prefs.crossovers) {
             for (int i = 0; i < 4; ++i) {
                 const bool on = activeBand > 0 && (i == activeBand - 1 || i == activeBand - 2);
@@ -1800,7 +1862,7 @@ private:
         juce::MessageManager::callAsync([raw] { raw->grabKeyboardFocus(); });
     }
 
-    static inline const char* const kChannels[] = {"", "mono", "left", "right", "side"};
+    static inline const char* const kChannels[] = {"", "mono", "side", "left", "right"};   // as the buttons are ordered
     static inline const char* const kBands[] = {"", "lows", "lowmids", "mids", "highs", "veryhighs"};
     app::Core& core;
     app::UiPrefs prefs;
@@ -1819,11 +1881,11 @@ private:
 
 class MainComponent : public juce::Component, private juce::ChangeListener {
 public:
-    explicit MainComponent(app::Core& c) : core(c), header(c), apps(c), chain(c), levels(c), listen(c) {
-        for (auto* comp : std::initializer_list<juce::Component*>{&header, &apps, &chain, &levels, &listen}) addAndMakeVisible(comp);
+    explicit MainComponent(app::Core& c) : core(c), header(c), signal(c), levels(c), listen(c) {
+        for (auto* comp : std::initializer_list<juce::Component*>{&header, &signal, &levels, &listen}) addAndMakeVisible(comp);
         header.onSettings = [this] { if (onSettings) onSettings(-1); };
         header.settings.onClick = [this] { if (onSettings) onSettings(-1); };
-        chain.onAdd = [this](int after) { openBrowser(after); };
+        signal.onAdd = [this](int after, const String& key, const String& name) { openBrowser(after, key, name); };
         core.addChangeListener(this);
         setWantsKeyboardFocus(true);
         setSize(1240, 900);
@@ -1834,8 +1896,8 @@ public:
     std::function<void(int)> onSettings;
     std::unique_ptr<SetupSheet> setup;
 
-    void openBrowser(int after) {
-        browser = std::make_unique<PluginBrowser>(core, after);
+    void openBrowser(int after, const String& appKey = {}, const String& appName = {}) {
+        browser = std::make_unique<PluginBrowser>(core, after, appKey, appName);
         browser->onClose = [this] { juce::MessageManager::callAsync([this] { browser.reset(); }); };
         addAndMakeVisible(*browser);
         browser->setBounds(getLocalBounds());
@@ -1874,10 +1936,7 @@ public:
         r = r.reduced(20, banners.empty() ? 14 : 12);
         levels.setBounds(r.removeFromRight(300));
         r.removeFromRight(16);
-        const int appsH = std::min(apps.preferredHeight(), r.getHeight() / 2);
-        apps.setBounds(r.removeFromTop(appsH));
-        r.removeFromTop(12);
-        chain.setBounds(r);
+        signal.setBounds(r);
         if (browser) browser->setBounds(getLocalBounds());
         if (setup) setup->setBounds(getLocalBounds());
     }
@@ -1893,8 +1952,7 @@ public:
     void refresh() {
         prefs = core.uiPrefs();
         header.update();
-        apps.update();
-        chain.update();
+        signal.update();
         levels.update();
         listen.update();
         const auto ch = core.monitorChannel(), band = core.monitorBand();
@@ -1919,7 +1977,7 @@ public:
     }
 
     Levels& levelsView() { return levels; }
-    ChainSection& chainView() { return chain; }
+    SignalSection& signalView() { return signal; }
     std::unique_ptr<PluginBrowser> browser;
 
 private:
@@ -1991,8 +2049,7 @@ private:
     app::Core& core;
     app::UiPrefs prefs;
     Header header;
-    AppsSection apps;
-    ChainSection chain;
+    SignalSection signal;
     Levels levels;
     ListenFooter listen;
     std::vector<std::unique_ptr<BannerView>> banners;
@@ -2046,8 +2103,9 @@ void MainWindow::snapshot(const juce::File& dir) {
     m->setSize(1280, 960);
     m->levelsView().preview = true;
     m->refresh();
-    m->chainView().previewMeters = true;
-    for (int i = 0; i < 5; ++i) { m->levelsView().tick(); m->chainView().tick(); }
+    m->signalView().previewMeters = true;
+    m->signalView().openApp("com.spotify.client");
+    for (int i = 0; i < 5; ++i) { m->levelsView().tick(); m->signalView().tick(); }
     if (core.firstRun()) {
         write(*m, "0-setup");
         return;
