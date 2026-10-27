@@ -51,6 +51,15 @@ void watchAppLaunches(std::function<void()> changed);
 // Other audio routers that would capture the same audio (Audio Hijack, SoundSource, Loopback, ...).
 std::vector<std::string> conflictingApps();
 
+// Paired headphones and speakers connected over Bluetooth right now. macOS makes an output device of them only once
+// something asks to play through them (AirPods taken out of the case connect without one), so Core Audio may not list
+// them yet. The address is written "34-0e-22-c3-d3-94"; the UIDs of their Core Audio devices start with it. Empty when
+// Zero Hijack may not use Bluetooth.
+struct BluetoothAudio { std::string address, name; };
+std::vector<BluetoothAudio> connectedBluetoothAudio();
+// Asks macOS to bring up the device's audio connection: its output device appears in Core Audio once it is up.
+void connectBluetoothAudio(const std::string& address);
+
 // Called when the user opens the app again while it is already running (Finder, Spotlight, `open`).
 void setReopenHandler(std::function<void()> handler);
 

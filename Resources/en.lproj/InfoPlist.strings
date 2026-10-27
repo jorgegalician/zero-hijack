@@ -1,2 +1,3 @@
 "NSDocumentsFolderUsageDescription" = "Some plug-ins keep their presets or licences in Documents.";
 "CFBundleDisplayName" = "Zero Hijack";
+"NSBluetoothAlwaysUsageDescription" = "Zero Hijack connects your Bluetooth headphones when you choose them as the output.";

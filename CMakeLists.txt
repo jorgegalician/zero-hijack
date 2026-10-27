@@ -105,7 +105,7 @@ juce_add_gui_app(ZeroHijackApp
     VERSION ${ZH_VERSION}
     COMPANY_NAME "Zero Hijack"
     ICON_BIG Resources/Icon/AppIcon.png
-    PLIST_TO_MERGE "<plist><dict><key>NSDocumentsFolderUsageDescription</key><string>Some plug-ins keep their presets or licences in Documents.</string><key>CFBundleLocalizations</key><array><string>en</string><string>es</string></array><key>CFBundleDevelopmentRegion</key><string>en</string></dict></plist>")
+    PLIST_TO_MERGE "<plist><dict><key>NSDocumentsFolderUsageDescription</key><string>Some plug-ins keep their presets or licences in Documents.</string><key>NSBluetoothAlwaysUsageDescription</key><string>Zero Hijack connects your Bluetooth headphones when you choose them as the output.</string><key>CFBundleLocalizations</key><array><string>en</string><string>es</string></array><key>CFBundleDevelopmentRegion</key><string>en</string></dict></plist>")
 
 # Geist and Geist Mono (SIL Open Font License, Resources/Fonts/OFL.txt), embedded.
 juce_add_binary_data(ZHFonts SOURCES
@@ -137,7 +137,8 @@ target_link_libraries(ZeroHijackApp PRIVATE
     zh_link ZHFonts
     juce::juce_gui_extra juce::juce_audio_processors juce::juce_audio_basics
     juce::juce_recommended_config_flags
-    "-framework CoreAudio" "-framework CoreAudioKit" "-framework ServiceManagement" "-framework AppKit" "-framework AppIntents")
+    "-framework CoreAudio" "-framework CoreAudioKit" "-framework ServiceManagement" "-framework AppKit" "-framework AppIntents"
+    "-framework IOBluetooth" "-framework CoreBluetooth")
 set_source_files_properties(Source/platform/StatusItem.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
 
 # The app carries the driver (Settings › Advanced installs it from here) and the login agent that relaunches it.

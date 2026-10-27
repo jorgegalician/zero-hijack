@@ -413,6 +413,11 @@ private:
     mutable std::vector<engine::OutputDevice> deviceCache_;   // the list last shown, so a menu index maps to a UID
     void pickDevice();   // points the engine at the preferred device, or the fallback when it is missing
     std::string uidForDisplayName(const juce::String& name) const;
+    // Bluetooth headphones that are connected but have no output device yet (see platform::connectedBluetoothAudio). The
+    // one asked to connect becomes the chosen device when its output appears, or is given up after `ticks` seconds.
+    std::vector<platform::BluetoothAudio> bluetoothWithoutOutput(const std::vector<engine::OutputDevice>& devices) const;
+    struct { std::string address; int ticks = 0; } pendingBluetooth_;
+    void adoptPendingBluetooth();
     juce::String displayNameOf(const engine::OutputDevice& d, const std::vector<engine::OutputDevice>& all) const;
     void followSystemDefault();
     void setOutputUID(const std::string& uid);

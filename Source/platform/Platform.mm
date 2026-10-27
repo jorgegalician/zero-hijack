@@ -5,6 +5,8 @@
 #import <ServiceManagement/ServiceManagement.h>
 #import <Security/Security.h>
 #import <CommonCrypto/CommonDigest.h>
+#import <CoreBluetooth/CoreBluetooth.h>
+#import <IOBluetooth/IOBluetooth.h>
 #import <objc/runtime.h>
 
 #include <atomic>
@@ -15,6 +17,14 @@
 #include <algorithm>
 #include <map>
 #include <set>
+
+// Target of connectBluetoothAudio()'s asynchronous connection: there is nothing to do when it completes, the output
+// device appearing in Core Audio is what tells.
+@interface ZHBluetoothConnect : NSObject
+@end
+@implementation ZHBluetoothConnect
+- (void)connectionComplete:(IOBluetoothDevice*)device status:(IOReturn)status {}
+@end
 
 namespace zh::platform {
 
@@ -273,6 +283,27 @@ std::vector<std::string> conflictingApps() {
         }
     }
     return found;
+}
+
+std::vector<BluetoothAudio> connectedBluetoothAudio() {
+    std::vector<BluetoothAudio> out;
+    // Denied, IOBluetooth answers nothing; not asked yet, the first call asks.
+    const auto auth = CBManager.authorization;
+    if (auth == CBManagerAuthorizationDenied || auth == CBManagerAuthorizationRestricted) return out;
+    @autoreleasepool {
+        for (IOBluetoothDevice* d in IOBluetoothDevice.pairedDevices)
+            if (d.isConnected && d.deviceClassMajor == kBluetoothDeviceClassMajorAudio && d.addressString)
+                out.push_back({d.addressString.UTF8String, d.name ? d.name.UTF8String : ""});
+    }
+    return out;
+}
+
+void connectBluetoothAudio(const std::string& address) {
+    static ZHBluetoothConnect* target = [[ZHBluetoothConnect alloc] init];
+    @autoreleasepool {
+        IOBluetoothDevice* d = [IOBluetoothDevice deviceWithAddressString:[NSString stringWithUTF8String:address.c_str()]];
+        [d openConnection:target];
+    }
 }
 
 namespace {

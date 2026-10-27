@@ -452,6 +452,8 @@ void Core::timerCallback() {
     // Crash time reference. Once a minute is enough (the plug-in risk window is 45 s) and spares APFS a metadata write per second.
     if (++markerTicks_ % 60 == 1) markerFile().setLastModificationTime(juce::Time::getCurrentTime());
 
+    if (!pendingBluetooth_.address.empty()) adoptPendingBluetooth();
+
     // Keep the driver's lead just above what the interface needs (see SafetyTuner). A reading taken while the driver
     // restarts is never trusted: the engine leaves those out.
     if (engine_.state() == State::Running && !engine_.paused()) {
@@ -1480,7 +1482,39 @@ std::vector<juce::String> Core::outputDevices() const {
     if (preview_) return {u8("USB Audio Interface"), u8("Wireless Headphones"), u8("MacBook Pro Speakers")};
     deviceCache_ = engine::Engine::outputDevices();
     for (auto& d : deviceCache_) out.push_back(displayNameOf(d, deviceCache_));
+    for (auto& b : bluetoothWithoutOutput(deviceCache_)) out.push_back(u8(b.name));
     return out;
+}
+
+namespace {
+// Core Audio's UID for a Bluetooth device starts with its address ("34-0E-22-C3-D3-94:output").
+bool isDeviceOf(const std::string& uid, const std::string& address) {
+    return !address.empty() && uid.size() > address.size() && strncasecmp(uid.c_str(), address.c_str(), address.size()) == 0;
+}
+}  // namespace
+
+std::vector<platform::BluetoothAudio> Core::bluetoothWithoutOutput(const std::vector<engine::OutputDevice>& devices) const {
+    if (!onboarded_) return {};   // the first use of Bluetooth asks permission: not in the middle of the first-run setup
+    auto bt = platform::connectedBluetoothAudio();
+    bt.erase(std::remove_if(bt.begin(), bt.end(), [&](const platform::BluetoothAudio& b) {
+                 return b.name.empty() || std::any_of(devices.begin(), devices.end(), [&](auto& d) { return isDeviceOf(d.uid, b.address); });
+             }), bt.end());
+    return bt;
+}
+
+void Core::adoptPendingBluetooth() {
+    for (auto& d : engine::Engine::outputDevices()) {
+        if (!isDeviceOf(d.uid, pendingBluetooth_.address)) continue;
+        os_log(appLog(), "%{public}s is up over Bluetooth", d.uid.c_str());
+        pendingBluetooth_ = {};
+        setOutputUID(d.uid);
+        changed();
+        return;
+    }
+    if (--pendingBluetooth_.ticks <= 0) {
+        os_log(appLog(), "%{public}s did not bring up an output device", pendingBluetooth_.address.c_str());
+        pendingBluetooth_ = {};
+    }
 }
 
 std::string Core::uidForDisplayName(const juce::String& name) const {
@@ -1575,7 +1609,15 @@ void Core::setOutputDevice(const juce::String& displayName) {
     if (displayName.isEmpty()) return;
     if (preview_) { stateDirty_ = true; changed(); return; }
     const std::string uid = uidForDisplayName(displayName);
-    if (!uid.empty()) setOutputUID(uid);
+    if (!uid.empty()) { setOutputUID(uid); return; }
+    // Headphones without an output device yet: macOS makes one once their audio connection is up.
+    for (auto& b : bluetoothWithoutOutput(engine::Engine::outputDevices())) {
+        if (u8(b.name) != displayName) continue;
+        os_log(appLog(), "connecting %{public}s over Bluetooth", b.address.c_str());
+        pendingBluetooth_ = {b.address, 15};
+        platform::connectBluetoothAudio(b.address);
+        return;
+    }
 }
 
 void Core::setOutputUID(const std::string& uid) {
