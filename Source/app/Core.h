@@ -27,6 +27,7 @@ struct ChainInfo {
 struct MeterSettings {
     double holdSeconds = 1.2;         // how long the peak marker stays before falling; >= 1000 = never
     double diffWindowSeconds = 1.0;   // the out-in peak difference looks at this much recent signal
+    double lufsWindowSeconds = 3.0;   // how much signal the LUFS readings average (0.4 = momentary, 3 = short-term)
     int rangeDb = 60;                 // the bars span -rangeDb .. 0 dBFS
 };
 

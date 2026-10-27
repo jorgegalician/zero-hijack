@@ -432,12 +432,13 @@ private:
 class MetersPage : public Page {
 public:
     explicit MetersPage(app::Core& c) : Page(c) {
-        for (auto* s : {&hold, &range, &window}) addAndMakeVisible(*s);
+        for (auto* s : {&hold, &range, &window, &lufsWindow}) addAndMakeVisible(*s);
         range.setStyle(Seg::Style::Mono);
         range.setFontSize(12.f);
         hold.onClick = [this](int i) { auto m = core.meterSettings(); m.holdSeconds = kHold[i]; core.setMeterSettings(m); };
         range.onClick = [this](int i) { auto m = core.meterSettings(); m.rangeDb = kRange[i]; core.setMeterSettings(m); };
         window.onClick = [this](int i) { auto m = core.meterSettings(); m.diffWindowSeconds = kWindow[i]; core.setMeterSettings(m); };
+        lufsWindow.onClick = [this](int i) { auto m = core.meterSettings(); m.lufsWindowSeconds = kLufs[i]; core.setMeterSettings(m); };
     }
     void sync() override {
         const auto m = core.meterSettings();
@@ -450,6 +451,8 @@ public:
         for (int i = 0; i < 8; ++i) if (kRange[i] == m.rangeDb) ri = i;
         range.setSelected(ri);
         window.setSelected(nearest(kWindow, 4, m.diffWindowSeconds));
+        lufsWindow.setItems({num(0.4, 1) + " s", "1 s", "3 s", "5 s", "10 s", "30 s"});
+        lufsWindow.setSelected(nearest(kLufs, 6, m.lufsWindowSeconds));
         resized();
     }
     void build() override {
@@ -460,13 +463,17 @@ public:
         gap(22);
         section(tr("difference_bed9"));
         window.setBounds(opt(tr("peak_window_2706"), tr("how_much_recent_signal_the_9b6f"), window.preferredWidth(), 34));
+        gap(22);
+        section("LUFS");
+        lufsWindow.setBounds(opt(tr("lufs_window_5c2e"), tr("how_much_signal_the_lufs_8a41"), lufsWindow.preferredWidth(), 34));
     }
 
 private:
     static inline const double kHold[5] = {0.0, 0.5, 1.2, 3.0, 1e6};
     static inline const int kRange[8] = {12, 18, 24, 36, 48, 60, 72, 90};
     static inline const double kWindow[4] = {0.5, 1.0, 2.0, 3.0};
-    Seg hold, range, window;
+    static inline const double kLufs[6] = {0.4, 1.0, 3.0, 5.0, 10.0, 30.0};
+    Seg hold, range, window, lufsWindow;
 };
 
 // ------------------------------------------------------------------ Shortcuts

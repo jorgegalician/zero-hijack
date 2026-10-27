@@ -981,6 +981,9 @@ void Engine::process(AudioBufferList* out, const AudioTimeStamp* outTime) {
     const float pkL = peakOf(rawL_.data(), frames), pkR = peakOf(rawR_.data(), frames);
     raise(meters_.inL, pkL);
     raise(meters_.inR, pkR);
+    const int loudBlocks = loudBlocks_.load(std::memory_order_relaxed);
+    loudIn_.setBlocks(loudBlocks);
+    loudOut_.setBlocks(loudBlocks);
     meters_.lufsIn.store(loudIn_.process(rawL_.data(), rawR_.data(), frames), std::memory_order_relaxed);
     if (pkL > 1e-5f || pkR > 1e-5f) health_.signalCycles.fetch_add(1, std::memory_order_relaxed);
 

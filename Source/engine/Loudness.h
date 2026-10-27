@@ -1,5 +1,6 @@
 #pragma once
-// Short-term loudness (LUFS-S) per ITU-R BS.1770-4 / EBU R128: K-weighted stereo, 3 s window, no gating.
+// Sliding-window loudness per ITU-R BS.1770-4 / EBU R128: K-weighted stereo, no gating. The window is 3 s (LUFS-S) by
+// default and can be set from 0.4 s (LUFS-M) to 30 s.
 // Real-time safe: no allocation after prepare(), process() is called from the audio thread only.
 #include <algorithm>
 #include <array>
@@ -28,6 +29,16 @@ public:
         filled_ = 0;
     }
 
+    // Window length in 100 ms blocks. Audio thread only; a change starts the window over.
+    void setBlocks(int n) {
+        n = std::clamp(n, 1, kMaxBlocks);
+        if (n == blocks_) return;
+        blocks_ = n;
+        ring_.fill(0.0);
+        ringPos_ = 0;
+        filled_ = 0;
+    }
+
     // Returns the current LUFS-S after the block (kSilence while empty or silent).
     float process(const float* l, const float* r, int n) {
         for (int i = 0; i < n; ++i) {
@@ -35,8 +46,8 @@ public:
             blockSum_ += a * a + b * b;
             if (++blockPos_ == blockLen_) {
                 ring_[size_t(ringPos_)] = blockSum_ / blockLen_;
-                ringPos_ = (ringPos_ + 1) % kBlocks;
-                filled_ = std::min(filled_ + 1, kBlocks);
+                ringPos_ = (ringPos_ + 1) % blocks_;
+                filled_ = std::min(filled_ + 1, blocks_);
                 blockPos_ = 0;
                 blockSum_ = 0.0;
                 double sum = 0.0;
@@ -49,7 +60,7 @@ public:
     }
 
 private:
-    static constexpr int kBlocks = 30;   // 30 x 100 ms = 3 s
+    static constexpr int kMaxBlocks = 300;   // 300 x 100 ms = 30 s
 
     enum class Kind { HighShelf, HighPass };
     struct Coef { double b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0; };
@@ -83,8 +94,8 @@ private:
 
     Coef shelf_, highpass_;
     std::array<State, 4> st_{};
-    std::array<double, kBlocks> ring_{};
-    int blockLen_ = 4800, blockPos_ = 0, ringPos_ = 0, filled_ = 0;
+    std::array<double, kMaxBlocks> ring_{};
+    int blocks_ = 30, blockLen_ = 4800, blockPos_ = 0, ringPos_ = 0, filled_ = 0;
     double blockSum_ = 0.0;
     float lufs_ = kSilence;
 };

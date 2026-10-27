@@ -1113,6 +1113,7 @@ void Core::setReadDelay(uint32_t frames) {
 
 void Core::setMeterSettings(const MeterSettings& s) {
     meters_ = s;
+    engine_.setLoudnessBlocks(int(std::lround(s.lufsWindowSeconds * 10.0)));
     stateDirty_ = true;
     changed();
 }
@@ -1640,6 +1641,8 @@ void Core::loadState() {
     if (o->hasProperty("meterHold")) meters_.holdSeconds = double(o->getProperty("meterHold"));
     if (o->hasProperty("meterDiffWindow")) meters_.diffWindowSeconds = double(o->getProperty("meterDiffWindow"));
     if (o->hasProperty("meterRange")) meters_.rangeDb = int(o->getProperty("meterRange"));
+    if (o->hasProperty("meterLufsWindow")) meters_.lufsWindowSeconds = double(o->getProperty("meterLufsWindow"));
+    engine_.setLoudnessBlocks(int(std::lround(meters_.lufsWindowSeconds * 10.0)));
     if (auto* arr = o->getProperty("monitorEdges").getArray(); arr && arr->size() == 4)
         setMonitorEdges({double((*arr)[0]), double((*arr)[1]), double((*arr)[2]), double((*arr)[3])});
     if (o->hasProperty("takeDefault")) takeDefault_ = bool(o->getProperty("takeDefault"));
@@ -2058,6 +2061,7 @@ juce::String Core::statusJson(bool resetMargin) const {
         o->setProperty("meterHold", meters_.holdSeconds);
         o->setProperty("meterDiffWindow", meters_.diffWindowSeconds);
         o->setProperty("meterRange", meters_.rangeDb);
+        o->setProperty("meterLufsWindow", meters_.lufsWindowSeconds);
     }
     o->setProperty("chainLoading", chainLoadStatus());
     o->setProperty("chains", chainsVar);

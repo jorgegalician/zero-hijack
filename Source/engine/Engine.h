@@ -54,7 +54,7 @@ struct DeviceInfo {
 
 struct Meters {
     std::atomic<float> inL{0.f}, inR{0.f}, outL{0.f}, outR{0.f};   // sample peak since last read (linear)
-    std::atomic<float> lufsIn{-200.f}, lufsOut{-200.f};            // short-term loudness, -200 = silence
+    std::atomic<float> lufsIn{-200.f}, lufsOut{-200.f};            // windowed loudness (3 s by default), -200 = silence
     std::atomic<float> panelOut{0.f}, iconL{0.f}, iconR{0.f};                              // same output peak, read separately by the menu-bar panel
 };
 
@@ -93,6 +93,8 @@ public:
     State state() const { return state_.load(); }
     DeviceInfo deviceInfo() const;
     void setConfig(const Config& c);
+    // Length of the loudness window in 100 ms blocks (30 = 3 s); applied on the next audio cycle.
+    void setLoudnessBlocks(int n) { loudBlocks_.store(n, std::memory_order_relaxed); }
     Config config() const;
 
     void publishChain(std::shared_ptr<Chain> chain);
@@ -235,6 +237,7 @@ private:
     std::atomic<int> mainOut_{0}, analyzerOut_{4};
     std::atomic<bool> analyzerOn_{true};
     std::atomic<uint32_t> readDelay_{0};
+    std::atomic<int> loudBlocks_{30};
 
     // Chain handoff: control thread swaps the pointer, then waits briefly for the audio thread to leave the old one. A chain
     // the audio thread is still in stays in owned_ (retired) until a later publish finds it free.
