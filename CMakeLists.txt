@@ -70,11 +70,6 @@ add_library(zh_link STATIC Source/link/DriverLink.cpp)
 target_include_directories(zh_link PUBLIC Source)
 target_compile_options(zh_link PRIVATE -Wall -Wextra)
 
-# Logic with no CoreAudio and no JUCE, so the tests can use it on its own.
-add_library(zh_logic STATIC Source/control/HttpParser.cpp)
-target_include_directories(zh_logic PUBLIC Source)
-target_compile_options(zh_logic PRIVATE -Wall -Wextra)
-
 # Same reasoning as capture-proto: a bundle so it is its own client, with a usage string for the input side.
 add_executable(vdev-proto MACOSX_BUNDLE Tools/vdev-proto/main.cpp)
 target_link_libraries(vdev-proto PRIVATE zh_link "-framework CoreAudio" "-framework CoreFoundation")
@@ -130,7 +125,6 @@ target_sources(ZeroHijackApp PRIVATE
     Source/app/Main.cpp Source/app/Core.cpp Source/app/Strings.cpp Source/app/StateMigration.cpp
     Source/engine/Chain.cpp Source/engine/Engine.cpp
     Source/hosting/PluginHost.cpp
-    Source/control/HttpServer.cpp
     Source/platform/Platform.mm Source/platform/StatusItem.mm
     Source/ui/MainView.cpp Source/ui/Setup.cpp Source/ui/Settings.cpp Source/ui/Browser.cpp Source/ui/Tray.cpp Source/ui/Look.cpp)
 target_include_directories(ZeroHijackApp PRIVATE Source)
@@ -141,7 +135,7 @@ target_compile_definitions(ZeroHijackApp PRIVATE
     JUCE_APPLICATION_NAME_STRING="Zero Hijack" JUCE_APPLICATION_VERSION_STRING="${ZH_VERSION}"
     ZH_UPDATE_URL="${ZH_UPDATE_URL}" ZH_SUPPORT_URL="${ZH_SUPPORT_URL}")
 target_link_libraries(ZeroHijackApp PRIVATE
-    zh_link zh_logic ZHFonts
+    zh_link ZHFonts
     juce::juce_gui_extra juce::juce_audio_processors juce::juce_audio_basics
     juce::juce_recommended_config_flags
     "-framework CoreAudio" "-framework CoreAudioKit" "-framework ServiceManagement" "-framework AppKit" "-framework AppIntents")
@@ -166,7 +160,7 @@ set_target_properties(ZeroHijackApp PROPERTIES
     XCODE_ATTRIBUTE_LOCALIZATION_PREFERS_STRING_CATALOGS NO)
 
 # ---------------------------------------------------------------- tests
-# Unit tests of the logic with no audio hardware in it (latency arithmetic, the safety tuner, the HTTP parser, state migration,
+# Unit tests of the logic with no audio hardware in it (latency arithmetic, the safety tuner, state migration,
 # formatting). Run with:  ctest --test-dir build -C Release
 if(ZH_BUILD_TESTS)
   enable_testing()
@@ -174,7 +168,7 @@ if(ZH_BUILD_TESTS)
   target_sources(ZeroHijackTests PRIVATE Tests/Tests.cpp Source/app/StateMigration.cpp)
   target_include_directories(ZeroHijackTests PRIVATE Source)
   target_compile_definitions(ZeroHijackTests PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
-  target_link_libraries(ZeroHijackTests PRIVATE zh_logic juce::juce_core juce::juce_recommended_config_flags)
+  target_link_libraries(ZeroHijackTests PRIVATE juce::juce_core juce::juce_recommended_config_flags)
   add_test(NAME unit COMMAND ZeroHijackTests)
   add_test(NAME l10n COMMAND python3 ${CMAKE_SOURCE_DIR}/Tools/l10n/check.py WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 endif()

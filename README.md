@@ -35,7 +35,7 @@ nothing is resampled.
 - **It follows your choices.** If you pick another output in Control Center, Zero Hijack plays through it and stays the
   system output (Settings › General).
 - **Per-app volume**, saved chains, isolated listening (mono, L, R, side, frequency bands), level and loudness meters.
-- Shortcuts actions (load a chain, bypass), and an optional local URL control (off by default).
+- Shortcuts actions (load a chain, bypass). Shortcuts is the only remote control; the app opens no network port.
 
 ## Day to day
 

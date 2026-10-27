@@ -151,7 +151,6 @@ public:
         core->trayDump = [this] { return tray ? tray->currentTitles() : std::vector<std::string>(); };
         core->applyThemeNow();
         window->onVisible = [this](bool v) { core->windowVisible = v; };
-        core->onWindowRequest = [this](bool show) { if (show) window->show(); else window->setVisible(false); };
         zh::platform::setReopenHandler([this] { if (window) window->show(); });   // clicking the app again brings the window back
         {
             juce::PopupMenu extra;

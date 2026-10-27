@@ -11,8 +11,7 @@
 - `Source/engine/` — the real-time path: one IOProc on the output device, `Chain` (plug-in slots, stereo / dual-mono /
   mono layouts), `Latency.h` (pure arithmetic and the safety tuner), metering and loudness.
 - `Source/hosting/` — plug-in discovery (in child processes) and loading.
-- `Source/app/` — `Core` (everything the UI, the menu bar, HTTP and Shortcuts act through), state migration, strings.
-- `Source/control/` — local HTTP server and its request parser.
+- `Source/app/` — `Core` (everything the UI, the menu bar and Shortcuts act through), state migration, strings.
 - `Source/platform/` — what needs AppKit / ServiceManagement / Security (login agent, admin prompt, sleep and wake…).
 - `Source/ui/` — window, settings, menu-bar panel, first-run sheet, themes.
 - `Tests/` — unit tests (`ctest`). `Tools/` — install, signing, packaging and probe scripts.

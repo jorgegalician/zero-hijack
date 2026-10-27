@@ -35,7 +35,7 @@ así que no hay remuestreo.
 - **Respeta lo que eliges.** Si eliges otra salida en el Centro de control, Zero Hijack suena por ella y sigue siendo la
   salida del sistema (Ajustes › General).
 - **Volumen por app**, cadenas guardadas, escucha aislada (mono, L, R, side, bandas), medidores de nivel y sonoridad.
-- Acciones de Atajos (cargar una cadena, bypass) y control opcional por URL local (apagado por defecto).
+- Acciones de Atajos (cargar una cadena, bypass). Atajos es el único control remoto; la app no abre ningún puerto de red.
 
 ## Día a día
 

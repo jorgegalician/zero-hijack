@@ -8,7 +8,6 @@
 #include <mutex>
 
 #include "common/Error.h"
-#include "control/HttpServer.h"
 #include "engine/Engine.h"
 #include "engine/Latency.h"
 #include "hosting/PluginHost.h"
@@ -62,14 +61,14 @@ struct SlotView {
     bool failed;
 };
 
-// Owns everything and is the single place the UI, the tray and the HTTP server act through.
+// Owns everything and is the single place the UI, and the tray act through.
 class Core : private juce::Timer, public juce::ChangeBroadcaster {
 public:
     Core();
     ~Core() override;
 
     void start();
-    void startPreview();   // no engine, no HTTP, demo data: used to render the UI offline (`--preview`)
+    void startPreview();   // no engine, demo data: used to render the UI offline (`--preview`)
     void shutdown();
 
     // ---- chain (message thread unless noted)
@@ -79,9 +78,9 @@ public:
     void moveSlot(int id, int delta);
     void setAlias(int id, const juce::String& alias);   // empty restores the plugin's own name
     void openEditor(int id);
-    void setActive(int id, bool active);   // any thread
-    bool toggleActive(int id);             // any thread; returns the new state
-    void setAllActive(bool active);        // any thread
+    void setActive(int id, bool active);   // message thread
+    bool toggleActive(int id);             // message thread; returns the new state
+    void setAllActive(bool active);        // message thread
     std::vector<SlotView> slots() const;   // any thread
 
     // ---- plugin browser
@@ -108,6 +107,20 @@ public:
     bool masterMuted() const { return !preview_ && engine_.masterMuted(); }
     void setMasterVolume(float scalar) { if (!preview_) engine_.setMasterVolume(scalar); }
     void setMasterMuted(bool muted) { if (!preview_) engine_.setMasterMuted(muted); }
+    // True when the slider is the output device's own volume (it can go up as well as down; shown as a percentage).
+    bool masterIsHardware() const { return !preview_ && engine_.masterIsHardware(); }
+    // Linear gain the app itself applies for the master volume (the device does its own when it is hardware).
+    float masterDigitalGain() const { return masterMuted() ? 0.f : masterIsHardware() ? 1.f : juce::Decibels::decibelsToGain(volumeDb(masterVolume()), -1000.f); }
+    // How the master volume works per output device (by UID): 0 automatic, 1 the device's own volume, 2 digital only.
+    int volumeMode() const { auto it = volumeModes_.find(juce::String(engine_.deviceInfo().uid)); return it == volumeModes_.end() ? 0 : it->second; }
+    void setVolumeMode(int mode) {
+        const juce::String uid(engine_.deviceInfo().uid);
+        if (uid.isEmpty()) return;
+        if (mode == 0) volumeModes_.erase(uid); else volumeModes_[uid] = mode;
+        stateDirty_ = true;
+        if (!preview_) engine_.syncVolume(mode);
+        changed();
+    }
     static float volumeDb(float scalar) { return scalar <= 0.f ? -1000.f : -64.f + 64.f * std::sqrt(scalar); }   // as the driver maps it
 
     // ---- global bypass: audio skips every plugin (and their latency), which plugins are active is kept
@@ -126,10 +139,6 @@ public:
     // ---- interface preferences
     UiPrefs uiPrefs() const { return ui_; }
     void setUiPrefs(const UiPrefs& p);   // also applies the language at once
-
-    // ---- control by URL (the local HTTP server), off unless turned on
-    bool httpEnabled() const { return httpEnabled_; }
-    void setHttpEnabled(bool on);
 
     // ---- what Shortcuts actions call (message thread). Return false when there is nothing to do it to.
     bool loadChainRelative(int delta);   // +1 next, -1 previous saved chain
@@ -198,14 +207,9 @@ public:
     UpdateInfo updateInfo() const { return update_; }
     bool autoUpdateCheck() const { return autoUpdateCheck_; }
     void setAutoUpdateCheck(bool on) { autoUpdateCheck_ = on; stateDirty_ = true; changed(); }
-    int httpPort() const { return httpPort_; }
-    juce::String token() const { return token_; }
-    juce::String httpError() const { return httpError_.ok() ? juce::String() : describe(httpError_); }
-    void regenerateToken();
 
     // ---- application settings
     void setReadDelay(uint32_t frames);                  // extra safety against dropouts, adds that much latency
-    void setHttpPort(int port);                          // saved now, in effect after restarting the app
     MeterSettings meterSettings() const { return meters_; }
     void setMeterSettings(const MeterSettings& s);
     std::array<double, 4> monitorEdges() const { return edges_; }
@@ -231,17 +235,16 @@ public:
     std::vector<std::string> conflicts() const;
     bool driverIsDefault() const { return preview_ || engine_.driverIsDefaultOutput(); }
     juce::String driverOwnerNote() const;   // "in use by another user" and the like, for the banner
-    juce::String statusJson(bool resetMargin = true) const;   // any thread
+    juce::String statusJson(bool resetMargin = true) const;   // message thread: the state block of the diagnostics
 
     void saveState();
     void applyThemeNow() { applyTheme(true); }   // once the windows exist
     void restartEngine();
     void resetCounters();   // cuts (late callbacks), silent frames and the margin readout, to measure again from zero
 
-    // Window requests from outside the UI (HTTP) and the window's visibility, mirrored for /status.
-    std::function<void(bool)> onWindowRequest;
+    // The window's visibility, mirrored in the diagnostics.
     std::function<void(bool light)> onTheme;   // the effective theme changed (the user's choice, or macOS' appearance)
-    std::function<std::vector<std::string>()> trayDump;   // titles of the menu-bar menu, for /status diagnostics
+    std::function<std::vector<std::string>()> trayDump;   // titles of the menu-bar menu, for the diagnostics
     std::atomic<bool> windowVisible{false};
     static juce::File markerFile();   // exists while the app runs; still there after a crash
 
@@ -269,14 +272,12 @@ private:
     void ensurePrepared(const engine::SlotPtr& slot);
     void loadState();
     void instantiateSaved();
-    control::HttpResponse handleHttp(const control::HttpRequest& r);
     void changed();   // any thread: notifies listeners on the message thread
     void pushAppGains();
     void adoptNameKeyedPrefs();
     void applyLanguage();
     void applyTheme(bool force = false);
     bool lightShown_ = false;
-    void startHttp();
     juce::File dataDir() const;
     engine::SlotPtr findSlot(int id) const;
 
@@ -286,7 +287,6 @@ private:
 
     engine::Engine engine_;
     std::unique_ptr<hosting::PluginHost> host_;
-    control::HttpServer http_;
 
     mutable juce::CriticalSection lock_;   // guards chain_
     std::shared_ptr<engine::Chain> chain_ = std::make_shared<engine::Chain>();
@@ -312,9 +312,7 @@ private:
 
     std::map<int, std::unique_ptr<EditorWindow>> editors_;
     bool takeDefault_ = true;
-    int httpPort_ = 47831;
-    juce::String token_;
-    Error httpError_, lastError_;
+    Error lastError_;
     mutable std::mutex appsMutex_;
     std::vector<platform::AudioApp> apps_;
     std::vector<std::string> conflicts_;
@@ -340,7 +338,7 @@ private:
     std::map<juce::String, AppPref> appPrefs_;   // by bundle id (by name for the odd process that has none)
     static juce::String prefKey(const juce::String& bundleID, const juce::String& name) { return bundleID.isNotEmpty() ? bundleID : name; }
     UiPrefs ui_;
-    bool httpEnabled_ = false;
+    std::map<juce::String, int> volumeModes_;   // device UID -> see volumeMode()
     juce::String preferredUID_, fallbackUID_, preferredName_, fallbackName_, analyzerName_;   // names: what to show while the device is away
     std::map<juce::String, int> learntSafety_;   // per output device (UID): the driver safety offset the tuner settled on
     mutable std::vector<engine::OutputDevice> deviceCache_;   // the list last shown, so a menu index maps to a UID

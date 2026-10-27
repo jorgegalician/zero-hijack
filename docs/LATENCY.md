@@ -16,5 +16,4 @@ The formula was measured on a USB interface. Other transports start from the sam
 further above the estimate): see `Source/engine/Latency.h`. Those extras are reasoned, not measured; the matrix in
 [latency-matrix.md](latency-matrix.md) is where measured values replace them.
 
-`/status` (local HTTP) shows `driverSafety`, `driverCycleFrames`, `minMarginFrames`; Settings › Advanced › Copy diagnostics
-includes them.
+Settings › Advanced › Copy diagnostics shows `driverSafety`, `driverCycleFrames` and `minMarginFrames`.

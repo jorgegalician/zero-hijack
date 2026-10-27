@@ -3,7 +3,6 @@
 #include "app/Text.h"
 #include "app/ChainFiles.h"
 #include "app/StateMigration.h"
-#include "common/Util.h"
 
 #include <os/log.h>
 
@@ -107,7 +106,7 @@ void Core::checkPreviousCrash() {
     marker.deleteFile();
 }
 
-Core::Core() { token_ = u8(platform::randomToken(16)); }
+Core::Core() = default;
 
 Core::~Core() { stopTimer(); }
 
@@ -131,7 +130,6 @@ void Core::start() {
     };
     platform::setPowerHandlers([this] { systemWillSleep(); }, [this] { systemDidWake(); });
     instantiateSaved();
-    startHttp();
 
     started_ = true;
     restartEngine();
@@ -197,7 +195,6 @@ void Core::shutdown() {
     started_ = false;
     saveState();
     markerFile().deleteFile();
-    http_.stop();
     editors_.clear();
     engine_.stop();
     if (takeDefault_) engine_.restoreDefaultOutput();
@@ -325,6 +322,7 @@ void Core::timerCallback() {
     using engine::State;
 
     if (reconcileDelay_ > 0 && --reconcileDelay_ == 0) reconcile();
+    engine_.syncVolume(volumeMode());
 
     // Once a second: housekeeping.
     static int tick = 0;
@@ -967,13 +965,6 @@ void Core::setReadDelay(uint32_t frames) {
     changed();
 }
 
-void Core::setHttpPort(int port) {
-    if (port < 1024 || port > 65535 || port == httpPort_) { changed(); return; }
-    httpPort_ = port;
-    stateDirty_ = true;
-    changed();
-}
-
 void Core::setMeterSettings(const MeterSettings& s) {
     meters_ = s;
     stateDirty_ = true;
@@ -994,12 +985,6 @@ bool Core::setMonitorEdges(const std::array<double, 4>& hz) {
 }
 
 void Core::resetMonitorEdges() { setMonitorEdges({150.0, 600.0, 2500.0, 8000.0}); }
-
-void Core::regenerateToken() {
-    token_ = u8(platform::randomToken(16));
-    stateDirty_ = true;
-    changed();
-}
 
 // ------------------------------------------------------------------ interface, bypass, apps
 
@@ -1029,19 +1014,6 @@ void Core::setUiPrefs(const UiPrefs& p) {
 
 void Core::setBypass(bool on) {
     engine_.setBypass(on);
-    changed();
-}
-
-void Core::startHttp() {
-    http_.stop();
-    httpError_ = {};
-    if (httpEnabled_) httpError_ = http_.start(httpPort_, [this](const control::HttpRequest& r) { return handleHttp(r); });
-}
-
-void Core::setHttpEnabled(bool on) {
-    httpEnabled_ = on;
-    if (!preview_) startHttp();
-    stateDirty_ = true;
     changed();
 }
 
@@ -1356,7 +1328,6 @@ void Core::saveState() {
     root->setProperty("followSystemOutput", followSystemOutput_);
     root->setProperty("updateCheck", autoUpdateCheck_);
     root->setProperty("lastUpdateCheck", juce::String(lastUpdateCheck_));
-    root->setProperty("httpPort", httpPort_);
     root->setProperty("readDelay", int(cfg.readDelay));
     root->setProperty("meterHold", meters_.holdSeconds);
     root->setProperty("meterDiffWindow", meters_.diffWindowSeconds);
@@ -1366,11 +1337,9 @@ void Core::saveState() {
         for (double v : edges_) e.add(v);
         root->setProperty("monitorEdges", e);
     }
-    root->setProperty("token", token_);
     root->setProperty("nextId", nextId_);
     root->setProperty("chainName", currentChain());
     root->setProperty("chainModified", chainModified());
-    root->setProperty("httpEnabled", httpEnabled_);
     root->setProperty("favoritePlugins", favorites_.joinIntoString("\n"));
     root->setProperty("recentPlugins", recents_.joinIntoString("\n"));
     {
@@ -1383,6 +1352,11 @@ void Core::saveState() {
             {"rawCopyInChain", ui_.rawCopyInChain}, {"crossovers", ui_.crossovers}, {"formatMaker", ui_.formatMaker}, {"trayFull", ui_.trayFull}, {"trayMeter", ui_.trayMeter}, {"trayLatency", ui_.trayLatency}};
         for (auto& [k, v] : flags) u->setProperty(k, v);
         root->setProperty("ui", juce::var(u.get()));
+    }
+    {
+        juce::DynamicObject::Ptr m = new juce::DynamicObject();
+        for (auto& [uid, mode] : volumeModes_) m->setProperty(uid, mode);
+        root->setProperty("volumeModes", juce::var(m.get()));
     }
     {
         juce::Array<juce::var> apps;
@@ -1483,13 +1457,10 @@ void Core::loadState() {
     if (o->hasProperty("followSystemOutput")) followSystemOutput_ = bool(o->getProperty("followSystemOutput"));
     if (o->hasProperty("updateCheck")) autoUpdateCheck_ = bool(o->getProperty("updateCheck"));
     lastUpdateCheck_ = o->getProperty("lastUpdateCheck").toString().getLargeIntValue();
-    if (o->hasProperty("httpPort")) httpPort_ = int(o->getProperty("httpPort"));
-    if (o->getProperty("token").toString().isNotEmpty()) token_ = o->getProperty("token").toString();
     nextId_ = std::max(1, int(o->getProperty("nextId")));
     chainName_ = o->getProperty("chainName").toString();
     chainModified_ = bool(o->getProperty("chainModified"));
     if (chainName_.isNotEmpty() && !chainFile(chainName_).existsAsFile()) chainName_ = {};
-    httpEnabled_ = bool(o->getProperty("httpEnabled"));
     favorites_ = juce::StringArray::fromLines(o->getProperty("favoritePlugins").toString());
     favorites_.removeEmptyStrings();
     recents_ = juce::StringArray::fromLines(o->getProperty("recentPlugins").toString());
@@ -1503,6 +1474,9 @@ void Core::loadState() {
         flag("rawCopyInChain", ui_.rawCopyInChain); flag("crossovers", ui_.crossovers); flag("formatMaker", ui_.formatMaker); flag("trayFull", ui_.trayFull); flag("trayMeter", ui_.trayMeter); flag("trayLatency", ui_.trayLatency);
     }
     applyLanguage();
+    volumeModes_.clear();
+    if (auto* m = o->getProperty("volumeModes").getDynamicObject())
+        for (auto& nv : m->getProperties()) volumeModes_[nv.name.toString()] = int(nv.value);
     if (auto* arr = o->getProperty("apps").getArray())
         for (auto& a : *arr) {
             const juce::String name = a["name"].toString(), bundle = a["bundleID"].toString();
@@ -1603,8 +1577,6 @@ juce::String Core::describe(const Error& e) const {
     case Err::PluginUnreadable: return tr("a_plug_in_in_the_1d8e");
     case Err::ChainMissing: return tr("there_is_no_chain_60c8") + d + tr("text_11ad");
     case Err::ChainSave: return tr("couldn_t_save_the_chain_12ed") + d + tr("text_11ad");
-    case Err::PortOpen: return tr("couldn_t_open_the_control_0ab7") + d + ").";
-    case Err::SocketCreate: return tr("couldn_t_create_the_control_a08a");
     case Err::LoginItem: return tr("couldn_t_change_launch_at_150d") + d;
     case Err::CrashRecovered: return tr("the_app_quit_unexpectedly_plug_8a4a");
     case Err::SafeMode: return tr("safe_mode_zero_hijack_quit_233e") + d + tr("it_has_been_blocked_4519");
@@ -1705,7 +1677,6 @@ Error Core::uninstallEverything() {
     engine_.stop();
     engine_.restoreDefaultOutput();
     platform::setLaunchAtLogin(false);
-    http_.stop();
     editors_.clear();
     markerFile().deleteFile();
     dataDir().deleteRecursively();
@@ -1778,7 +1749,7 @@ juce::String Core::diagnostics() const {
     }
     t << "\nChain:\n";
     for (auto& sl : slots()) t << "  " << u8(sl.name) << " (" << u8(sl.format) << ", " << u8(sl.maker) << ")" << (sl.active ? " on" : " off") << (sl.failed ? " FAILED" : "") << ", latency " << sl.latency << "\n";
-    t << "\n/status:\n" << statusJson(false) << "\n";
+    t << "\nState:\n" << statusJson(false) << "\n";
     return t;
 }
 
@@ -1859,7 +1830,6 @@ juce::String Core::statusJson(bool resetMargin) const {
         for (double v : edges_) e.add(v);
         o->setProperty("monitorEdges", e);
         o->setProperty("readDelay", int(engine_.config().readDelay));
-        o->setProperty("httpPort", httpPort_);
         o->setProperty("meterHold", meters_.holdSeconds);
         o->setProperty("meterDiffWindow", meters_.diffWindowSeconds);
         o->setProperty("meterRange", meters_.rangeDb);
@@ -1878,74 +1848,6 @@ juce::String Core::statusJson(bool resetMargin) const {
     o->setProperty("apps", appsVar);
     o->setProperty("plugins", pl);
     return juce::JSON::toString(juce::var(o.get()), true);
-}
-
-control::HttpResponse Core::handleHttp(const control::HttpRequest& r) {
-    control::HttpResponse res;
-    auto tok = r.query.find("token");
-    if (tok == r.query.end() || !zh::constantTimeEquals(tok->second, token_.toStdString())) {
-        res.status = 403;
-        res.body = "{\"error\":\"token\"}";
-        return res;
-    }
-    juce::StringArray parts = juce::StringArray::fromTokens(juce::String(r.path), "/", "");
-    parts.removeEmptyStrings();
-    auto err = [&](int code, const char* msg) {
-        res.status = code;
-        res.body = juce::String("{\"error\":\"") .toStdString() + msg + "\"}";
-        return res;
-    };
-    if (parts.size() == 1 && parts[0] == "status") { res.body = statusJson().toStdString(); return res; }
-    if (parts.size() == 2 && parts[0] == "all" && (parts[1] == "on" || parts[1] == "off")) {
-        setAllActive(parts[1] == "on");
-    } else if (parts.size() == 2 && parts[0] == "bypass" && (parts[1] == "on" || parts[1] == "off" || parts[1] == "toggle")) {
-        setBypass(parts[1] == "toggle" ? !bypass() : parts[1] == "on");
-    } else if ((parts.size() == 3 || parts.size() == 4) && parts[0] == "plugin" && parts[2] == "alias") {
-        const int id = parts[1].getIntValue();
-        if (!findSlot(id)) return err(404, "plugin");
-        const juce::String alias = parts.size() == 4 ? parts[3] : juce::String();   // no name restores the original
-        juce::MessageManager::callAsync([this, id, alias] { setAlias(id, alias); });
-    } else if (parts.size() == 3 && parts[0] == "plugin") {
-        const int id = parts[1].getIntValue();
-        if (!findSlot(id)) return err(404, "plugin");
-        if (parts[2] == "toggle") toggleActive(id);
-        else if (parts[2] == "on") setActive(id, true);
-        else if (parts[2] == "off") setActive(id, false);
-        else return err(404, "action");
-    } else if (parts.size() == 3 && parts[0] == "chain" && parts[1] == "save") {
-        const juce::String name = parts[2];
-        juce::MessageManager::callAsync([this, name] { saveChain(name); });
-    } else if (parts.size() == 2 && parts[0] == "chain") {
-        juce::StringArray names;
-        for (auto& c : chainInfos()) names.add(c.name);
-        juce::String name = parts[1];
-        if (name == "next" || name == "prev") {
-            if (names.isEmpty()) return err(404, "chain");
-            int i = names.indexOf(currentChain());
-            i = name == "next" ? (i + 1) % names.size() : (i <= 0 ? names.size() - 1 : i - 1);
-            name = names[i];
-        }
-        if (!names.contains(name)) return err(404, "chain");
-        juce::MessageManager::callAsync([this, name] { loadChain(name); });
-    } else if (parts.size() == 2 && parts[0] == "monitor") {
-        const juce::String n = parts[1].trim().toLowerCase();
-        static const juce::StringArray valid{"off", "stereo", "full", "mono", "left", "right", "side", "lows", "lowmids", "mids", "highs", "veryhighs"};
-        if (!valid.contains(n)) return err(404, "monitor");
-        juce::MessageManager::callAsync([this, n] { toggleMonitor(n); });
-    } else if (parts.size() == 2 && parts[0] == "stats" && parts[1] == "reset") {
-        resetCounters();
-    } else if (parts.size() == 2 && parts[0] == "buffer") {
-        const int n = parts[1].getIntValue();
-        if (n != 0 && (n < 32 || n > 2048)) return err(400, "buffer");
-        juce::MessageManager::callAsync([this, n] { setBuffer(uint32_t(n)); });
-    } else if (parts.size() == 2 && parts[0] == "window" && (parts[1] == "show" || parts[1] == "hide")) {
-        const bool show = parts[1] == "show";
-        juce::MessageManager::callAsync([this, show] { if (onWindowRequest) onWindowRequest(show); });
-    } else {
-        return err(404, "route");
-    }
-    res.body = statusJson().toStdString();
-    return res;
 }
 
 }  // namespace zh::app

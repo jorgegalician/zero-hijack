@@ -1,8 +1,8 @@
 # Device matrix
 
-Record, for each device and rate: `/status` `minMarginFrames`, `late` (dropouts), the driver's safety offset once settled, and
+Record, for each device and rate: `minMarginFrames`, `late` (dropouts), the driver's safety offset once settled, and
 the added latency shown in the window. Procedure: play audio through Zero Hijack for 5 minutes at the device's default
-buffer, then read the values (`curl "http://127.0.0.1:47831/status?token=…"`, HTTP control must be on).
+buffer, then read the values from Settings › Advanced › Copy diagnostics.
 
 | Device | Transport | Rate | Buffer | Settled safety | Added (ms) | min margin | Dropouts | Notes |
 |---|---|---|---|---|---|---|---|---|

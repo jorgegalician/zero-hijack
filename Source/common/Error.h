@@ -30,8 +30,6 @@ enum class Err : int {
     PluginUnreadable,
     ChainMissing,        // detail: chain name
     ChainSave,           // detail: chain name
-    PortOpen,            // the HTTP port could not be opened (detail: port and system message)
-    SocketCreate,
     LoginItem,           // changing launch at login failed (detail: system message)
     CrashRecovered,      // the app quit unexpectedly last time
     SafeMode,            // detail: the plug-in that was blocked

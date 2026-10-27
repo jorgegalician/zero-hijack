@@ -268,6 +268,12 @@ float floatBits(uint32_t b) { float f; std::memcpy(&f, &b, sizeof f); return f; 
 }  // namespace
 
 float Engine::masterVolume() const {
+    if (hwMode_.load(std::memory_order_relaxed)) return hwVolume_.load(std::memory_order_relaxed);
+    auto* b = link_.block();
+    return b ? floatBits(b->volumeScalarBits.load(std::memory_order_relaxed)) : 1.f;
+}
+
+float Engine::masterVolumeFromDriver() const {
     auto* b = link_.block();
     return b ? floatBits(b->volumeScalarBits.load(std::memory_order_relaxed)) : 1.f;
 }
@@ -295,9 +301,127 @@ bool Engine::setControl(AudioClassID cls, AudioObjectPropertySelector sel, const
     return false;
 }
 
+namespace {
+// The volume the device's own buttons move: its virtual main volume ('vmvc'), which folds the channels together.
+constexpr AudioObjectPropertySelector kVirtualMainVolume = 'vmvc';
+
+bool settable(AudioObjectID dev, AudioObjectPropertySelector sel, AudioObjectPropertyElement el) {
+    AudioObjectPropertyAddress a{sel, kAudioObjectPropertyScopeOutput, el};
+    Boolean ok = false;
+    Float32 v = 0;
+    UInt32 size = sizeof v;
+    return dev != kAudioObjectUnknown && AudioObjectHasProperty(dev, &a) && AudioObjectIsPropertySettable(dev, &a, &ok) == noErr && ok &&
+           AudioObjectGetPropertyData(dev, &a, 0, nullptr, &size, &v) == noErr;
+}
+
+bool readLevel(AudioObjectID dev, AudioObjectPropertySelector sel, AudioObjectPropertyElement el, float& v) {
+    AudioObjectPropertyAddress a{sel, kAudioObjectPropertyScopeOutput, el};
+    Float32 f = 0;
+    UInt32 size = sizeof f;
+    if (AudioObjectGetPropertyData(dev, &a, 0, nullptr, &size, &f) != noErr) return false;
+    v = f;
+    return true;
+}
+
+void writeLevel(AudioObjectID dev, AudioObjectPropertySelector sel, AudioObjectPropertyElement el, float v) {
+    AudioObjectPropertyAddress a{sel, kAudioObjectPropertyScopeOutput, el};
+    Float32 f = v;
+    AudioObjectSetPropertyData(dev, &a, 0, nullptr, sizeof f, &f);
+}
+
+// Interfaces whose level controls are their mixer's faders (RME and the like) are not trusted by default.
+bool trustsHardwareVolume(uint32_t transport) {
+    return transport == kAudioDeviceTransportTypeBuiltIn || transport == kAudioDeviceTransportTypeBluetooth ||
+           transport == kAudioDeviceTransportTypeBluetoothLE || transport == kAudioDeviceTransportTypeAirPlay ||
+           transport == kAudioDeviceTransportTypeHDMI || transport == kAudioDeviceTransportTypeDisplayPort;
+}
+}  // namespace
+
+// Where the device's volume is for the pair the engine plays on: that pair's own channel controls when the device has
+// them (an interface with a fader per output), else its main volume.
+bool Engine::deviceLevel(float& v) const {
+    if (volKind_ == VolKind::Channels) {
+        float a = 0, b = 0;
+        if (!readLevel(volDevice_, kAudioLevelControlPropertyScalarValue, volElem_, a) || !readLevel(volDevice_, kAudioLevelControlPropertyScalarValue, volElem_ + 1, b)) return false;
+        v = (a + b) * 0.5f;
+        return true;
+    }
+    return readLevel(volDevice_, kVirtualMainVolume, kAudioObjectPropertyElementMain, v);
+}
+
+void Engine::setDeviceLevel(float v) {
+    if (volKind_ == VolKind::Channels) {
+        writeLevel(volDevice_, kAudioLevelControlPropertyScalarValue, volElem_, v);
+        writeLevel(volDevice_, kAudioLevelControlPropertyScalarValue, volElem_ + 1, v);
+    } else {
+        writeLevel(volDevice_, kVirtualMainVolume, kAudioObjectPropertyElementMain, v);
+    }
+}
+
 void Engine::setMasterVolume(float scalar) {
     Float32 v = std::clamp(scalar, 0.f, 1.f);
+    if (hwMode_.load(std::memory_order_relaxed)) {
+        setDeviceLevel(v);
+        float got = v;
+        deviceLevel(got);   // the device may round to its own steps
+        hwVolume_.store(got, std::memory_order_relaxed);
+        lastDeviceVol_ = got;
+        lastDriverVol_ = v;
+    }
     setControl(kAudioVolumeControlClassID, kAudioLevelControlPropertyScalarValue, &v, sizeof v);
+}
+
+void Engine::syncVolume(int policy) {
+    const AudioObjectID dev = state_.load() == State::Running ? device_ : kAudioObjectUnknown;
+    const int pair = mainOut_.load(std::memory_order_relaxed);
+    if (dev != volDevice_ || policy != volPolicy_ || pair != volPair_) {
+        volDevice_ = dev;
+        volPolicy_ = policy;
+        volPair_ = pair;
+        lastDeviceVol_ = -1.f;
+        lastDriverVol_ = -1.f;
+        volKind_ = VolKind::None;
+        // policy: 0 automatic, 1 the device's volume, 2 digital volume only
+        const bool allowed = policy == 1 || (policy == 0 && trustsHardwareVolume(deviceInfo().transport));
+        if (dev != kAudioObjectUnknown && allowed) {
+            const AudioObjectPropertyElement first = AudioObjectPropertyElement(pair + 1);
+            if (settable(dev, kAudioLevelControlPropertyScalarValue, first) && settable(dev, kAudioLevelControlPropertyScalarValue, first + 1)) {
+                volKind_ = VolKind::Channels;
+                volElem_ = first;
+            } else if (settable(dev, kVirtualMainVolume, kAudioObjectPropertyElementMain)) {
+                volKind_ = VolKind::Main;
+            }
+        }
+        const bool wasHardware = hwMode_.exchange(volKind_ != VolKind::None, std::memory_order_relaxed);
+        if (wasHardware && volKind_ == VolKind::None) {
+            // Back to the digital volume: start from unity, not from whatever the device's level left in the driver.
+            Float32 unity = 1.f;
+            setControl(kAudioVolumeControlClassID, kAudioLevelControlPropertyScalarValue, &unity, sizeof unity);
+        }
+    }
+    if (!hwMode_.load(std::memory_order_relaxed)) return;
+    float dv = 0;
+    if (!deviceLevel(dv)) return;
+    const float drv = masterVolumeFromDriver();
+    constexpr float kEps = 0.004f;
+    if (lastDeviceVol_ < 0.f) {
+        // First look at this device: its own value wins, the driver's control follows.
+        Float32 v = dv;
+        setControl(kAudioVolumeControlClassID, kAudioLevelControlPropertyScalarValue, &v, sizeof v);
+        lastDriverVol_ = dv;
+    } else if (std::fabs(drv - lastDriverVol_) > kEps) {
+        // The volume keys or macOS' slider moved the driver: pass it to the device.
+        setDeviceLevel(drv);
+        deviceLevel(dv);
+        lastDriverVol_ = drv;
+    } else if (std::fabs(dv - lastDeviceVol_) > kEps) {
+        // The device's own buttons moved it: the driver's control follows so the on-screen display agrees.
+        Float32 v = dv;
+        setControl(kAudioVolumeControlClassID, kAudioLevelControlPropertyScalarValue, &v, sizeof v);
+        lastDriverVol_ = dv;
+    }
+    lastDeviceVol_ = dv;
+    hwVolume_.store(dv, std::memory_order_relaxed);
 }
 
 void Engine::setMasterMuted(bool muted) {
@@ -840,7 +964,9 @@ void Engine::process(AudioBufferList* out, const AudioTimeStamp* outTime) {
                      MonBand(monBand_.load(std::memory_order_relaxed)));
     // Master volume (the volume keys): ramped over the block so moving it never clicks.
     {
-        const float target = b->muted.load(std::memory_order_relaxed) ? 0.f : floatBits(b->volumeGainBits.load(std::memory_order_relaxed));
+        // With a hardware volume the device does the attenuating (and the amplifying): only mute stays digital.
+        const float target = b->muted.load(std::memory_order_relaxed) ? 0.f
+                           : hwMode_.load(std::memory_order_relaxed) ? 1.f : floatBits(b->volumeGainBits.load(std::memory_order_relaxed));
         if (target != masterGain_ || masterGain_ != 1.f) {
             const float from = masterGain_, step = (target - from) / float(std::max(1, frames));
             for (int f = 0; f < frames; ++f) {

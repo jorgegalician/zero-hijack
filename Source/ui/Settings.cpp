@@ -224,6 +224,7 @@ public:
         maxWidth = 1100;
         for (auto* s : {&buffer, &readDelay}) { addAndMakeVisible(*s); s->setStyle(Seg::Style::Mono); s->setFontSize(12.f); }
         for (auto* s : {&mainPair, &rawPair, &device, &rawDevice}) addAndMakeVisible(*s);
+        addAndMakeVisible(hwVolume);
         rawDevice.onPick = [this](int i) { core.setAnalyzerDevice(i == 0 ? String() : rawDevices[size_t(i - 1)]); };
         device.onPick = [this](int i) { if (i >= 0 && i < int(devices.size())) core.setOutputDevice(devices[size_t(i)]); };
         makeSwitch(*this, rawOn);
@@ -232,6 +233,8 @@ public:
         mainPair.onPick = [this](int i) { auto cfg = core.engineConfig(); core.setOutputs(i * 2, cfg.analyzerEnabled, cfg.analyzerOut); };
         rawPair.onPick = [this](int i) { auto cfg = core.engineConfig(); core.setOutputs(cfg.mainOut, cfg.analyzerEnabled, i * 2); };
         rawOn.onClick = [this] { if (!updating) { auto cfg = core.engineConfig(); core.setOutputs(cfg.mainOut, rawOn.getToggleState(), cfg.analyzerOut); } };
+        makeSwitch(*this, hwVolume);
+        hwVolume.onClick = [this] { if (!updating) core.setVolumeMode(hwVolume.getToggleState() ? 1 : 2); };
     }
     void sync() override {
         const juce::ScopedValueSetter<bool> g(updating, true);
@@ -289,6 +292,7 @@ public:
         }
         rawDevice.setEnabled(cfg.analyzerEnabled);
         rawOn.setToggleState(cfg.analyzerEnabled, juce::dontSendNotification);
+        hwVolume.setToggleState(core.masterIsHardware(), juce::dontSendNotification);
         rawPair.setEnabled(cfg.analyzerEnabled);
         resized();
     }
@@ -304,6 +308,7 @@ public:
         buffer.setBounds(opt("Buffer", tr("zero_hijack_holds_it_while_da20"), buffer.preferredWidth(), 34));
         readDelay.setBounds(opt(tr("extra_read_margin_f628"),
                                     tr("adds_that_much_latency_to_341c"), readDelay.preferredWidth(), 34));
+        hwVolume.setBounds(opt(tr("vol_device_title_5e13"), tr("vol_device_body_c2a7"), 34, 20));
         gap(22);
         section(tr("outputs_fc61"));
         mainPair.setBounds(opt(tr("what_you_hear_74c7"), tr("system_sound_after_the_chain_4f1f"), 200, 32));
@@ -358,7 +363,7 @@ private:
     bool shared = true;
     juce::StringArray rawPairs;
     std::vector<String> devices;
-    juce::ToggleButton rawOn;
+    juce::ToggleButton rawOn, hwVolume;
     juce::StringArray pairs;
     engine::Config cfg;
     engine::DeviceInfo info;
@@ -462,28 +467,9 @@ public:
         addAndMakeVisible(openApp);
         makePrimary(openApp);
         openApp.onClick = [] { platform::openShortcutsApp(); };
-        makeSwitch(*this, url);
-        url.onClick = [this] { if (!updating) core.setHttpEnabled(url.getToggleState()); };
-        addChildComponent(port);
-        addChildComponent(newToken);
-        addChildComponent(copyUrl);
-        port.setFont(fonts::mono(13.f));
-        port.setJustification(juce::Justification::centred);
-        port.onReturnKey = [this] { core.setHttpPort(port.getText().getIntValue()); };
-        port.onFocusLost = [this] { core.setHttpPort(port.getText().getIntValue()); };
-        newToken.onClick = [this] { core.regenerateToken(); };
-        copyUrl.onClick = [this] {
-            juce::SystemClipboard::copyTextToClipboard("http://127.0.0.1:" + String(core.httpPort()) + "/status?token=" + core.token());
-            copyUrl.setButtonText(tr("copied_888c"));
-        };
     }
     void sync() override {
-        const juce::ScopedValueSetter<bool> g(updating, true);
         openApp.setButtonText(tr("open_shortcuts_8227"));
-        url.setToggleState(core.httpEnabled(), juce::dontSendNotification);
-        newToken.setButtonText(tr("new_token_097e"));
-        copyUrl.setButtonText(tr("copy_status_url_ece5"));
-        if (!port.hasKeyboardFocus(true)) port.setText(String(core.httpPort()), false);
         chain = core.currentChain().isEmpty() ? tr("dt_990_headphones_159a") : core.currentChain();
         resized();
     }
@@ -508,26 +494,6 @@ public:
         for (int i = 0; i < 3; ++i) uh = std::max(uh, 12 + 18 + wrappedHeight(useText(i).second, uw - 48, fonts::sans(12.f)) + 12);
         usesH = uh;
         y += uh + 22;
-        // Control by URL.
-        {
-            url.setBounds(opt(tr("control_by_url_26db"),
-                              tr("the_local_server_of_earlier_5e2f"), 34, 20));
-            const bool on = core.httpEnabled();
-            port.setVisible(on);
-            newToken.setVisible(on);
-            copyUrl.setVisible(on);
-            if (on) {
-                auto r = opt(tr("port_and_token_1cdb"),
-                             core.httpError().isNotEmpty() ? tr("server_unavailable_6500") + core.httpError()
-                                                           : tr("listens_on_this_mac_only_2bcb"),
-                             90 + 8 + buttonWidth(newToken) + 8 + buttonWidth(copyUrl), 32, 16);
-                port.setBounds(r.removeFromLeft(90));
-                r.removeFromLeft(8);
-                newToken.setBounds(r.removeFromLeft(buttonWidth(newToken)));
-                r.removeFromLeft(8);
-                copyUrl.setBounds(r);
-            }
-        }
     }
     void paintExtra(Graphics& g) override {
         for (int i = 0; i < 2; ++i) paintCard(g, i);
@@ -629,9 +595,7 @@ private:
         wrapped(g, cardNote(i), in, fonts::sans(12.f), muted);
     }
 
-    juce::TextButton openApp, newToken, copyUrl;
-    juce::ToggleButton url;
-    juce::TextEditor port;
+    juce::TextButton openApp;
     juce::Rectangle<int> cards[2];
     int usesTop = 0, usesH = 0;
     String chain;

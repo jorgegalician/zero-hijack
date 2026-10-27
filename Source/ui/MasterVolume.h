@@ -59,7 +59,10 @@ public:
         const float db = app::Core::volumeDb(value);
         g.setColour(muted ? pal::dangerText : pal::soft);
         g.setFont(fonts::mono(12.f));
-        g.drawText(muted || db < -999.f ? u8("−∞ dB") : num(db, 1) + " dB", valueArea, juce::Justification::centredRight, false);
+        // The device's own volume has no dB scale we can rely on: show the slider position.
+        const juce::String text = hardware ? juce::String(juce::roundToInt(value * 100.f)) + " %"
+                                           : muted || db < -999.f ? u8("−∞ dB") : num(db, 1) + " dB";
+        g.drawText(text, valueArea, juce::Justification::centredRight, false);
     }
 
     std::unique_ptr<juce::AccessibilityHandler> createAccessibilityHandler() override {
@@ -93,8 +96,10 @@ private:
     void poll() {
         const float v = core.masterVolume();
         const bool m = core.masterMuted();
-        if (!dragging && (v != value || m != muted)) {
+        const bool hw = core.masterIsHardware();
+        if (!dragging && (v != value || m != muted || hw != hardware)) {
             value = v;
+            hardware = hw;
             muted = m;
             mute.getProperties().set("icon", muted ? icons::speakerOff : icons::speaker);
             mute.getProperties().set("textColour", int64_t(muted ? 0xffff8a8a : 0xff9aa1ab));
@@ -110,7 +115,7 @@ private:
     juce::Rectangle<float> track;
     juce::Rectangle<int> valueArea;
     float value = -1.f;
-    bool muted = false, dragging = false;
+    bool muted = false, dragging = false, hardware = false;
 };
 
 }  // namespace zh::ui

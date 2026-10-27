@@ -301,15 +301,6 @@ bool launchedAtLogin() {
     return [ev paramDescriptorForKeyword:keyAELaunchedAsLogInItem] != nil;
 }
 
-std::string randomToken(size_t bytes) {
-    std::vector<uint8_t> raw(bytes);
-    if (SecRandomCopyBytes(kSecRandomDefault, raw.size(), raw.data()) != errSecSuccess) arc4random_buf(raw.data(), raw.size());
-    static const char hex[] = "0123456789abcdef";
-    std::string out;
-    for (uint8_t b : raw) { out += hex[b >> 4]; out += hex[b & 15]; }
-    return out;
-}
-
 namespace {
 std::function<void()> gWillSleep, gDidWake;
 }

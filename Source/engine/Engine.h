@@ -122,6 +122,14 @@ public:
     bool masterMuted() const;
     void setMasterVolume(float scalar);
     void setMasterMuted(bool muted);
+    // When the output device has a volume of its own (AirPods, speakers, HDMI...) the slider IS that volume: it can go
+    // up as well as down, and the device's buttons move it. The driver's control is kept equal to it (so the volume keys
+    // and macOS' slider keep working) and no digital gain is applied. Devices without one (most interfaces) keep the
+    // digital volume, which can only attenuate.
+    bool masterIsHardware() const { return hwMode_.load(std::memory_order_relaxed); }
+    // Message thread, a few times a second: follows the device's buttons and the volume keys. `policy`: 0 automatic (the
+    // device's own volume where it is trustworthy), 1 always the device's, 2 digital only.
+    void syncVolume(int policy);
 
     // Global bypass: every plugin is skipped (with its latency) without touching which ones are active. Any thread.
     void setBypass(bool on) { bypass_.store(on, std::memory_order_relaxed); }
@@ -160,6 +168,9 @@ public:
     void restoreDefaultOutput();
 
     AudioObjectID driverDevice() const;
+    float masterVolumeFromDriver() const;
+    bool deviceLevel(float& v) const;
+    void setDeviceLevel(float v);
 
     // Every output device the system has right now, except Zero Hijack's own.
     static std::vector<OutputDevice> outputDevices();
@@ -201,6 +212,15 @@ private:
     Config config_;
     DeviceInfo info_;
     AudioObjectID device_ = kAudioObjectUnknown;
+    // Volume sync (message thread), see syncVolume().
+    enum class VolKind { None, Main, Channels };
+    AudioObjectID volDevice_ = kAudioObjectUnknown;
+    VolKind volKind_ = VolKind::None;
+    AudioObjectPropertyElement volElem_ = 0;
+    int volPolicy_ = -1, volPair_ = -1;
+    float lastDriverVol_ = -1.f, lastDeviceVol_ = -1.f;
+    std::atomic<bool> hwMode_{false};
+    std::atomic<float> hwVolume_{1.f};
     AudioDeviceIOProcID proc_ = nullptr;
     std::vector<OutBuf> outMap_;
     bool mono_ = false;                 // the output has a single channel: the mix goes out as mono

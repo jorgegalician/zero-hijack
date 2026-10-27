@@ -474,7 +474,7 @@ private:
         auto pos = [](float lin) { return lin <= 0.f ? 0.f : juce::jlimit(0.f, 1.f, (20.f * std::log10(lin) + 60.f) / 60.f); };
         float out = core.engine().meters().panelOut.exchange(0.f);
         if (core.isPreview()) out = 0.45f;
-        out = core.masterMuted() ? 0.f : out * juce::Decibels::decibelsToGain(app::Core::volumeDb(core.masterVolume()), -1000.f);
+        out *= core.masterDigitalGain();
         volume.setLevel(std::max(pos(out), volume.level * 0.86f));
         auto peaks = core.takeAppPeaks();
         for (auto& a : appItems) {
@@ -536,7 +536,7 @@ void Tray::animateIcon() {
     auto& m = core.engine().meters();
     const float in[2] = {m.iconL.exchange(0.f), m.iconR.exchange(0.f)};
     if (!core.uiPrefs().trayMeter) { item->setLevels(nullptr); return; }
-    const float gain = core.masterMuted() ? 0.f : juce::Decibels::decibelsToGain(app::Core::volumeDb(core.masterVolume()), -1000.f);
+    const float gain = core.masterDigitalGain();
     float lv[2];
     for (int i = 0; i < 2; ++i) {
         const float v = in[i] * gain;

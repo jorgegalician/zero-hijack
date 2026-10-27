@@ -62,9 +62,6 @@ Error setLaunchAtLogin(bool enabled);
 // True when this run was started by the system at login (not by the user opening the app).
 bool launchedAtLogin();
 
-// Cryptographically random bytes as lower-case hex (2 * `bytes` characters).
-std::string randomToken(size_t bytes);
-
 // Called when the Mac goes to sleep / wakes up.
 void setPowerHandlers(std::function<void()> willSleep, std::function<void()> didWake);
 

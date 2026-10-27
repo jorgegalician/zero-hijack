@@ -1,12 +1,10 @@
-// Unit tests of the logic that has no audio hardware in it: latency arithmetic and the safety tuner, the HTTP request parser,
+// Unit tests of the logic that has no audio hardware in it: latency arithmetic and the safety tuner,
 // state migration, number formatting, chain file names. Run: ctest --test-dir build -C Release
 #include <juce_core/juce_core.h>
 
 #include "app/ChainFiles.h"
 #include "app/StateMigration.h"
 #include "common/NumberFormat.h"
-#include "common/Util.h"
-#include "control/HttpParser.h"
 #include "engine/Latency.h"
 
 using namespace zh;
@@ -130,44 +128,6 @@ struct TunerTests : public juce::UnitTest {
     }
 };
 
-struct HttpTests : public juce::UnitTest {
-    HttpTests() : juce::UnitTest("HTTP", "ZeroHijack") {}
-    void runTest() override {
-        beginTest("parses the request line, query and Host");
-        {
-            auto p = control::parseRequest("GET /plugin/3/toggle?token=abc&x=1%202 HTTP/1.1\r\nHost: 127.0.0.1:47831\r\nAccept: */*\r\n\r\n");
-            expect(p.ok);
-            expectEquals(juce::String(p.request.method), juce::String("GET"));
-            expectEquals(juce::String(p.request.path), juce::String("/plugin/3/toggle"));
-            expectEquals(juce::String(p.request.query["token"]), juce::String("abc"));
-            expectEquals(juce::String(p.request.query["x"]), juce::String("1 2"));
-            expectEquals(juce::String(p.request.host), juce::String("127.0.0.1:47831"));
-        }
-        beginTest("url decoding of the path");
-        expectEquals(juce::String(control::parseRequest("GET /chain/Mi%20cadena HTTP/1.1\r\n\r\n").request.path), juce::String("/chain/Mi cadena"));
-        expectEquals(juce::String(control::urlDecode("a%zzb+c")), juce::String("a%zzb c"));
-        beginTest("rejects what is not a request line");
-        expect(!control::parseRequest("").ok);
-        expect(!control::parseRequest("garbage\r\n\r\n").ok);
-        expect(!control::parseRequest(" /x HTTP/1.1\r\n\r\n").ok);
-        beginTest("header names are case-insensitive and the host is lower-cased");
-        expectEquals(juce::String(control::parseRequest("GET / HTTP/1.1\r\nhOsT:   LocalHost:80\r\n\r\n").request.host), juce::String("localhost:80"));
-        beginTest("only the loopback names are accepted as Host");
-        expect(control::hostAllowed("127.0.0.1:47831", 47831));
-        expect(control::hostAllowed("localhost:47831", 47831));
-        expect(control::hostAllowed("[::1]:47831", 47831));
-        expect(!control::hostAllowed("evil.example:47831", 47831));    // DNS rebinding
-        expect(!control::hostAllowed("127.0.0.1.evil.example:47831", 47831));
-        expect(!control::hostAllowed("127.0.0.1:1234", 47831));
-        expect(!control::hostAllowed("", 47831));
-        beginTest("constant-time comparison");
-        expect(constantTimeEquals("abc123", "abc123"));
-        expect(!constantTimeEquals("abc123", "abc124"));
-        expect(!constantTimeEquals("abc", "abcd"));
-        expect(constantTimeEquals("", ""));
-    }
-};
-
 struct FormatTests : public juce::UnitTest {
     FormatTests() : juce::UnitTest("Formatting", "ZeroHijack") {}
     void runTest() override {
@@ -277,7 +237,6 @@ struct MigrationTests : public juce::UnitTest {
 
 LatencyTests latencyTests;
 TunerTests tunerTests;
-HttpTests httpTests;
 FormatTests formatTests;
 MigrationTests migrationTests;
 

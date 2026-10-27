@@ -140,6 +140,165 @@ private:
     String note;
 };
 
+
+// Hover card of the total latency: where every millisecond comes from. Shown in its own small window under the figure.
+class LatencyDetail : public juce::Component {
+public:
+    struct Plugin { String name; int frames; };
+    struct Data {
+        double rate = 48000, chain = 0, driver = 0, buffer = 0;
+        engine::DeviceInfo info;
+        std::vector<Plugin> plugins;   // active ones that add latency
+        bool samples = true, bypass = false, running = false;
+        uint64_t late = 0;
+    };
+
+    LatencyDetail() { setOpaque(false); setInterceptsMouseClicks(false, false); }
+
+    void set(Data d) {
+        data = std::move(d);
+        const int shown = int(std::min<size_t>(data.plugins.size(), kMaxPlugins));
+        int h = 14 + 24 + 18 + 12 + 10;                          // top padding, title row, caption, bar, gap
+        h += 4 * 40;                                              // chain, driver, buffer, output
+        h += (data.plugins.empty() ? 1 : shown + (data.plugins.size() > size_t(shown) ? 1 : 0)) * 18;
+        h += 3 * 18 + 8 + 2;                                      // output: safety, device, stream, and the gaps
+        h += 12 + 28;                                             // footer
+        setSize(kWidth, h);
+        repaint();
+    }
+
+    void paint(juce::Graphics& g) override {
+        auto b = getLocalBounds().toFloat().reduced(0.5f);
+        g.setColour(themed(juce::Colour(0xff15181c)));
+        g.fillRoundedRectangle(b, 10.f);
+        g.setColour(themed(juce::Colour(0xff2e333b)));
+        g.drawRoundedRectangle(b, 10.f, 1.f);
+
+        const auto& d = data;
+        const double output = d.info.safetyOffset + d.info.latency + d.info.streamLatency;
+        const double total = d.chain + d.driver + d.buffer + output;
+        auto ms = [&](double n) { return fmtMs(n, d.rate); };
+        const auto txt = themed(juce::Colour(0xffe6e9ed)), soft = themed(juce::Colour(0xffc9ced5)), dim = themed(juce::Colour(0xff8a919b));
+
+        auto r = getLocalBounds().reduced(16, 14);
+        {
+            auto head = r.removeFromTop(24);
+            g.setColour(txt);
+            g.setFont(fonts::sans(13.f, 600));
+            g.drawText(tr("lat_total_title_7a21"), head, juce::Justification::centredLeft);
+            g.setFont(fonts::mono(18.f, 600));
+            g.drawText(ms(total), head, juce::Justification::centredRight);
+        }
+        g.setColour(dim);
+        g.setFont(fonts::sans(11.5f));
+        g.drawText(tr("lat_total_caption_3b90"), r.removeFromTop(18), juce::Justification::centredLeft, true);
+        r.removeFromTop(6);
+
+        // Proportional bar.
+        const juce::Colour colours[4] = {accent, green, warn, themed(juce::Colour(0xff6b7380))};
+        const double parts[4] = {d.chain, d.driver, d.buffer, output};
+        {
+            auto bar = r.removeFromTop(6).toFloat();
+            g.setColour(themed(juce::Colour(0xff0f1114)));
+            g.fillRoundedRectangle(bar, 3.f);
+            float x = bar.getX();
+            for (int i = 0; i < 4 && total > 0; ++i) {
+                const float w = bar.getWidth() * float(parts[i] / total);
+                if (w < 0.5f) continue;
+                g.setColour(colours[i]);
+                g.fillRect(juce::Rectangle<float>(x, bar.getY(), std::max(1.f, w - 1.f), bar.getHeight()));
+                x += w;
+            }
+        }
+        r.removeFromTop(10);
+
+        auto row = [&](int i, const String& name, const String& caption, double frames) {
+            auto line = r.removeFromTop(40);
+            auto top = line.removeFromTop(20);
+            g.setColour(colours[i]);
+            g.fillEllipse(float(top.getX()), float(top.getCentreY()) - 4.f, 8.f, 8.f);
+            top.removeFromLeft(16);
+            g.setColour(txt);
+            g.setFont(fonts::sans(13.f, 500));
+            g.drawText(name, top, juce::Justification::centredLeft);
+            g.setFont(fonts::mono(13.f, 600));
+            g.drawText(ms(frames), top.removeFromRight(72), juce::Justification::centredRight);
+            if (d.samples) {
+                g.setColour(dim);
+                g.setFont(fonts::mono(11.5f));
+                g.drawText(samplesText(frames), top.removeFromRight(92), juce::Justification::centredRight);
+            }
+            g.setColour(dim);
+            g.setFont(fonts::sans(11.5f));
+            g.drawText(caption, line.withTrimmedLeft(16), juce::Justification::topLeft, true);
+        };
+        auto sub = [&](const String& name, double frames) {
+            auto line = r.removeFromTop(18).withTrimmedLeft(16);
+            auto right = line.removeFromRight(72 + (d.samples ? 92 : 0));
+            g.setColour(soft);
+            g.setFont(fonts::sans(12.f));
+            g.drawText(name, line, juce::Justification::centredLeft, true);
+            g.setFont(fonts::mono(12.f));
+            g.drawText(ms(frames), right.removeFromRight(72), juce::Justification::centredRight);
+            if (d.samples) {
+                g.setColour(dim);
+                g.drawText(samplesText(frames), right, juce::Justification::centredRight);
+            }
+        };
+
+        row(0, tr("chain_b5a2"), d.bypass ? tr("lat_bypass_8c04") : tr("lat_chain_caption_52d7"), d.chain);
+        if (d.plugins.empty()) {
+            auto line = r.removeFromTop(18).withTrimmedLeft(16);
+            g.setColour(dim);
+            g.setFont(fonts::sans(12.f));
+            g.drawText(tr("lat_chain_none_1e6f"), line, juce::Justification::centredLeft, true);
+        } else {
+            const size_t shown = std::min<size_t>(d.plugins.size(), kMaxPlugins);
+            for (size_t i = 0; i < shown; ++i) sub(d.plugins[i].name, d.plugins[i].frames);
+            if (d.plugins.size() > shown) {
+                auto line = r.removeFromTop(18).withTrimmedLeft(16);
+                g.setColour(dim);
+                g.setFont(fonts::sans(12.f));
+                g.drawText("+" + String(int(d.plugins.size() - shown)) + tr("lat_more_plugins_90c5"), line, juce::Justification::centredLeft);
+            }
+        }
+        r.removeFromTop(8);
+        row(1, tr("lat_driver_6d12"), tr("lat_driver_caption_f3a8"), d.driver);
+        row(2, tr("lat_buffer_2c47"), tr("lat_buffer_caption_a915"), d.buffer);
+        row(3, tr("output_c3c5"), d.info.bluetooth ? tr("bluetooth_codec_estimate_varies_2da0") : tr("lat_output_caption_04be"), output);
+        r.removeFromTop(2);
+        sub(tr("safety_offset_57b0"), d.info.safetyOffset);
+        sub(tr("device_276e"), d.info.latency);
+        sub(tr("stream_fcea"), d.info.streamLatency);
+
+        r.removeFromTop(8);
+        g.setColour(themed(juce::Colour(0xff2e333b)));
+        g.fillRect(r.removeFromTop(1));
+        r.removeFromTop(8);
+        auto foot = r.removeFromTop(20);
+        g.setColour(d.late > 0 ? dangerText : soft);
+        g.setFont(fonts::sans(12.f));
+        g.drawText(tr("dropouts_313a") + ": " + String(d.late), foot, juce::Justification::centredLeft);
+        g.setColour(dim);
+        g.drawText(fmtRate(d.rate) + u8(" · ") + String(d.info.bufferFrames) + tr("samples_fce1"), foot, juce::Justification::centredRight);
+    }
+
+private:
+    static constexpr int kWidth = 380, kMaxPlugins = 6;
+    Data data;
+};
+
+// A transparent area that reports the pointer resting on it (after a short delay) and leaving it.
+class HoverArea : public juce::Component, private juce::Timer {
+public:
+    std::function<void()> onHover, onLeave, onClick;
+    void mouseEnter(const juce::MouseEvent&) override { startTimer(180); }
+    void mouseExit(const juce::MouseEvent&) override { stopTimer(); if (onLeave) onLeave(); }
+    void mouseDown(const juce::MouseEvent&) override { stopTimer(); if (onLeave) onLeave(); if (onClick) onClick(); }
+private:
+    void timerCallback() override { stopTimer(); if (onHover) onHover(); }
+};
+
 class Header : public juce::Component {
 public:
     explicit Header(app::Core& c) : core(c), volume(c) {
@@ -155,6 +314,10 @@ public:
         cutsHit.setMouseCursor(juce::MouseCursor::PointingHandCursor);
         cutsHit.onClick = [this] { core.resetCounters(); };
         cutsHit.setAlpha(0.f);
+        addAndMakeVisible(totalHit);
+        totalHit.setMouseCursor(juce::MouseCursor::PointingHandCursor);
+        totalHit.onHover = [this] { showCard(); };
+        totalHit.onLeave = [this] { hideCard(); };
         addAndMakeVisible(outputHit);
         outputHit.setMouseCursor(juce::MouseCursor::PointingHandCursor);
         outputHit.setAlpha(0.f);
@@ -165,6 +328,7 @@ public:
         bypass.setButtonText("BYPASS");
         bypass.setAlpha(0.f);   // the face is painted by the header; the button only takes the clicks
     }
+    ~Header() override { hideCard(); }
     std::function<void()> onSettings;
 
     void update() {
@@ -181,8 +345,6 @@ public:
         late = core.engine().health().late.load();
         bypassOn = core.bypass();
         settings.setTooltip(tr("settings_257f"));
-        cutsHit.setVisible(breakdown());
-        outputHit.setVisible(breakdown());
         outputHit.setTooltip(tr("latency_the_audio_output_declare_4f4a"));
         cutsHit.setTooltip(tr("dropouts_times_audio_reached_the_56a6"));
         bypass.setTooltip(tr("audio_passes_without_plug_ins_0eec"));
@@ -191,6 +353,7 @@ public:
         onFallback = running && !core.activeDevice().startsWith(preferred) && preferred.isNotEmpty();
         if (onFallback) detail = shortName(preferred) + tr("isn_t_there_playing_here_b627");
         resized();
+        if (card) card->set(cardData());
         repaint();
     }
 
@@ -217,8 +380,8 @@ public:
             g.drawText(detail, t.withTrimmedTop(t.getHeight() / 2 + 2), juce::Justification::topLeft, true);
         }
 
-        const double added = chainSamples + driverSamples, total = core.totalFrames();
-        if (breakdown()) {
+        const double total = core.totalFrames();
+        {
             int x = statsArea.getX();
             auto stat = [&](const String& cap, const String& v, const String& unit, juce::Colour c, bool big) {
                 const int w = big ? 96 : 72;
@@ -236,29 +399,27 @@ public:
                 x += w + 22;
             };
             auto msOnly = [&](double s) { return fmtMs(s, rate).upToLastOccurrenceOf(" ", false, false); };
-            stat(tr("chain_b5a2"), msOnly(chainSamples), "ms", text, false);
-            stat("Driver", msOnly(driverSamples), "ms", text, false);
-            stat("Buffer", msOnly(bufferSamples), "ms", text, false);
-            stat(tr("output_c3c5"), msOnly(outputSamples), "ms", text, false);
-            {   // dotted underline: this figure opens its breakdown
-                const int vw = textWidth(fonts::mono(15.f, 600), msOnly(outputSamples));
-                const int ux = x - 72 - 22, uy = statsArea.getY() + 43;
-                g.setColour(muted);
-                for (int dx = 0; dx < vw; dx += 3) g.fillRect(ux + dx, uy, 1, 1);
+            if (fullStats) {
+                stat(tr("chain_b5a2"), msOnly(chainSamples), "ms", text, false);
+                stat("Driver", msOnly(driverSamples), "ms", text, false);
+                stat("Buffer", msOnly(bufferSamples), "ms", text, false);
+                stat(tr("output_c3c5"), msOnly(outputSamples), "ms", text, false);
+                {   // dotted underline: this figure opens its breakdown
+                    const int vw = textWidth(fonts::mono(15.f, 600), msOnly(outputSamples));
+                    const int ux = x - 72 - 22, uy = statsArea.getY() + 43;
+                    g.setColour(muted);
+                    for (int dx = 0; dx < vw; dx += 3) g.fillRect(ux + dx, uy, 1, 1);
+                }
             }
             stat("Total", msOnly(total), "ms", text, true);
+            {   // dotted underline: hovering the total opens its breakdown
+                const String v = msOnly(total);
+                const int vw = textWidth(fonts::mono(22.f, 600), v) + 4 + textWidth(fonts::mono(12.f), "ms");
+                const int uy = statsArea.getY() + 45;
+                g.setColour(muted);
+                for (int dx = 0; dx < vw; dx += 3) g.fillRect(totalHit.getX() + dx, uy, 1, 1);
+            }
             stat(tr("dropouts_313a"), String(late), {}, late > 0 ? dangerText : text, false);
-        } else {
-            drawLabel(g, tr("added_latency_5085"), latencyArea.withHeight(16), muted, juce::Justification::centredRight);
-            const String v = fmtMs(added, rate).upToLastOccurrenceOf(" ", false, false);
-            auto vr = latencyArea.withTrimmedTop(18);
-            g.setFont(fonts::mono(14.f));
-            const int unitW = textWidth(fonts::mono(14.f), " ms");
-            g.setColour(muted);
-            g.drawText(" ms", vr.removeFromRight(unitW), juce::Justification::bottomRight);
-            g.setColour(text);
-            g.setFont(fonts::mono(26.f, 600));
-            g.drawText(v, vr.withTrimmedBottom(-3), juce::Justification::bottomRight);
         }
 
         // Bypass button face (drawn here so the dot and the amber "on" state match the design).
@@ -277,34 +438,74 @@ public:
 
     void resized() override {
         auto r = getLocalBounds().reduced(20, 0);
-        const bool x = breakdown();
-        cutsHit.setVisible(x);
-        outputHit.setVisible(x);
         statusArea = r.removeFromLeft(260).withSizeKeepingCentre(260, 40);
         deviceHit.setBounds(statusArea);
         settings.setBounds(r.removeFromRight(32).withSizeKeepingCentre(32, 32));
-        r.removeFromRight(x ? 22 : 28);
+        r.removeFromRight(28);
         bypass.setBounds(r.removeFromRight(118).withSizeKeepingCentre(118, 44));
-        r.removeFromRight(x ? 22 : 28);
-        if (x) {
-            statsArea = r.removeFromRight(72 * 5 + 96 + 22 * 5).withSizeKeepingCentre(72 * 5 + 96 + 22 * 5, 44);
-            cutsHit.setBounds(statsArea.getRight() - 72, statsArea.getY(), 72, 44);
-            outputHit.setBounds(statsArea.getX() + 3 * (72 + 22), statsArea.getY(), 72, 44);
-        } else {
-            latencyArea = r.removeFromRight(170).withSizeKeepingCentre(170, 48);
-        }
+        r.removeFromRight(28);
+        // The total is always shown, and its hover card has the rest. The individual figures join it only when the
+        // volume still fits beside them.
+        constexpr int kSmall = 72, kBig = 96, kGap = 22, kVolumeMin = 160, kVolumeGaps = 56;
+        const int fullW = 4 * (kSmall + kGap) + (kBig + kGap) + kSmall, compactW = (kBig + kGap) + kSmall;
+        fullStats = prefs.latencyBreakdown && r.getWidth() - fullW - kVolumeGaps >= kVolumeMin;
+        const int w = fullStats ? fullW : compactW;
+        statsArea = r.removeFromRight(w).withSizeKeepingCentre(w, 44);
+        const int totalX = statsArea.getX() + (fullStats ? 4 * (kSmall + kGap) : 0);
+        totalHit.setBounds(totalX, statsArea.getY(), kBig, 44);
+        cutsHit.setBounds(statsArea.getRight() - kSmall, statsArea.getY(), kSmall, 44);
+        outputHit.setVisible(fullStats);
+        outputHit.setBounds(statsArea.getX() + 3 * (kSmall + kGap), statsArea.getY(), kSmall, 44);
         // Master volume in the space left between the device and the figures.
         r.removeFromLeft(28);
         r.removeFromRight(28);
         const int vw = juce::jlimit(0, 300, r.getWidth());
-        volume.setVisible(vw >= 160);
+        volume.setVisible(vw >= kVolumeMin);
         volume.setBounds(r.removeFromLeft(vw).withSizeKeepingCentre(vw, 46));
     }
 
+    LatencyDetail::Data cardData() const {
+        LatencyDetail::Data d;
+        d.rate = rate;
+        d.chain = chainSamples;
+        d.driver = driverSamples;
+        d.buffer = bufferSamples;
+        d.info = info;
+        d.samples = prefs.samples;
+        d.bypass = bypassOn;
+        d.running = running;
+        d.late = late;
+        std::vector<LatencyDetail::Plugin> plugins;
+        for (const auto& sv : core.slots())
+            if (sv.active && sv.latency > 0) plugins.push_back({u8(sv.name), sv.latency});
+        std::sort(plugins.begin(), plugins.end(), [](const auto& a, const auto& b) { return a.frames > b.frames; });
+        d.plugins = std::move(plugins);
+        return d;
+    }
+
+    void showCard() {
+        if (!isShowing()) return;
+        if (!card) {
+            card = std::make_unique<LatencyDetail>();
+            card->addToDesktop(juce::ComponentPeer::windowIsTemporary | juce::ComponentPeer::windowHasDropShadow | juce::ComponentPeer::windowIgnoresKeyPresses);
+        }
+        card->set(cardData());
+        auto anchor = totalHit.getScreenBounds();
+        auto area = juce::Desktop::getInstance().getDisplays().getDisplayForPoint(anchor.getCentre())->userArea;
+        int x = anchor.getRight() - card->getWidth() + 24;   // right edges line up with the figures
+        int y = anchor.getBottom() + 8;
+        x = juce::jlimit(area.getX() + 8, std::max(area.getX() + 8, area.getRight() - card->getWidth() - 8), x);
+        y = std::min(y, area.getBottom() - card->getHeight() - 8);
+        card->setTopLeftPosition(x, y);
+        card->setVisible(true);
+        card->toFront(false);
+    }
+    void hideCard() { card.reset(); }
+
     juce::TextButton settings;
 
-    // On a narrow window the individual figures give way to the total, so the header never overflows.
-    bool breakdown() const { return prefs.latencyBreakdown && getWidth() >= 1100; }
+    bool fullStats = false;   // chain, driver, buffer and output figures beside the total
+    std::unique_ptr<LatencyDetail> card;
 
     app::Core& core;
     app::UiPrefs prefs;
@@ -330,10 +531,11 @@ public:
 
     MasterVolume volume;
     juce::TextButton bypass, cutsHit, deviceHit, outputHit;
+    HoverArea totalHit;
     engine::DeviceInfo info;
     String preferred;
     bool onFallback = false;
-    juce::Rectangle<int> statusArea, latencyArea, statsArea;
+    juce::Rectangle<int> statusArea, statsArea;
     String device, detail;
     bool running = false, bypassOn = false;
     double rate = 48000, chainSamples = 0, driverSamples = 0, bufferSamples = 0, outputSamples = 0;
@@ -1851,6 +2053,21 @@ void MainWindow::snapshot(const juce::File& dir) {
         return;
     }
     write(*m, "1-main");
+    {   // the total latency's hover card, with demo figures
+        LatencyDetail card;
+        LatencyDetail::Data d;
+        d.chain = 2880 + 256;
+        d.driver = 72;
+        d.buffer = 64;
+        d.info.name = "USB Audio Interface";
+        d.info.safetyOffset = 24;
+        d.info.latency = 32;
+        d.info.streamLatency = 0;
+        d.info.bufferFrames = 64;
+        d.plugins = {{"Pro-L 2", 2880}, {"Sonarworks SoundID Reference", 256}};
+        card.set(d);
+        write(card, "1b-latency-card");
+    }
     m->openBrowser(-1);
     write(*m, "3-browser");
     m->browser.reset();

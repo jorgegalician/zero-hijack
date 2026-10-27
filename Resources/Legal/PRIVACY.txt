@@ -12,7 +12,7 @@ Network use:
 - Only if "Check for updates" is on (Settings > General) and this build has an update address: once a day it downloads a
   small file that names the latest version. The server operator can see your IP address and the request, as with any download.
   Nothing about you or your Mac is sent. Turn it off in Settings.
-- The optional local control server listens on 127.0.0.1 only, is off by default, and requires a secret token.
+- Zero Hijack listens on no network port. Remote control goes only through the macOS Shortcuts app.
 
 Diagnostics:
 - "Copy diagnostics" (Settings > Advanced) puts a report on your clipboard (versions, devices, driver state, the last five
