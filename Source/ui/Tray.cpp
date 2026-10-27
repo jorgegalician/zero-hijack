@@ -193,9 +193,7 @@ public:
         for (auto* b : {&open, &feedback, &about, &quit}) addAndMakeVisible(*b);
         makeIconButton(feedback, icons::message, 1.8f);
         setKind(feedback, "");
-        feedback.setTooltip(tr("about_support"));
-        feedback.setVisible(ZH_SUPPORT_URL[0] != 0);   // only when this build has a support page
-        feedback.onClick = [] { juce::URL(ZH_SUPPORT_URL).launchInDefaultBrowser(); };
+        feedback.onClick = [this] { showFeedbackMenu(feedback); };
         makeIconButton(about, icons::info, 1.8f);
         setKind(about, "");
         about.getProperties().set("textColour", int64_t(0xffaeb4bd));
@@ -609,15 +607,19 @@ namespace {
 class AboutContent : public juce::Component {
 public:
     AboutContent() {
-        addChildComponent(link);
-        link.setButtonText(tr("about_support"));
-        link.getProperties().set("icon", icons::message);
-        link.setVisible(ZH_SUPPORT_URL[0] != 0);
-        link.onClick = [] { juce::URL(ZH_SUPPORT_URL).launchInDefaultBrowser(); };
+        addAndMakeVisible(link);
+        link.setButtonText("@jorge_galician");
+        link.getProperties().set("icon", icons::x);
+        link.getProperties().set("iconFill", true);
+        link.onClick = [] { juce::URL(kFeedbackX).launchInDefaultBrowser(); };
         addAndMakeVisible(insta);
-        insta.setButtonText(tr("about_licence"));
-        insta.getProperties().set("icon", icons::info);
-        insta.onClick = [] {
+        insta.setButtonText("@jorge.galician");
+        insta.getProperties().set("icon", icons::instagram);
+        insta.onClick = [] { juce::URL(kFeedbackInstagram).launchInDefaultBrowser(); };
+        addAndMakeVisible(licence);
+        licence.setButtonText(tr("about_licence"));
+        licence.getProperties().set("icon", icons::info);
+        licence.onClick = [] {
             // The licence agreement, the privacy note and the third-party notices travel inside the app.
             const auto dir = juce::File::getSpecialLocation(juce::File::currentApplicationFile).getChildFile("Contents/Resources");
             for (auto* n : {"EULA.txt", "PRIVACY.txt", "THIRD-PARTY.txt"}) dir.getChildFile(n).startAsProcess();
@@ -628,9 +630,11 @@ public:
         if (e.y < 38 && getPeer()) platform::dragWindow(getPeer()->getNativeHandle(), e.getNumberOfClicks() == 2);
     }
     void resized() override {
-        const int w = link.isVisible() ? buttonWidth(link) + 6 : 0, wi = buttonWidth(insta) + 6, x = getWidth() / 2 - (w + (w ? 8 : 0) + wi) / 2;
+        const int w = buttonWidth(link) + 6, wi = buttonWidth(insta) + 6, x = getWidth() / 2 - (w + 8 + wi) / 2;
         link.setBounds(x, cardTop + 16 + 14 + 10 + 22 + 10, w, 32);
-        insta.setBounds(x + w + (w ? 8 : 0), link.getY(), wi, 32);
+        insta.setBounds(x + w + 8, link.getY(), wi, 32);
+        const int wl = buttonWidth(licence) + 6;
+        licence.setBounds(getWidth() / 2 - wl / 2, cardTop + 16 + 14 + 10 + 22 + 10 + 32 + 10 + 16 + 16 + 14, wl, 28);
     }
     void paint(Graphics& g) override {
         g.fillAll(bg);
@@ -675,7 +679,7 @@ public:
     }
 
 private:
-    juce::TextButton link, insta;
+    juce::TextButton link, insta, licence;
     int cardTop = 0;
 };
 }  // namespace

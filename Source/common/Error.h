@@ -18,6 +18,7 @@ enum class Err : int {
     NoDevice,            // the output device is not there
     NoOutputs,           // the output device has no output channels
     IoProcFailed,        // AudioDeviceCreateIOProcID failed (detail: OSStatus)
+    BufferTooLarge,      // the output's buffer is bigger than the engine can process in one go (detail: frames)
     StartFailed,         // AudioDeviceStart failed (detail: OSStatus)
     SideRate,            // the unprocessed copy's device reports no sample rate
     SideNoPair,          // the unprocessed copy's device does not have that channel pair

@@ -209,6 +209,31 @@ void sendReply(const mach_msg_header_t& in, AttachStatus status, uint32_t ownerU
         mach_msg_destroy(&r.header);
 }
 
+// ---------------------------------------------------------------- refused senders
+// The service is open to every local process and the signature check costs about half a millisecond on a single thread,
+// so a process that keeps sending would slow the real app's attach (measured: 45 times slower under 8 flooding threads).
+// A sender that was refused is remembered for a few seconds (by pid and pid version, which the kernel puts in the audit
+// token and which a reused pid does not share), and its messages are answered without the check or a log line.
+constexpr UInt64 kRefusalMemorySeconds = 5;
+constexpr int kRefusalSlots = 32;
+struct Refusal { pid_t pid = 0; int pidVersion = 0; UInt64 tick = 0; };
+Refusal gRefused[kRefusalSlots];   // only the attach thread touches it
+int gRefusedNext = 0;
+
+int tokenPidVersion(const audit_token_t& t) { return int(t.val[7]); }
+
+bool recentlyRefused(const audit_token_t& t) {
+    const UInt64 now = mach_absolute_time();
+    for (auto& r : gRefused)
+        if (r.pid == pid_t(t.val[5]) && r.pidVersion == tokenPidVersion(t) && r.tick && now - r.tick < kRefusalMemorySeconds * UInt64(gTicksPerSecond)) return true;
+    return false;
+}
+
+void rememberRefusal(const audit_token_t& t) {
+    gRefused[gRefusedNext] = {pid_t(t.val[5]), tokenPidVersion(t), mach_absolute_time()};
+    gRefusedNext = (gRefusedNext + 1) % kRefusalSlots;
+}
+
 // ---------------------------------------------------------------- Mach attach service
 void* attachThread(void*) {
     mach_port_t port = MACH_PORT_NULL;
@@ -237,7 +262,9 @@ void* attachThread(void*) {
         const pid_t senderPid = tokenPid(token);
         const uid_t senderUid = tokenUid(token);
 
-        if (!senderIsTheApp(token)) { finish(AttachStatus::Refused); continue; }
+        // The app asks with a send-once reply right; anything else is not the app, and costs no signature check.
+        if (MACH_MSGH_BITS_REMOTE(m.msg.header.msgh_bits) != MACH_MSG_TYPE_PORT_SEND_ONCE || recentlyRefused(token)) { finish(AttachStatus::Refused); continue; }
+        if (!senderIsTheApp(token)) { rememberRefusal(token); finish(AttachStatus::Refused); continue; }
 
         Block* current = gBlock.load(std::memory_order_acquire);
         const pid_t owner = gOwnerPid.load();

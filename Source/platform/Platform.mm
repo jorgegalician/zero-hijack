@@ -4,6 +4,7 @@
 #import <CoreAudio/CoreAudio.h>
 #import <ServiceManagement/ServiceManagement.h>
 #import <Security/Security.h>
+#import <CommonCrypto/CommonDigest.h>
 #import <objc/runtime.h>
 
 #include <atomic>
@@ -299,6 +300,30 @@ bool launchedAtLogin() {
     // The system tells a login item's launch apart in the "open application" event (keyAELaunchedAsLogInItem).
     NSAppleEventDescriptor* ev = NSAppleEventManager.sharedAppleEventManager.currentAppleEvent;
     return [ev paramDescriptorForKeyword:keyAELaunchedAsLogInItem] != nil;
+}
+
+std::string appSigningCertSHA1() {
+    std::string out;
+    SecCodeRef self = nullptr;
+    if (SecCodeCopySelf(kSecCSDefaultFlags, &self) != errSecSuccess) return out;
+    SecStaticCodeRef staticCode = nullptr;
+    CFDictionaryRef info = nullptr;
+    if (SecCodeCopyStaticCode(self, kSecCSDefaultFlags, &staticCode) == errSecSuccess &&
+        SecCodeCopySigningInformation(staticCode, kSecCSSigningInformation, &info) == errSecSuccess) {
+        auto* certs = (CFArrayRef) CFDictionaryGetValue(info, kSecCodeInfoCertificates);   // leaf first
+        if (certs && CFArrayGetCount(certs) > 0) {
+            CFDataRef der = SecCertificateCopyData((SecCertificateRef) CFArrayGetValueAtIndex(certs, 0));
+            unsigned char sha[CC_SHA1_DIGEST_LENGTH];
+            CC_SHA1(CFDataGetBytePtr(der), CC_LONG(CFDataGetLength(der)), sha);
+            CFRelease(der);
+            static const char hex[] = "0123456789ABCDEF";
+            for (unsigned char b : sha) { out += hex[b >> 4]; out += hex[b & 15]; }
+        }
+    }
+    if (info) CFRelease(info);
+    if (staticCode) CFRelease(staticCode);
+    CFRelease(self);
+    return out;
 }
 
 namespace {

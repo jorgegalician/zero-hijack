@@ -6,6 +6,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <thread>
 
 #include "common/Error.h"
 #include "engine/Engine.h"
@@ -202,7 +203,7 @@ public:
     bool updateCheckConfigured() const { return !platform::updateManifestURL().empty(); }
 
     // ---- updates: a small JSON file on the releases host says what the latest version is
-    struct UpdateInfo { bool available = false; juce::String version, url, sha256, notes; };
+    struct UpdateInfo { bool available = false; juce::String version, url, notes; };   // the manifest's sha256 is for people checking a download by hand; the app only opens the page
     void checkForUpdate(bool silent);   // asynchronous; the result arrives through the change broadcaster
     UpdateInfo updateInfo() const { return update_; }
     bool autoUpdateCheck() const { return autoUpdateCheck_; }
@@ -313,7 +314,13 @@ private:
     std::map<int, std::unique_ptr<EditorWindow>> editors_;
     bool takeDefault_ = true;
     Error lastError_;
+    // chainInfos(): what was read from each chain file, valid while the file's size and date stay the same.
+    struct CachedChainInfo { juce::int64 size = -1, modified = 0; bool valid = false; ChainInfo info; };
+    mutable std::mutex chainInfoMutex_;
+    mutable std::map<juce::String, CachedChainInfo> chainInfoCache_;
     mutable std::mutex appsMutex_;
+    std::thread appsScan_;
+    std::atomic<bool> appsScanBusy_{false};
     std::vector<platform::AudioApp> apps_;
     std::vector<std::string> conflicts_;
     uint64_t lastCycles_ = 0;

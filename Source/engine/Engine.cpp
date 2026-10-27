@@ -405,7 +405,13 @@ void Engine::syncVolume(int policy) {
     const float drv = masterVolumeFromDriver();
     constexpr float kEps = 0.004f;
     if (lastDeviceVol_ < 0.f) {
-        // First look at this device: its own value wins, the driver's control follows.
+        // First look at this device: the driver's control follows the device. The one exception is a device that is louder than
+        // the slider the user had: until now the slider attenuated digitally, and handing the volume over to the device must
+        // not make the output louder, so the device is brought down to the slider first.
+        if (drv < dv) {
+            setDeviceLevel(drv);
+            deviceLevel(dv);   // the device may round to its own steps
+        }
         Float32 v = dv;
         setControl(kAudioVolumeControlClassID, kAudioLevelControlPropertyScalarValue, &v, sizeof v);
         lastDriverVol_ = dv;
@@ -575,6 +581,20 @@ Error Engine::start() {
             info_.bufferFrames = got;
         }
     }
+    // process() handles at most kMaxBlock frames a cycle and leaves the rest of the buffer silent, so a larger buffer would drop
+    // audio without a word. Ask the device for the largest it can do; if it still does not fit, say so instead of starting.
+    {
+        UInt32 now = 0;
+        if (getProp(device_, kAudioDevicePropertyBufferFrameSize, now) && now > uint32_t(kMaxBlock)) {
+            AudioObjectPropertyAddress ba{kAudioDevicePropertyBufferFrameSize, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+            UInt32 w = uint32_t(kMaxBlock);
+            AudioObjectSetPropertyData(device_, &ba, 0, nullptr, sizeof w, &w);
+            if (!getProp(device_, kAudioDevicePropertyBufferFrameSize, now)) now = 0;
+            if (now > uint32_t(kMaxBlock)) return fail(State::NoDevice, Error{Err::BufferTooLarge, std::to_string(now)});
+            std::lock_guard<std::mutex> g(mutex_);
+            info_.bufferFrames = now;
+        }
+    }
     DeviceInfo info = deviceInfo();
     rate_ = info.sampleRate;
     loudIn_.prepare(rate_);
@@ -692,12 +712,15 @@ void Engine::publishChain(std::shared_ptr<Chain> chain) {
     const Chain* fresh = chain.get();
     owned_.push_back(std::move(chain));
     const Chain* old = current_.exchange(fresh, std::memory_order_seq_cst);
-    if (old) {
-        // Wait for the audio thread to leave the old chain before letting go of it.
-        for (int i = 0; i < 400 && inUse_.load(std::memory_order_seq_cst) == old; ++i)
-            std::this_thread::sleep_for(std::chrono::microseconds(500));
-        owned_.erase(std::remove_if(owned_.begin(), owned_.end(), [&](auto& p) { return p.get() == old; }), owned_.end());
-    }
+    // Give the audio thread a moment to leave the old chain. If a callback is stuck inside it (a plug-in that blocks), the
+    // chain is not freed: it stays in owned_ and the next publish tries again. Freeing it here would leave that callback
+    // iterating freed memory when it resumes.
+    for (int i = 0; old && i < 100 && inUse_.load(std::memory_order_seq_cst) == old; ++i)
+        std::this_thread::sleep_for(std::chrono::microseconds(500));
+    // No callback can pick up a chain that is no longer current_, so any other chain the audio thread is not in is free.
+    owned_.erase(std::remove_if(owned_.begin(), owned_.end(),
+                                [&](auto& p) { return p.get() != fresh && p.get() != inUse_.load(std::memory_order_seq_cst); }),
+                 owned_.end());
 }
 
 OSStatus Engine::hardwareListener(AudioObjectID, UInt32, const AudioObjectPropertyAddress*, void* self) {

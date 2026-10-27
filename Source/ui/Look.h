@@ -60,8 +60,16 @@ inline constexpr const char* layers = "M12 3 3 8l9 5 9-5-9-5zM3 13l9 5 9-5";
 inline constexpr const char* keyboard = "M3 6h18v12H3zM7 10h.01M11 10h.01M15 10h.01M7 14h10";
 inline constexpr const char* mic = "M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM5 11a7 7 0 0 0 14 0M12 18v3";
 inline constexpr const char* grid = "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z";
+inline constexpr const char* x = "M17.8 3h3.1l-6.8 7.7L22 21h-6.2l-4.9-6.3L5.3 21H2.2l7.3-8.3L1.9 3h6.4l4.4 5.8L17.8 3zm-1.1 16.2h1.7L7.4 4.7H5.6l11.1 14.5z";
+inline constexpr const char* instagram = "M7 3h10a4 4 0 0 1 4 4v10a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4V7a4 4 0 0 1 4-4zM12 8a4 4 0 1 0 0 8a4 4 0 1 0 0-8M17.5 6.5h.01";
 inline constexpr const char* message = "M21 12a8 8 0 0 1-11.8 7L3 21l2-6.2A8 8 0 1 1 21 12z";
 }  // namespace icons
+
+// Where users can write to the author (ideas, bugs).
+inline constexpr const char* kFeedbackX = "https://x.com/jorge_galician";
+inline constexpr const char* kFeedbackInstagram = "https://www.instagram.com/jorge.galician/";
+// A menu with the two links, shown under `target`.
+void showFeedbackMenu(juce::Component& target);
 
 
 // Rounded panel of the main window.

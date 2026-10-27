@@ -5,7 +5,7 @@ Decisions only the owner can take:
 - [ ] **JUCE licence tier.** JUCE 8 is AGPLv3 or commercial. A closed-source binary needs a commercial tier whose revenue cap
       covers the expected revenue. Check the current JUCE 8 terms (also for the VST3 SDK bundled with JUCE 8.0.15).
 - [ ] **Name.** "Zero Hijack" is close to Rogue Amoeba's trademarked *Audio Hijack*; consider another name before going public.
-- [ ] **Support channel.** Set `-DZH_SUPPORT_URL=` (a page or `mailto:`). Without it the Help buttons stay hidden.
+- [ ] **Support channel.** Feedback goes to the author's X and Instagram (`kFeedbackX`, `kFeedbackInstagram` in `Source/ui/Look.h`). Replace them with a support page or address before a public release.
 - [ ] **Bundle identifiers.** `com.zerohijack.*` should sit on a domain you own.
 - [ ] **EULA and privacy text** (`Resources/Legal/`) reviewed by a lawyer; they are templates.
 - [ ] **Releases host** and `-DZH_UPDATE_URL=<base>/latest.json`.

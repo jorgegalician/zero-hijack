@@ -28,7 +28,7 @@ else
 fi
 [ -n "$SHA1" ] || { echo "no certificate for \"$ID\""; exit 1; }
 
-cmake -S . -B "$BUILD" -G Xcode -DZH_APP_CERT_SHA1="$SHA1" -DZH_UPDATE_URL="$BASE/latest.json" ${ZH_SUPPORT_URL:+-DZH_SUPPORT_URL="$ZH_SUPPORT_URL"}
+cmake -S . -B "$BUILD" -G Xcode -DZH_APP_CERT_SHA1="$SHA1" -DZH_UPDATE_URL="$BASE/latest.json"
 cmake --build "$BUILD" --config Release --target ZeroHijackApp
 APP="$DIST/Zero Hijack.app"
 ditto "$BUILD/ZeroHijackApp_artefacts/Release/Zero Hijack.app" "$APP"

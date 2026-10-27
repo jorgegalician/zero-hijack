@@ -23,7 +23,7 @@ os_log_t appLog() {
 bool isEngineError(Err c) {
     switch (c) {
     case Err::NoDevice: case Err::NoDriver: case Err::DriverNoReply: case Err::DriverOutdated: case Err::DriverBusy:
-    case Err::DriverRefused: case Err::DriverRate: case Err::StartFailed: case Err::IoProcFailed: case Err::NoOutputs: case Err::NoMemory:
+    case Err::DriverRefused: case Err::DriverRate: case Err::StartFailed: case Err::IoProcFailed: case Err::NoOutputs: case Err::NoMemory: case Err::BufferTooLarge:
         return true;
     default:
         return false;
@@ -108,7 +108,10 @@ void Core::checkPreviousCrash() {
 
 Core::Core() = default;
 
-Core::~Core() { stopTimer(); }
+Core::~Core() {
+    stopTimer();
+    if (appsScan_.joinable()) appsScan_.join();
+}
 
 juce::File Core::dataDir() const {
     return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory).getChildFile("ZeroHijack");
@@ -195,6 +198,7 @@ void Core::shutdown() {
     started_ = false;
     saveState();
     markerFile().deleteFile();
+    if (appsScan_.joinable()) appsScan_.join();
     editors_.clear();
     engine_.stop();
     if (takeDefault_) engine_.restoreDefaultOutput();
@@ -382,15 +386,31 @@ void Core::timerCallback() {
             if (s->plugin) s->latency.store(s->plugin->getLatencySamples(), std::memory_order_relaxed);
     }
 
+    // Walking every CoreAudio process takes about 10 ms (more with many audio processes), so it runs on a worker and the
+    // message thread picks up the result. One scan at a time: a tick that finds the previous one still running skips.
     {
-        auto apps = platform::runningAudioApps(engine_.config().deviceUID);
         auto conf = platform::conflictingApps();
-        std::lock_guard<std::mutex> g(appsMutex_);
-        apps_ = std::move(apps);
-        conflicts_ = std::move(conf);
+        {
+            std::lock_guard<std::mutex> g(appsMutex_);
+            conflicts_ = std::move(conf);
+        }
+        if (!appsScanBusy_.exchange(true)) {
+            if (appsScan_.joinable()) appsScan_.join();   // the previous scan has finished (it cleared the flag as its last act)
+            appsScan_ = std::thread([this, uid = engine_.config().deviceUID] {
+                auto apps = platform::runningAudioApps(uid);
+                {
+                    std::lock_guard<std::mutex> g(appsMutex_);
+                    apps_ = std::move(apps);
+                }
+                juce::MessageManager::callAsync([this] {
+                    if (!started_) return;
+                    adoptNameKeyedPrefs();
+                    pushAppGains();   // pids come and go with the apps
+                });
+                appsScanBusy_ = false;
+            });
+        }
     }
-    adoptNameKeyedPrefs();
-    pushAppGains();   // pids come and go with the apps
 
     // Saving asks every plug-in for its state on the message thread, and some are megabytes (convolution, room
     // correction): it happens when something changed, when an editor closes and at quit, not on a clock. While an editor
@@ -685,19 +705,37 @@ std::vector<ChainInfo> Core::chainInfos() const {
         out.push_back({u8("Limiter only"), "Pro-L 2", 1});
         return out;
     }
+    // A chain file holds the full state of every plug-in (megabytes for convolution and room correction), and the menu bar,
+    // the chain menu and Shortcuts all ask for this list. A file is parsed again only when its size or date changed.
+    std::lock_guard<std::mutex> g(chainInfoMutex_);
+    std::map<juce::String, CachedChainInfo> fresh;
     for (auto& f : chainsDir().findChildFiles(juce::File::findFiles, false, "*.json")) {
+        const juce::String path = f.getFullPathName();
+        const auto size = f.getSize();
+        const auto modified = f.getLastModificationTime().toMilliseconds();
+        auto hit = chainInfoCache_.find(path);
+        if (hit != chainInfoCache_.end() && hit->second.size == size && hit->second.modified == modified) {
+            fresh[path] = hit->second;
+            if (hit->second.valid) out.push_back(hit->second.info);
+            continue;
+        }
+        CachedChainInfo c;
+        c.size = size;
+        c.modified = modified;
         auto parsed = juce::JSON::parse(f);
-        auto* o = parsed.getDynamicObject();
-        if (!o) continue;
-        ChainInfo info;
-        info.name = o->getProperty("name").toString();
-        juce::StringArray names;
-        if (auto* arr = o->getProperty("plugins").getArray())
-            for (auto& n : *arr) names.add(n.toString());
-        info.plugins = names.size();
-        info.summary = names.joinIntoString(", ");
-        if (info.name.isNotEmpty()) out.push_back(std::move(info));
+        if (auto* o = parsed.getDynamicObject()) {
+            c.info.name = o->getProperty("name").toString();
+            juce::StringArray names;
+            if (auto* arr = o->getProperty("plugins").getArray())
+                for (auto& n : *arr) names.add(n.toString());
+            c.info.plugins = names.size();
+            c.info.summary = names.joinIntoString(", ");
+            c.valid = c.info.name.isNotEmpty();
+        }
+        fresh[path] = c;
+        if (c.valid) out.push_back(c.info);
     }
+    chainInfoCache_ = std::move(fresh);   // files that are gone drop out of the cache
     std::sort(out.begin(), out.end(), [](const ChainInfo& a, const ChainInfo& b) { return a.name.compareIgnoreCase(b.name) < 0; });
     return out;
 }
@@ -1565,6 +1603,7 @@ juce::String Core::describe(const Error& e) const {
     case Err::NoDevice: return tr("can_t_find_the_audio_0809");
     case Err::NoOutputs: return tr("the_chosen_output_has_no_393f");
     case Err::IoProcFailed: return tr("couldn_t_open_the_audio_abbd") + d + ").";
+    case Err::BufferTooLarge: return tr("the_output_s_buffer_is_too_large_7d41") + d + tr("frames_lower_it_in_the_interface_s_2c9e");
     case Err::StartFailed: return tr("couldn_t_start_the_audio_8c03") + d + ").";
     case Err::SideRate: return tr("the_unprocessed_copy_s_output_b623");
     case Err::SideNoPair: return tr("the_unprocessed_copy_s_output_ccbc");
@@ -1648,10 +1687,17 @@ std::string shellQuote(const std::string& s) {
 Error Core::installDriver() {
     const std::string src = platform::bundledDriverPath();
     if (src.empty()) return Error{Err::InstallFailed, "driver not found in the app"};
+    // The driver runs inside coreaudiod as root, so it must be signed by the same certificate as this app, not just be a
+    // validly signed bundle (an ad-hoc copy passes `codesign --verify`). A build without a certificate (ad hoc, for
+    // development) has nothing to pin and gets the integrity check only.
+    const std::string cert = platform::appSigningCertSHA1();
+    const std::string verify = cert.empty()
+        ? "/usr/bin/codesign --verify --strict \"$T/ZeroHijack.driver\"; "
+        : "/usr/bin/codesign --verify --strict -R " + shellQuote("=identifier \"com.zerohijack.driver\" and certificate leaf = H\"" + cert + "\"") +
+          " \"$T/ZeroHijack.driver\"; ";
     const std::string script =
         "set -e; T=$(/usr/bin/mktemp -d /private/var/tmp/zerohijack.XXXXXX); "
-        "/usr/bin/ditto " + shellQuote(src) + " \"$T/ZeroHijack.driver\"; "
-        "/usr/bin/codesign --verify --strict \"$T/ZeroHijack.driver\"; "
+        "/usr/bin/ditto " + shellQuote(src) + " \"$T/ZeroHijack.driver\"; " + verify +
         "/bin/rm -rf /Library/Audio/Plug-Ins/HAL/ZeroHijack.driver; "
         "/bin/mv \"$T/ZeroHijack.driver\" /Library/Audio/Plug-Ins/HAL/ZeroHijack.driver; /bin/rmdir \"$T\"; "
         "/usr/sbin/chown -R root:wheel /Library/Audio/Plug-Ins/HAL/ZeroHijack.driver; "
@@ -1710,7 +1756,6 @@ void Core::checkForUpdate(bool silent) {
             UpdateInfo u;
             u.version = parsed["version"].toString();
             u.url = parsed["url"].toString();
-            u.sha256 = parsed["sha256"].toString();
             u.notes = parsed["notes"].toString();
             u.available = u.version.isNotEmpty() && u.url.startsWithIgnoreCase("https://") && newerVersion(u.version, JUCE_APPLICATION_VERSION_STRING);
             update_ = u;

@@ -16,7 +16,9 @@ KEYCHAIN_ARGS=""
 if [ "$ID" = "Zero Hijack Release" ]; then
     KC="${ZH_SIGN_KEYCHAIN:-$HOME/.zerohijack-signing/release.keychain-db}"
     [ -f "$KC" ] || { echo "no release identity: run Tools/make-signing-identity.sh first"; exit 1; }
-    security unlock-keychain -p "" "$KC" >/dev/null 2>&1 || true
+    # The keychain password is in the login keychain (made by make-signing-identity.sh); an identity from an older version has an empty one.
+    KCPASS=$(security find-generic-password -a "$USER" -s "Zero Hijack signing keychain" -w 2>/dev/null || true)
+    security unlock-keychain -p "$KCPASS" "$KC" >/dev/null 2>&1 || echo "WARNING: could not unlock $KC; run Tools/make-signing-identity.sh --harden if it predates random passwords"
     KEYCHAIN_ARGS="--keychain $KC"
 fi
 DRIVER="$APP/Contents/Resources/ZeroHijack.driver"
@@ -31,10 +33,13 @@ if [ -n "$ID" ] && [ "$ID" != "-" ]; then
     [ -n "$SHA1" ] || { echo "cannot find the certificate of \"$ID\""; exit 1; }
     printf 'identifier "com.zerohijack.app" and certificate leaf = H"%s"\n' "$SHA1" > "$REQ"
     echo "Driver accepts: $(cat "$REQ")"
-else
+elif [ "${ZH_ALLOW_ADHOC:-}" = 1 ]; then
     # Ad hoc: there is no certificate to pin. Only for a quick local test; the pinned build is the one to install.
     printf 'identifier "com.zerohijack.app"\n' > "$REQ"
     echo "WARNING: ad hoc signature, the driver will accept any process with this identifier"
+else
+    echo "no signing identity found. Run Tools/make-signing-identity.sh, set ZH_SIGN_ID, or set ZH_ALLOW_ADHOC=1 for a throwaway local build."
+    exit 1
 fi
 # Inside out: the driver first, then the app (no --deep, so each signature is made once, on purpose).
 codesign --force $KEYCHAIN_ARGS --sign "${ID:--}" "$DRIVER"

@@ -7,7 +7,6 @@ set(ZH_VERSION 0.1.0)
 # Where the app looks for the latest-version file (a small JSON: version, url, sha256, notes). Empty: no update check.
 set(ZH_UPDATE_URL "" CACHE STRING "HTTPS URL of the releases manifest")
 # Where users are sent for help. Empty hides the entry.
-set(ZH_SUPPORT_URL "" CACHE STRING "Support page or mailto: link")
 # SHA-1 of the certificate that signs the app. The driver only accepts an attach from an app signed with it.
 set(ZH_APP_CERT_SHA1 "" CACHE STRING "SHA-1 of the app's signing certificate (written into the driver)")
 option(ZH_BUILD_TESTS "Build the unit tests" ON)
@@ -95,7 +94,7 @@ else()
     include(FetchContent)
     FetchContent_Declare(JUCE
         GIT_REPOSITORY https://github.com/juce-framework/JUCE.git
-        GIT_TAG 8.0.15
+        GIT_TAG 91ad83ae34a81e0833b1a2b0866f54846370ae53   # 8.0.15; a commit, because a tag can be moved
         GIT_SHALLOW TRUE)
     FetchContent_MakeAvailable(JUCE)
 endif()
@@ -133,7 +132,7 @@ target_compile_definitions(ZeroHijackApp PRIVATE
     JUCE_PLUGINHOST_AU=1 JUCE_PLUGINHOST_VST3=1
     JUCE_DISPLAY_SPLASH_SCREEN=0 JUCE_REPORT_APP_USAGE=0
     JUCE_APPLICATION_NAME_STRING="Zero Hijack" JUCE_APPLICATION_VERSION_STRING="${ZH_VERSION}"
-    ZH_UPDATE_URL="${ZH_UPDATE_URL}" ZH_SUPPORT_URL="${ZH_SUPPORT_URL}")
+    ZH_UPDATE_URL="${ZH_UPDATE_URL}")
 target_link_libraries(ZeroHijackApp PRIVATE
     zh_link ZHFonts
     juce::juce_gui_extra juce::juce_audio_processors juce::juce_audio_basics

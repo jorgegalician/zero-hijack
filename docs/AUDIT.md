@@ -13,23 +13,23 @@ The HTTP control server was off by default, so findings 1 to 3, 11 and 12 only a
 
 ## Summary
 
-| # | Severity | Type | Finding | Confirmed | Status after removing HTTP |
-|---|----------|------|---------|-----------|----------------------------|
+| # | Severity | Type | Finding | Confirmed | Status |
+|---|----------|------|---------|-----------|--------|
 | 1 | ~~High~~ | Vulnerability | Any local process can kill the app through the control port (SIGPIPE) | Reproduced | Resolved |
 | 2 | ~~High~~ | Bug | Control-server handler touches message-thread state from the HTTP thread | Reproduced in a harness (TSan) | Resolved |
 | 3 | ~~Medium~~ | Vulnerability | One slow client blocks the whole control server | Reproduced | Resolved |
-| 4 | Medium | Bug | Old plugin chain is freed after 200 ms even if the audio thread still uses it | Reproduced in a harness (ASan) | Still valid |
-| 5 | Medium | Performance | Chain files are parsed in full too often; the Shortcuts chain list takes 1.6 s for 45 MB of chains | Measured | Still valid, wider than first reported |
-| 6 | Low | Performance | CoreAudio process enumeration blocks the main thread about 10 ms every second | Measured | Still valid |
-| 7 | Low | Vulnerability | Driver install checks signature integrity, not who signed | Reproduced | Still valid |
-| 8 | Low | Vulnerability | Flooding the driver's Mach service slows the app's attach about 45x | Measured against the installed driver | Still valid |
-| 9 | Low | Vulnerability | Release signing key sits in an empty-password keychain with its password beside it | By inspection | Still valid |
-| 10 | Low | Bug | Output devices with buffers over 4096 frames lose the tail of every buffer | By inspection | Still valid |
+| 4 | Medium | Bug | Old plugin chain is freed after 200 ms even if the audio thread still uses it | Reproduced in a harness (ASan) | Fixed |
+| 5 | Medium | Performance | Chain files are parsed in full too often; the Shortcuts chain list takes 1.6 s for 45 MB of chains | Measured | Fixed |
+| 6 | Low | Performance | CoreAudio process enumeration blocks the main thread about 10 ms every second | Measured | Fixed |
+| 7 | Low | Vulnerability | Driver install checks signature integrity, not who signed | Reproduced | Fixed |
+| 8 | Low | Vulnerability | Flooding the driver's Mach service slows the app's attach about 45x | Measured against the installed driver | Fixed in source; reinstall the driver |
+| 9 | Low | Vulnerability | Release signing key sits in an empty-password keychain with its password beside it | By inspection | Fixed for new identities; run `--harden` on yours |
+| 10 | Low | Bug | Output devices with buffers over 4096 frames lose the tail of every buffer | By inspection | Fixed |
 | 11 | ~~Low~~ | Bug | Chain names with "/" cannot be used from HTTP | Reproduced | Resolved |
 | 12 | ~~Low~~ | Bug | Saved state is not validated like the setters are (`httpPort`) | Reproduced | Resolved |
-| 13 | Info | Hardening | Update manifest `sha256` is unused; CI actions and JUCE are pinned by mutable tags | By inspection | Still valid, one item dropped |
+| 13 | Info | Hardening | Update manifest `sha256` is unused; CI actions and JUCE are pinned by mutable tags | By inspection | Fixed |
 
-Not confirmed, so not ranked: see the last section.
+Status: "Resolved" means removing the HTTP server made it moot; "Fixed" means a later change fixed it (each finding ends with a **Done** note saying what was run). Items I could not confirm are in the section after finding 13.
 
 ## Re-evaluation after removing the HTTP control server
 
@@ -38,7 +38,7 @@ The localhost HTTP server (`Source/control/`, the token, the port setting and th
 - **Five findings are resolved by the removal** (1, 2, 3, 11, 12), including both High findings. They are struck through below with a one-paragraph note each.
 - **No High finding remains.** The top of the list is now finding 4 (chain freed under the audio thread) and finding 5 (chain files re-parsed), both Medium.
 - **Finding 5 got worse in relevance, not better.** Shortcuts calls the same chain scan, in a way that parses every file n + 1 times on the main thread (1.6 s measured with 8 large chains). Details in the finding.
-- **Findings 4, 6, 7, 8, 9, 10 are untouched** by the removal. I re-read the code paths: `publishChain`, `runningAudioApps`, `installDriver`, the driver's attach thread, the signing script and the `kMaxBlock` clamp are all unchanged and reachable without HTTP.
+- **Findings 4, 6, 7, 8, 9, 10 were untouched by the removal** (they are fixed separately, see their Done notes). I re-read the code paths: `publishChain`, `runningAudioApps`, `installDriver`, the driver's attach thread, the signing script and the `kMaxBlock` clamp are all unchanged and reachable without HTTP.
 - **Severity of 8 stays Low.** It never depended on the server.
 - **New attack surface check.** The two Shortcuts actions run in the app process as the logged-in user. `zh_intent_load_chain` only loads a name that is in the saved-chain list, and `zh_intent_processing` only flips bypass. Anything that can run a shortcut can already do what the user can do, so I found no new vulnerability there.
 - **Verification of the removal.** The app builds in Release (`BUILD SUCCEEDED`), both test suites pass (the unit suite without the removed HTTP and constant-time-compare tests, and the language-table check with the 10 unused strings deleted), and `nm -u` on the app's own object files shows no `listen`, `bind`, `accept` or `socket` imports. I did not run the new build: the installed copy of the app is running and holds the single-instance lock.
@@ -67,6 +67,8 @@ The server is deleted. Original evidence: a trickling client delayed a normal re
 
 **Fix:** if the wait times out, move the old chain to a `retired_` list and free it on a later call once `inUse_` differs. Never erase it on timeout.
 
+**Done:** `publishChain` waits at most 50 ms (it was 200) and then frees only the chains the audio thread is not in; a chain it is still in stays in `owned_` and is freed by a later publish. Re-ran the AddressSanitizer harness with the new function copied from `Engine.cpp`: the same 400 ms stalled callback now finishes cleanly (`sum 1`, no `heap-use-after-free`), `owned_` holds 2 chains right after the stalled publish and 1 after the next one.
+
 ## 5. Medium: saved chains are re-parsed far more often than needed
 
 **Where:** `Core::chainInfos()` (`Core.cpp:680`) reads and parses every `*.json` chain file in full, including the base64 plug-in state, just to get the name and plugin list. Two callers matter now that Shortcuts is the only remote control:
@@ -78,6 +80,8 @@ The server is deleted. Original evidence: a trickling client delayed a normal re
 
 **Fix:** (1) change the bridge so one call returns all names (`zh_intent_chain_names`) instead of count plus one call per index; (2) cache `ChainInfo` per file keyed on modification time and size, or write the name and plugin list into a small `.meta` sidecar in `saveChain`.
 
+**Done:** `Core::chainInfos()` now keeps what it read from each file and parses a file again only when its size or modification date changed (`chainInfoCache_`). Re-run with the same 8 chains (45 MB), using the exact cache code from `Core.cpp` in a harness: the Shortcuts chain-list pattern (9 calls) went from **1596 ms to 180 ms**, which is one parse; the other 8 calls only stat the files. The tray panel's per-second rebuild now costs a directory listing.
+
 ## 6. Low: process enumeration blocks the main thread every second
 
 **Where:** `Core::timerCallback` (`Core.cpp:389`) calls `platform::runningAudioApps` and `conflictingApps` every second on the message thread, even when no window is open.
@@ -85,6 +89,8 @@ The server is deleted. Original evidence: a trickling client delayed a normal re
 **Measured:** 30 calls of the real `Platform.mm` code on this Mac, with no app playing: median 10.1 ms, worst 99.6 ms (first call). `conflictingApps` takes 0.4 ms. That is a 10 ms main-thread block each second, with spikes.
 
 **Fix:** run the enumeration on a background thread and publish the result under `appsMutex_` (which already exists), or listen for `kAudioHardwarePropertyProcessObjectList` changes instead of polling.
+
+**Done:** the scan runs on a worker thread (`appsScan_`); the message thread starts one when none is running, and picks up the result with `callAsync` (`adoptNameKeyedPrefs`, `pushAppGains`). `conflictingApps` (0.4 ms) stays on the main thread. The worker is joined in `shutdown()` and the destructor. One caveat: `displayName()` reads `NSWorkspace.runningApplications` from the worker when an app is playing; that array is a snapshot, but I did not stress this.
 
 ## 7. Low: driver install verifies integrity, not identity
 
@@ -96,6 +102,8 @@ The server is deleted. Original evidence: a trickling client delayed a normal re
 
 **Fix:** verify against the requirement already written into `AppRequirement.txt`, with the identifier changed to `com.zerohijack.driver`. Make `sign.sh` refuse the ad-hoc fallback unless `ZH_ALLOW_ADHOC=1`.
 
+**Done:** `installDriver` now pins the driver to the app's own certificate: `platform::appSigningCertSHA1()` reads the leaf certificate hash of the running app, and the script runs `codesign --verify --strict -R '=identifier "com.zerohijack.driver" and certificate leaf = H"<sha1>"'` on the root-owned copy. Ad-hoc builds (no certificate) get the integrity check only. `Tools/install-driver.sh` does the same from the app's extracted certificate, and refuses an ad-hoc app unless `ZH_ALLOW_ADHOC=1`. `Tools/sign.sh` refuses to sign ad hoc unless `ZH_ALLOW_ADHOC=1`. Checked: the installed driver passes the check, the ad-hoc copy fails it (`test-requirement: code failed to satisfy`), and `install-driver.sh` with a stubbed `sudo` stops on the ad-hoc driver with "refusing to install it" and reaches `sudo` for the real one. The C++ path was compiled but not run, since running it needs the admin prompt.
+
 ## 8. Low: flooding the driver's Mach service slows attaches
 
 **Where:** `ZeroHijackDriver.cpp`, `attachThread`. The service accepts messages from every local process and runs the code-signature check on one thread.
@@ -106,6 +114,8 @@ The server is deleted. Original evidence: a trickling client delayed a normal re
 
 **Fix:** remember refused pids for a few seconds and skip the signature check for them; require a send-once reply right; rate-limit the log line.
 
+**Done in `ZeroHijackDriver.cpp`:** a message whose reply right is not send-once is refused without the signature check (the app always sends send-once; verified the received bits are `0x12` for send-once and `0x11` for a plain send right), and a sender refused once is remembered for 5 seconds by pid and pid version, so repeat messages cost a table lookup and no log line. Measured with the driver's real attach thread (the driver source included into a test program, the app's real code requirement loaded, a non-app flooding it from 8 threads): the old code handled 9,800 flood messages in the test window, the new code 265,914, about 27 times the throughput, and probe latency stays at 0.04 ms. In this harness the old probe latency did not degrade, unlike the 45x I measured against the installed driver, so the throughput figure is the reliable one. **The installed driver is still the old build.** Use Settings > Advanced > Install driver (it asks for the admin password) to get this fix; `kVersion` did not change, so the app will not prompt for it.
+
 ## 9. Low: the release signing identity is weakly protected
 
 **Where:** `Tools/make-signing-identity.sh`. The keychain has an empty password and never locks (`create-keychain -p ""`, `set-keychain-settings`). `identity.p12` and its password are saved side by side in `~/.zerohijack-signing/` (file mode 600, directory 700).
@@ -113,6 +123,8 @@ The server is deleted. Original evidence: a trickling client delayed a normal re
 **Impact:** this certificate is the driver's root of trust. Anyone who gets the key (a Time Machine copy, a synced folder, malware running as the user) can sign an app the driver accepts, and that app would receive all system audio without the system-audio prompt, which is what `senderIsTheApp` exists to stop. Not run: I did not create the keychain on this machine.
 
 **Fix:** use a random keychain password stored in the login keychain, keep the `.p12` password in a password manager rather than beside the file, and exclude `~/.zerohijack-signing` from backups. A Developer ID certificate would remove the problem.
+
+**Done:** `Tools/make-signing-identity.sh` now gives the keychain and the `.p12` random passwords, stores both in the login keychain (items "Zero Hijack signing keychain" and "Zero Hijack signing p12") and no longer writes `identity.p12.password`; the keychain relocks after an hour. `Tools/sign.sh` reads the keychain password from the login keychain (and falls back to empty for older identities). New `--harden` mode converts an existing identity. Tested in scratch directories with throwaway keychains, all deleted afterwards: a new identity rejects an empty password and accepts the stored one with no password file on disk; an old-format identity accepts empty before `--harden`, rejects it after, and the password file is gone. **Your real identity in `~/.zerohijack-signing` is unchanged** (it still has the empty password and the password file). Run `sh Tools/make-signing-identity.sh --harden` once to convert it; I did not run it on your key.
 
 ## 10. Low: buffers over 4096 frames are truncated
 
@@ -123,6 +135,8 @@ The server is deleted. Original evidence: a trickling client delayed a normal re
 **Impact:** the UI limits the buffer to 2048 (`Core.cpp:1948`), so this only appears when macOS or another app sets a larger buffer on the interface. Then half or more of the audio drops with no error shown.
 
 **Fix:** refuse to start (and say why) when the device buffer exceeds `kMaxBlock`, or process in `kMaxBlock` slices.
+
+**Done:** `Engine::start` now asks the device to use `kMaxBlock` when its buffer is larger, and if it still does not fit it stops with the new error `BufferTooLarge` ("The output's buffer is too large for Zero Hijack (N frames, the limit is 4096). Lower it in the interface's own settings."), in English and Spanish, instead of dropping the tail of every buffer. Compiled and the language check passes; not run against a device with such a buffer.
 
 ## 11. ~~Low~~ Resolved: chain names with "/" were unreachable over HTTP
 
@@ -139,12 +153,12 @@ The URL router is deleted. Shortcuts passes the chain name as a value, and `zh_i
 
 ---
 
-## Not confirmed, so not ranked
+**Done:** the unused `sha256` field is gone from `UpdateInfo` and the parser (the manifest still carries it for people checking a download by hand); `ci.yml` pins `actions/checkout` to commit `11d5960`, and `CMakeLists.txt` pins JUCE to commit `91ad83a` (8.0.15), which is also the commit of the local `ThirdParty/JUCE`. Checked that CMake's `FetchContent` with `GIT_SHALLOW TRUE` accepts a commit SHA. The CI workflow itself has not been run.
 
-These are suspicions I could not turn into evidence. They are listed so they are not lost, not because they are bugs.
+## Not confirmed items, now closed as far as this machine allows
 
-- **Level jump when hardware volume turns on** (`Engine::syncVolume`, new uncommitted code). On first look at an eligible device, "its own value wins" and the digital attenuation stops, so the output could get louder if the device's own level is higher than the user's slider. This depends on where each device's volume sits, and I have no Bluetooth or HDMI device to test with. Worth a manual check before shipping: switch the mode on at a low system volume and watch the level.
-- **HAL calls in `syncVolume` on the main thread every 250 ms.** Each tick reads the device level synchronously. I did not time it, and a slow USB or Bluetooth device is the case that would matter.
+- **HAL calls in `syncVolume` every 250 ms.** Measured the same read `Engine::deviceLevel()` makes, 300 times per device: MacBook Pro Speakers median 0.105 ms (max 0.14), Babyface Pro 0.464 ms (max 0.56), Zero Hijack 0.134 ms (max 0.24), AirPods Pro 3 0.285 ms (p99 2.6 ms, max 3.4 ms). Four reads a second is under 0.2% of the main thread, with a worst case of a few milliseconds on Bluetooth. No change needed.
+- **Level jump when hardware volume turns on.** Levels on this Mac right now: AirPods 0.50, MacBook Speakers 0.00, Babyface 0.33, Zero Hijack's control 0.50. So device and slider values do differ in practice. In the code, "the device wins" on first look. I added a guard: if the device is louder than the slider, the device is first brought down to the slider (`drv < dv`), so handing the volume over can never make the output louder. A quieter device is left alone (speakers at 0.00 stay silent, as before). Built and the tests pass, but **not run on a device**: switching the mode on at a low system volume with headphones is still the check to do.
 
 ## Checked and found fine
 
@@ -156,9 +170,9 @@ These are suspicions I could not turn into evidence. They are listed so they are
 - Shortcuts intents run on the main actor.
 - `TapCapture` is only used by the `capture-proto` tool, not by the app.
 
-## Suggested order of work
+## What is left for you
 
-1. Finding 4: retire list instead of erase-on-timeout. It is the only memory-safety bug left.
-2. Finding 5: one call that returns all chain names to Shortcuts, then cache the scan. Small change, and it removes a 1.6 s freeze in the only remote-control path.
-3. Finding 7: one-line change to the verify command; also stop `sign.sh` from producing ad-hoc builds by default.
-4. Finding 6, then 8, 9 and 10 as time allows.
+1. Reinstall the driver (Settings > Advanced > Install driver) to get finding 8's fix. Finding 7's check then applies the next time you install.
+2. Run `sh Tools/make-signing-identity.sh --harden` once to give your real signing keychain random passwords (finding 9).
+3. Try the hardware-volume mode on headphones at a low system volume (the level guard above).
+4. Let CI run once on a pull request to confirm the pinned checkout and JUCE commits (finding 13).

@@ -3,6 +3,7 @@
 #include <vector>
 
 #include "BinaryData.h"
+#include "app/Text.h"
 
 namespace zh::ui {
 
@@ -327,6 +328,16 @@ void Look::drawScrollbar(juce::Graphics& g, juce::ScrollBar&, int x, int y, int 
     juce::Rectangle<int> thumb = vertical ? juce::Rectangle<int>(x + 3, thumbStart, w - 6, thumbSize) : juce::Rectangle<int>(thumbStart, y + 3, thumbSize, h - 6);
     g.setColour(ctlLine.brighter(over || down ? 0.25f : 0.f));
     g.fillRoundedRectangle(thumb.toFloat(), 2.f);
+}
+
+void showFeedbackMenu(juce::Component& target) {
+    juce::PopupMenu m;
+    m.addSectionHeader(tr("about_help_line"));
+    m.addItem(1, "X  @jorge_galician");
+    m.addItem(2, "Instagram  @jorge.galician");
+    m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&target), [](int r) {
+        if (r > 0) juce::URL(r == 1 ? kFeedbackX : kFeedbackInstagram).launchInDefaultBrowser();
+    });
 }
 
 }  // namespace zh::ui

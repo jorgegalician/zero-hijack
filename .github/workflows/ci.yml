@@ -8,7 +8,7 @@ jobs:
   build-and-test:
     runs-on: macos-15          # arm64 runner
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4; a commit, because a tag can be moved
       - name: Tools
         run: brew install cmake
       - name: Fetch JUCE

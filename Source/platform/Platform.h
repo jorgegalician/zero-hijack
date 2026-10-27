@@ -62,6 +62,9 @@ Error setLaunchAtLogin(bool enabled);
 // True when this run was started by the system at login (not by the user opening the app).
 bool launchedAtLogin();
 
+// SHA-1 of the certificate this app is signed with, as 40 upper-case hex digits; empty for an ad-hoc or unsigned build.
+std::string appSigningCertSHA1();
+
 // Called when the Mac goes to sleep / wakes up.
 void setPowerHandlers(std::function<void()> willSleep, std::function<void()> didWake);
 

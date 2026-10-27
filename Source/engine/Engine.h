@@ -232,7 +232,8 @@ private:
     std::atomic<bool> analyzerOn_{true};
     std::atomic<uint32_t> readDelay_{0};
 
-    // Chain handoff: control thread swaps the pointer, then waits until the audio thread is out of the old one.
+    // Chain handoff: control thread swaps the pointer, then waits briefly for the audio thread to leave the old one. A chain
+    // the audio thread is still in stays in owned_ (retired) until a later publish finds it free.
     std::atomic<const Chain*> current_{nullptr};
     std::atomic<const Chain*> inUse_{nullptr};
     std::vector<std::shared_ptr<Chain>> owned_;

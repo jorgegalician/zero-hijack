@@ -732,7 +732,7 @@ public:
             });
         };
         crashes.onClick = [] { platform::revealCrashReports(); };
-        support.onClick = [] { juce::URL(ZH_SUPPORT_URL).launchInDefaultBrowser(); };
+        support.onClick = [this] { showFeedbackMenu(support); };
         uninstall.onClick = [this] {
             auto opts = juce::MessageBoxOptions::makeOptionsOkCancel(
                 juce::MessageBoxIconType::WarningIcon, tr("uninstall_zero_hijack_75de"),
@@ -768,8 +768,7 @@ public:
                                tr("copies_versions_devices_driver_s_82ac"),
                                buttonWidth(copyDiag), 32));
         crashes.setBounds(opt(tr("crash_reports_7348"), tr("the_reports_macos_keeps_if_62c3"), buttonWidth(crashes), 32));
-        support.setVisible(ZH_SUPPORT_URL[0] != 0);
-        if (ZH_SUPPORT_URL[0]) support.setBounds(opt(tr("help_322e"), tr("questions_bugs_and_suggestions_bcad"), buttonWidth(support), 32));
+        support.setBounds(opt(tr("help_322e"), tr("questions_bugs_and_suggestions_bcad"), buttonWidth(support), 32));
         gap(22);
         section(tr("uninstall_9e80"));
         uninstall.setBounds(opt(tr("remove_zero_hijack_from_this_8a90"),
