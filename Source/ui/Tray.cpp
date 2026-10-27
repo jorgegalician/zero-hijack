@@ -209,6 +209,8 @@ public:
         core.removeChangeListener(this);
     }
 
+    void wake() { if (!isTimerRunning()) startTimerHz(30); volume.wake(); }   // the timers stop while the panel is hidden
+
     void rebuild() {
         prefs = core.uiPrefs();
         chains = core.chainInfos();
@@ -522,7 +524,7 @@ private:
     // Peak bars: apps as the driver measured them, the output after the chain and the master volume.
     // Fast attack, slow fall, like the window's meters.
     void timerCallback() override {
-        if (!isShowing()) return;
+        if (!isShowing()) { stopTimer(); return; }
         auto pos = [](float lin) { return lin <= 0.f ? 0.f : juce::jlimit(0.f, 1.f, (20.f * std::log10(lin) + 60.f) / 60.f); };
         float out = core.engine().meters().panelOut.exchange(0.f);
         if (core.isPreview()) out = 0.45f;
@@ -625,6 +627,7 @@ void Tray::toggle(int x, int y, int w, int h) {
     panel->addToDesktop(juce::ComponentPeer::windowIsTemporary);
     reposition();
     panel->setVisible(true);
+    panel->wake();
     juce::Process::makeForegroundProcess();
     panel->toFront(true);
     panel->setAlwaysOnTop(pinned);

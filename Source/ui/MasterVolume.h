@@ -21,6 +21,7 @@ public:
         poll();
     }
 
+    void wake() { if (!isTimerRunning()) { startTimerHz(15); poll(); } }   // the timer stops itself while hidden
     bool showCaption = true;
     bool unitless = false;      // the menu-bar panel leaves "dB" out of its figures   // "VOLUMEN" above (main window); the panel draws its own label
     float level = -1.f;        // 0..1 output meter under the track; < 0 hides it
@@ -109,7 +110,7 @@ private:
             repaint();
         }
     }
-    void timerCallback() override { if (isShowing()) poll(); }
+    void timerCallback() override { if (isShowing()) poll(); else stopTimer(); }
 
     app::Core& core;
     juce::TextButton mute;
