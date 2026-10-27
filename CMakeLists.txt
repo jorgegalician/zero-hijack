@@ -123,7 +123,7 @@ target_sources(ZeroHijackApp PRIVATE
     Source/intents/Intents.swift Source/intents/IntentsBridge.cpp ${ZH_STRINGS}
     Source/app/Main.cpp Source/app/Core.cpp Source/app/Strings.cpp Source/app/StateMigration.cpp
     Source/engine/Chain.cpp Source/engine/Engine.cpp
-    Source/hosting/PluginHost.cpp Source/plugins/BuiltIn.cpp
+    Source/hosting/PluginHost.cpp Source/plugins/BuiltIn.cpp Source/plugins/eq/EqPlugin.cpp
     Source/platform/Platform.mm Source/platform/StatusItem.mm
     Source/ui/MainView.cpp Source/ui/Setup.cpp Source/ui/Settings.cpp Source/ui/Browser.cpp Source/ui/Tray.cpp Source/ui/Look.cpp)
 target_include_directories(ZeroHijackApp PRIVATE Source)
