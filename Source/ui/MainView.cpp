@@ -2062,7 +2062,8 @@ public:
 private:
     static constexpr int kTitle = 38;
 
-    void changeListenerCallback(juce::ChangeBroadcaster*) override { refresh(); }
+    // A hidden window skips the once-a-second broadcast; MainWindow::visibilityChanged refreshes when it shows again.
+    void changeListenerCallback(juce::ChangeBroadcaster*) override { if (isShowing() || core.isPreview()) refresh(); }
 
     void rebuildBanners() {
         using K = BannerView::Kind;
@@ -2152,7 +2153,14 @@ MainWindow::MainWindow(app::Core& c) : juce::DocumentWindow("Zero Hijack", bg, j
 
 MainWindow::~MainWindow() = default;
 
+void MainWindow::visibilityChanged() {
+    if (isVisible())
+        if (auto* m = dynamic_cast<MainComponent*>(getContentComponent())) m->refresh();
+    if (onVisible) onVisible(isVisible());
+}
+
 void MainWindow::show() {
+    if (!isOnDesktop()) addToDesktop(getDesktopWindowStyleFlags());
     setVisible(true);
     platform::styleWindow(getPeer() ? getPeer()->getNativeHandle() : nullptr, pal::isLight(), pal::bg.getARGB());
     toFront(true);

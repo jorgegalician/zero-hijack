@@ -44,6 +44,7 @@ class Page : public juce::Component {
 public:
     explicit Page(app::Core& c) : core(c) {}
     virtual void sync() = 0;   // read the current values into the controls and lay out again
+    virtual void opened() {}   // the page is about to show: read what is too slow to poll
 
     int layout(int width) {
         items.clear();
@@ -163,6 +164,7 @@ public:
         login.onClick = [this] {
             const auto err = platform::setLaunchAtLogin(login.getToggleState());
             if (err) juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon, tr("open_at_login_7849"), core.describeError(err));
+            opened();
             sync();
         };
         takeDefault.onClick = [this] { if (!updating) core.setTakeDefault(takeDefault.getToggleState()); };
@@ -170,9 +172,10 @@ public:
         updates.onClick = [this] { if (!updating) core.setAutoUpdateCheck(updates.getToggleState()); };
         checkNow.onClick = [this] { checked = true; core.checkForUpdate(false); sync(); };
     }
+    // launchAtLogin() is a synchronous XPC round trip to smd: read it when the page opens and after a flip, not on every sync.
+    void opened() override { login.setToggleState(platform::launchAtLogin(), juce::dontSendNotification); }
     void sync() override {
         const juce::ScopedValueSetter<bool> g(updating, true);
-        login.setToggleState(platform::launchAtLogin(), juce::dontSendNotification);
         takeDefault.setToggleState(core.takeDefault(), juce::dontSendNotification);
         follow.setToggleState(core.followSystemOutput(), juce::dontSendNotification);
         follow.setEnabled(core.takeDefault());
@@ -810,9 +813,11 @@ public:
         view.setViewedComponent(nullptr, false);
         core.removeChangeListener(this);
     }
+    int currentPage() const { return current; }
     void select(int i) {
         current = juce::jlimit(0, int(pages.size()) - 1, i);
         view.setViewedComponent(pages[size_t(current)].get(), false);
+        pages[size_t(current)]->opened();
         pages[size_t(current)]->sync();
         resized();
         repaint();
@@ -887,6 +892,7 @@ private:
         }
     }
     void changeListenerCallback(juce::ChangeBroadcaster*) override {
+        if (!isShowing()) return;   // SettingsWindow::show() syncs when it opens
         pages[size_t(current)]->sync();
         resized();
         repaint();
@@ -908,8 +914,8 @@ SettingsWindow::SettingsWindow(app::Core& c) : juce::DocumentWindow(tr("settings
 }
 
 void SettingsWindow::show(int page) {
-    if (page >= 0)
-        if (auto* s = dynamic_cast<SettingsContent*>(getContentComponent())) s->select(page);
+    if (auto* s = dynamic_cast<SettingsContent*>(getContentComponent())) s->select(page >= 0 ? page : s->currentPage());
+    if (!isOnDesktop()) addToDesktop(getDesktopWindowStyleFlags());
     setVisible(true);
     platform::styleWindow(getPeer() ? getPeer()->getNativeHandle() : nullptr, pal::isLight(), pal::bg.getARGB());
     toFront(true);

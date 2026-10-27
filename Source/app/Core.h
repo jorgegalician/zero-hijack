@@ -286,6 +286,7 @@ private:
     std::map<juce::String, float> appPeakCache_;
     double appPeakTime_ = 0;
     void timerCallback() override;
+    int markerTicks_ = 0;
     void reconcile();
     void rebuildChainFrom(std::vector<engine::SlotPtr> slots);
     // Where a slot lives: "" the monitor chain, else the app's key. False when no slot has that id.

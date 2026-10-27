@@ -1055,13 +1055,14 @@ void Engine::process(AudioBufferList* out, const AudioTimeStamp* outTime) {
     inUse_.store(nullptr, std::memory_order_release);
 
     // Meters see the chain's output; isolated listening only changes what reaches the monitors.
-    raise(meters_.outL, peakOf(mainL_.data(), frames));
-    raise(meters_.outR, peakOf(mainR_.data(), frames));
+    const float outPkL = peakOf(mainL_.data(), frames), outPkR = peakOf(mainR_.data(), frames);   // scanned once, fed to every meter
+    raise(meters_.outL, outPkL);
+    raise(meters_.outR, outPkR);
     {
         const float o = std::max(meters_.outL.load(std::memory_order_relaxed), meters_.outR.load(std::memory_order_relaxed));
         raise(meters_.panelOut, o);
-        raise(meters_.iconL, peakOf(mainL_.data(), frames));
-        raise(meters_.iconR, peakOf(mainR_.data(), frames));
+        raise(meters_.iconL, outPkL);
+        raise(meters_.iconR, outPkR);
     }
     meters_.lufsOut.store(loudOut_.process(mainL_.data(), mainR_.data(), frames), std::memory_order_relaxed);
     if (const uint32_t v = edgeVersion_.load(std::memory_order_acquire); v != edgeApplied_) {

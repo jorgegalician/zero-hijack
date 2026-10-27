@@ -358,7 +358,8 @@ void Core::timerCallback() {
         restartEngine();
     }
 
-    markerFile().setLastModificationTime(juce::Time::getCurrentTime());   // crash time reference
+    // Crash time reference. Once a minute is enough (the plug-in risk window is 45 s) and spares APFS a metadata write per second.
+    if (++markerTicks_ % 60 == 1) markerFile().setLastModificationTime(juce::Time::getCurrentTime());
 
     // Keep the driver's lead just above what the interface needs (see SafetyTuner). A reading taken while the driver
     // restarts is never trusted: the engine leaves those out.
