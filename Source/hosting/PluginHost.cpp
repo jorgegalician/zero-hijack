@@ -1,6 +1,7 @@
 #include "PluginHost.h"
 
 #include "platform/Platform.h"
+#include "plugins/BuiltIn.h"
 
 #include <AudioToolbox/AudioToolbox.h>
 #include <sys/resource.h>
@@ -15,6 +16,7 @@ namespace {
 void addFormats(juce::AudioPluginFormatManager& m) {
     m.addFormat(std::make_unique<juce::AudioUnitPluginFormat>());
     m.addFormat(std::make_unique<juce::VST3PluginFormat>());
+    m.addFormat(std::make_unique<plugins::BuiltInFormat>());
 }
 
 }  // namespace
@@ -166,6 +168,7 @@ juce::Array<juce::PluginDescription> PluginHost::effects() const {
         int c = a.manufacturerName.compareIgnoreCase(b.manufacturerName);
         return c != 0 ? c < 0 : a.name.compareIgnoreCase(b.name) < 0;
     });
+    out.insertArray(0, plugins::BuiltInFormat::descriptions().begin(), plugins::BuiltInFormat::descriptions().size());   // always there, first
     return out;
 }
 

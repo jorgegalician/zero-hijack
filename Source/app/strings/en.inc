@@ -396,3 +396,4 @@
 {"app_chain_limit_title", "Limit reached"},
 {"app_chain_limit_pre", "8 apps already have their own chain. Remove one to give "},
 {"app_chain_limit_post", " a chain."},
+{"native_section", "Native"},

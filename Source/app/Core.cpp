@@ -1702,6 +1702,13 @@ void Core::instantiateSaved() {
             (owner.isEmpty() ? slots : apps[owner]).push_back((*loaded)[id]);
         }
         pending_.clear();
+        // Audio already running: prepare the late arrivals here and swap them in live, as adding a plug-in does. A
+        // restart would stop the output and set the system output again, and every playing app takes a while to follow.
+        if (engine_.state() == engine::State::Running)
+            for (auto& [id, s] : *loaded) {
+                s->plugin->setPlayHead(&engine_.playHead());
+                if (prepareSlot(*s, engine_.runningRate())) s->maxBlock = 0;   // stays in the list, skipped by the audio thread
+            }
         {
             juce::ScopedLock sl(lock_);
             int lane = 0;
@@ -1713,7 +1720,6 @@ void Core::instantiateSaved() {
         }
         rebuildChainFrom(std::move(slots));
         pushAppGains();
-        if (engine_.state() == engine::State::Running) restartEngine();   // prepare the late arrivals
     };
 
     auto counter = std::make_shared<int>(int(pending_.size()));

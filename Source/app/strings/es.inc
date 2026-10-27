@@ -396,3 +396,4 @@
 {"app_chain_limit_title", "Límite alcanzado"},
 {"app_chain_limit_pre", "Ya hay 8 apps con cadena propia. Quita una para dar una cadena a "},
 {"app_chain_limit_post", "."},
+{"native_section", "Nativos"},

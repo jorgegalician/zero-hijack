@@ -1,4 +1,5 @@
 #include "Views.h"
+#include "plugins/BuiltIn.h"
 
 namespace zh::ui {
 
@@ -176,7 +177,8 @@ void PluginBrowser::refilter() {
     const auto favs = core.favoritePlugins();
     const auto recents = core.recentPlugins();
     std::map<String, int> byMaker;
-    for (auto& d : all) byMaker[d.manufacturerName.isEmpty() ? tr("other_60c6") : d.manufacturerName]++;
+    for (auto& d : all)
+        if (d.pluginFormatName != plugins::kFormatName) byMaker[d.manufacturerName.isEmpty() ? tr("other_60c6") : d.manufacturerName]++;
     makers.assign(byMaker.begin(), byMaker.end());
     std::sort(makers.begin(), makers.end(), [](auto& a, auto& b) { return a.second != b.second ? a.second > b.second : a.first < b.first; });
     if (makers.size() > 12) makers.resize(12);
@@ -187,6 +189,7 @@ void PluginBrowser::refilter() {
         if (format.isNotEmpty() && d.pluginFormatName != format) continue;
         if (group == "recent" && !recents.contains(d.fileOrIdentifier)) continue;
         if (group == "fav" && !favs.contains(d.fileOrIdentifier)) continue;
+        if (group == "native" && d.pluginFormatName != plugins::kFormatName) continue;
         if (group.startsWith("maker:") && (d.manufacturerName.isEmpty() ? tr("other_60c6") : d.manufacturerName) != group.fromFirstOccurrenceOf(":", false, false)) continue;
         if (q.isNotEmpty() && !d.name.containsIgnoreCase(q) && !d.manufacturerName.containsIgnoreCase(q)) continue;
         shown.add(d);
@@ -263,7 +266,10 @@ juce::String PluginBrowser::hintText() const { return tr("choose_add_1b9b"); }
 
 juce::String PluginBrowser::countText() const {
     int au = 0, vst = 0;
-    for (auto& d : all) (d.pluginFormatName == "VST3" ? vst : au)++;
+    for (auto& d : all) {
+        if (d.pluginFormatName == "VST3") ++vst;
+        else if (d.pluginFormatName == "AudioUnit") ++au;
+    }
     if (scanText.isNotEmpty()) return scanText;
     return String(au) + " Audio Units · " + (vst > 0 ? String(vst) + " VST3" : tr("vst3_not_scanned_e249"));
 }
@@ -312,12 +318,21 @@ void PluginBrowser::paint(Graphics& g) {
         g.drawText(String(count), r.reduced(10, 0), juce::Justification::centredRight);
         navRects.push_back({key, r});
     };
-    int nRecent = 0, nFav = 0;
+    int nRecent = 0, nFav = 0, nNative = 0;
     const auto favs = core.favoritePlugins(), recents = core.recentPlugins();
-    for (auto& p : all) { nRecent += recents.contains(p.fileOrIdentifier); nFav += favs.contains(p.fileOrIdentifier); }
+    for (auto& p : all) {
+        nRecent += recents.contains(p.fileOrIdentifier);
+        nFav += favs.contains(p.fileOrIdentifier);
+        nNative += p.pluginFormatName == plugins::kFormatName;
+    }
     item("all", tr("all_0219"), all.size());
     item("recent", tr("recent_3f01"), nRecent);
     item("fav", tr("favourites_547c"), nFav);
+    n.removeFromTop(12);
+    // Zero Hijack's own plug-ins, before the makers.
+    drawLabel(g, tr("native_section"), n.removeFromTop(20).reduced(10, 0));
+    n.removeFromTop(4);
+    item("native", "Zero Hijack", nNative);
     n.removeFromTop(12);
     drawLabel(g, tr("makers_35fd"), n.removeFromTop(20).reduced(10, 0));
     n.removeFromTop(4);
