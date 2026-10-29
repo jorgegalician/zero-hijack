@@ -107,10 +107,10 @@ juce_add_gui_app(ZeroHijackApp
     ICON_BIG Resources/Icon/AppIcon.png
     PLIST_TO_MERGE "<plist><dict><key>NSDocumentsFolderUsageDescription</key><string>Some plug-ins keep their presets or licences in Documents.</string><key>NSBluetoothAlwaysUsageDescription</key><string>Zero Hijack connects your Bluetooth headphones when you choose them as the output.</string><key>CFBundleLocalizations</key><array><string>en</string><string>es</string></array><key>CFBundleDevelopmentRegion</key><string>en</string></dict></plist>")
 
-# Geist and Geist Mono (SIL Open Font License, Resources/Fonts/OFL.txt), embedded.
+# Schibsted Grotesk and Spline Sans Mono (SIL Open Font License, Resources/Fonts/OFL-*.txt), embedded.
 juce_add_binary_data(ZHFonts SOURCES
-    Resources/Fonts/Geist-Regular.ttf Resources/Fonts/Geist-Medium.ttf Resources/Fonts/Geist-SemiBold.ttf Resources/Fonts/Geist-Bold.ttf
-    Resources/Fonts/GeistMono-Regular.ttf Resources/Fonts/GeistMono-Medium.ttf Resources/Fonts/GeistMono-SemiBold.ttf)
+    Resources/Fonts/SchibstedGrotesk-Regular.ttf Resources/Fonts/SchibstedGrotesk-Medium.ttf Resources/Fonts/SchibstedGrotesk-SemiBold.ttf Resources/Fonts/SchibstedGrotesk-Bold.ttf
+    Resources/Fonts/SplineSansMono-Regular.ttf Resources/Fonts/SplineSansMono-Medium.ttf Resources/Fonts/SplineSansMono-SemiBold.ttf)
 
 # Shortcuts actions are App Intents, which only Swift can declare; Xcode extracts their metadata into the bundle.
 enable_language(Swift)

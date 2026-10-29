@@ -28,7 +28,7 @@ bool isLight();
 juce::Colour themed(juce::Colour dark);
 }  // namespace pal
 
-// Geist and Geist Mono, embedded. Sizes are CSS pixels (em), as in the design.
+// Schibsted Grotesk and Spline Sans Mono, embedded. Sizes are CSS pixels (em), as in the design.
 namespace fonts {
 juce::Font sans(float px, int weight = 400);
 juce::Font mono(float px, int weight = 400);

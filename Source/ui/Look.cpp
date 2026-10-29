@@ -16,13 +16,13 @@ struct Faces {
     juce::Typeface::Ptr sans[4], mono[3];   // 400 500 600 700 / 400 500 600
     Faces() {
         auto load = [](const void* d, int n) { return juce::Typeface::createSystemTypefaceFor(d, size_t(n)); };
-        sans[0] = load(BinaryData::GeistRegular_ttf, BinaryData::GeistRegular_ttfSize);
-        sans[1] = load(BinaryData::GeistMedium_ttf, BinaryData::GeistMedium_ttfSize);
-        sans[2] = load(BinaryData::GeistSemiBold_ttf, BinaryData::GeistSemiBold_ttfSize);
-        sans[3] = load(BinaryData::GeistBold_ttf, BinaryData::GeistBold_ttfSize);
-        mono[0] = load(BinaryData::GeistMonoRegular_ttf, BinaryData::GeistMonoRegular_ttfSize);
-        mono[1] = load(BinaryData::GeistMonoMedium_ttf, BinaryData::GeistMonoMedium_ttfSize);
-        mono[2] = load(BinaryData::GeistMonoSemiBold_ttf, BinaryData::GeistMonoSemiBold_ttfSize);
+        sans[0] = load(BinaryData::SchibstedGroteskRegular_ttf, BinaryData::SchibstedGroteskRegular_ttfSize);
+        sans[1] = load(BinaryData::SchibstedGroteskMedium_ttf, BinaryData::SchibstedGroteskMedium_ttfSize);
+        sans[2] = load(BinaryData::SchibstedGroteskSemiBold_ttf, BinaryData::SchibstedGroteskSemiBold_ttfSize);
+        sans[3] = load(BinaryData::SchibstedGroteskBold_ttf, BinaryData::SchibstedGroteskBold_ttfSize);
+        mono[0] = load(BinaryData::SplineSansMonoRegular_ttf, BinaryData::SplineSansMonoRegular_ttfSize);
+        mono[1] = load(BinaryData::SplineSansMonoMedium_ttf, BinaryData::SplineSansMonoMedium_ttfSize);
+        mono[2] = load(BinaryData::SplineSansMonoSemiBold_ttf, BinaryData::SplineSansMonoSemiBold_ttfSize);
     }
 };
 Faces& faces() {
@@ -209,7 +209,7 @@ void Look::refreshColours() {
 }
 
 juce::Typeface::Ptr Look::getTypefaceForFont(const juce::Font& f) {
-    // Every JUCE-drawn text without an explicit typeface (menus, alerts, tooltips) uses Geist too.
+    // Every JUCE-drawn text without an explicit typeface (menus, alerts, tooltips) uses Schibsted Grotesk too.
     if (f.getTypefaceName() == juce::Font::getDefaultSansSerifFontName())
         return faces().sans[f.isBold() ? 2 : 0];
     return LookAndFeel_V4::getTypefaceForFont(f);
