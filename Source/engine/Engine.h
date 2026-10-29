@@ -211,6 +211,7 @@ public:
     static std::vector<double> sampleRates(const std::string& uid);
     // Asks the device to run at `rate`. The rate listener then restarts the engine at it.
     static std::vector<uint32_t> bufferSizes(const std::string& uid);   // buffer sizes the device accepts
+    static bool choosesOwnBuffer(uint32_t transport);   // Bluetooth, AirPlay: the engine never asks them for a buffer
     static bool setSampleRate(const std::string& uid, double rate);
     static double currentRate(const std::string& uid);          // 0 if there is no such device
     // What the system plays through right now, unless that is Zero Hijack itself.

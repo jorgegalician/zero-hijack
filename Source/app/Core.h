@@ -193,7 +193,8 @@ public:
     juce::String activeDevice() const { return juce::String::fromUTF8(engine_.deviceInfo().name.c_str()); }   // what is playing now
     void setOutputDevice(const juce::String& displayName);
     std::vector<double> sampleRates() const;   // what the active device accepts
-    std::vector<uint32_t> bufferSizes() const;   // what the active device accepts
+    std::vector<uint32_t> bufferSizes() const;   // what the active device accepts; none when it chooses its own
+    bool bufferSetByDevice() const;              // the active device runs at its own buffer (Bluetooth, AirPlay)
     void setSampleRate(double rate);
     // Device for the unprocessed copy: "" sends it out of the listening device, as before.
     juce::String analyzerDevice() const;

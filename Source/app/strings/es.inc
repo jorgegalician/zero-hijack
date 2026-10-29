@@ -253,6 +253,7 @@
 {"same_as_listening_7dad", "La misma que la escucha"},
 {"sample_rate_84e5", "Frecuencia de muestreo"},
 {"buffer_size_7b3e", "Tamaño del búfer"},
+{"buffer_set_by_device_5b21", "lo fija el dispositivo"},
 {"buffer_default_4d1a", "Según el dispositivo de salida"},
 {"samples_fce1", " muestras"},
 {"save_ad0f", "Guardar"},

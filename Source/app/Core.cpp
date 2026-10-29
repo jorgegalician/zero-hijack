@@ -1596,8 +1596,12 @@ std::vector<double> Core::sampleRates() const {
 }
 
 std::vector<uint32_t> Core::bufferSizes() const {
-    if (preview_) return {};
+    if (preview_ || bufferSetByDevice()) return {};
     return engine::Engine::bufferSizes(engine_.config().deviceUID);
+}
+
+bool Core::bufferSetByDevice() const {
+    return !preview_ && engine::Engine::choosesOwnBuffer(engine_.deviceInfo().transport);
 }
 
 void Core::setSampleRate(double rate) {

@@ -561,6 +561,9 @@ public:
             m.addSectionHeader(tr("buffer_size_7b3e"));
             for (size_t i = 0; i < buffers.size(); ++i) m.addItem(kBufferBase + int(i), String(buffers[i]) + tr("samples_fce1"), true, buffers[i] == core.engineConfig().bufferFrames);
             m.addItem(kBufferDefault, tr("buffer_default_4d1a"), true, core.engineConfig().bufferFrames == 0);
+        } else if (running && core.bufferSetByDevice()) {
+            m.addSectionHeader(tr("buffer_size_7b3e"));
+            m.addItem(-1, String(core.deviceInfo().bufferFrames) + tr("samples_fce1") + u8(" · ") + tr("buffer_set_by_device_5b21"), false, false);
         }
         m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&deviceHit), [this, devices, rates, buffers](int r) {
             if (r > 0 && r <= int(devices.size())) core.setOutputDevice(devices[size_t(r - 1)]);

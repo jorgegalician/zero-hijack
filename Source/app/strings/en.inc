@@ -253,6 +253,7 @@
 {"same_as_listening_7dad", "Same as listening"},
 {"sample_rate_84e5", "Sample rate"},
 {"buffer_size_7b3e", "Buffer size"},
+{"buffer_set_by_device_5b21", "set by the device"},
 {"buffer_default_4d1a", "Defer to output device"},
 {"samples_fce1", " samples"},
 {"save_ad0f", "Save"},

@@ -268,7 +268,13 @@ public:
             }
             names.add(tr("buffer_default_4d1a"));
             if (cfg.bufferFrames == 0) sel = names.size() - 1;
+            // Bluetooth and AirPlay are never asked for a buffer: show what they run at instead of a choice that does nothing.
+            if (core.bufferSetByDevice()) {
+                names = {(info.bufferFrames ? String(info.bufferFrames) + tr("samples_fce1") + u8(" · ") : String()) + tr("buffer_set_by_device_5b21")};
+                sel = 0;
+            }
             buffer.set(names, sel);
+            buffer.setEnabled(!core.bufferSetByDevice());
         }
         readDelay.setItems({"0", "16", "32", "64", "128"});
         const int rd[] = {0, 16, 32, 64, 128};
@@ -308,7 +314,7 @@ public:
         rawOn.setToggleState(cfg.analyzerEnabled, juce::dontSendNotification);
         hwVolume.setToggleState(core.masterIsHardware(), juce::dontSendNotification);
         adaptive.setToggleState(core.bufferAdaptive(), juce::dontSendNotification);
-        adaptive.setEnabled(cfg.bufferFrames != 0);
+        adaptive.setEnabled(cfg.bufferFrames != 0 && !core.bufferSetByDevice());
         rawPair.setEnabled(cfg.analyzerEnabled);
         resized();
     }

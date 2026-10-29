@@ -154,6 +154,10 @@ std::vector<OutputDevice> Engine::outputDevices() {
     return out;
 }
 
+// The AirPods do run at what they are asked (16 to 960 samples), but the radio link adds well over 100 ms whatever the
+// buffer: a small one would only cost wakeups. Bluetooth and AirPlay are left at their own size and never asked.
+bool Engine::choosesOwnBuffer(uint32_t transport) { return isBluetooth(transport) || transport == kAudioDeviceTransportTypeAirPlay; }
+
 bool Engine::deviceAvailable(const std::string& uid) { return findDevice(uid) != kAudioObjectUnknown; }
 
 OutputDevice Engine::deviceForUID(const std::string& uid) {
@@ -586,10 +590,7 @@ Error Engine::start() {
         link_.bumpEpoch();
     }
     setAppRoutes(std::vector<AppRoute>(appRoutes_));   // a fresh block starts with an empty table
-    // Bluetooth and AirPlay choose their own buffer (the AirPods answered 512 to a request for 32), and a request only costs
-    // a reconfiguration: those are never asked.
-    const bool picksOwnBuffer = isBluetooth(info_.transport) || info_.transport == kAudioDeviceTransportTypeAirPlay;
-    uint32_t want = picksOwnBuffer ? 0 : config().bufferFrames;
+    uint32_t want = choosesOwnBuffer(info_.transport) ? 0 : config().bufferFrames;
     if (want && config().bufferRelaxed) {
         // Adaptive buffer: nothing latency-sensitive is playing, so the device may run at a calmer 512 (inside what it accepts).
         const auto sizes = bufferSizes(config().deviceUID);
