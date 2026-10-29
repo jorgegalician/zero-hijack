@@ -14,6 +14,7 @@ using namespace pal;
 
 namespace {
 
+constexpr int kCompactH = 88, kLabelW = 110, kRowH = 40;
 constexpr int kHeaderH = 44, kFooterH = 26, kStripW = 176, kAddW = 44, kSlotH = 28, kSlots = 4;
 constexpr const char* kCheck = "M5 12.5l4.5 4.5L19 7.5";
 constexpr const char* kReload = "M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7";
@@ -66,6 +67,7 @@ struct ConsoleView::Strip {
 
 ConsoleView::ConsoleView(app::Core& c) : core(c) {
     setOpaque(true);
+    setWantsKeyboardFocus(true);
     startTimerHz(30);
 }
 
@@ -191,6 +193,23 @@ void ConsoleView::paint(Graphics& g) {
     g.fillAll(bg);
     paintHeader(g, getLocalBounds().removeFromTop(kHeaderH));
     auto area = stripsArea();
+    if (open >= 0 && size_t(open) < strips.size()) {
+        // Compact row of every strip, then the open one's drawer.
+        auto row = area.removeFromTop(kCompactH);
+        int x = row.getX();
+        for (size_t i = 0; i < strips.size(); ++i) {
+            paintCompact(g, strips[i], {x, row.getY(), kStripW, row.getHeight()}, int(i) == open);
+            x += kStripW;
+            g.setColour(panelLine);
+            g.fillRect(x, row.getY(), 1, row.getHeight());
+            x += 1;
+        }
+        g.setColour(line);
+        g.fillRect(area.removeFromTop(1));
+        paintDrawer(g, strips[size_t(open)], area);
+        paintFooter(g, getLocalBounds().removeFromBottom(kFooterH));
+        return;
+    }
     int x = area.getX();
     bool dividerDone = false;
     for (auto& s : strips) {
@@ -429,6 +448,232 @@ int ConsoleView::problemCount() const {
     return n;
 }
 
+void ConsoleView::paintCompact(Graphics& g, Strip& s, juce::Rectangle<int> r, bool selected) {
+    if (selected) { g.setColour(navOn); g.fillRect(r); }
+    s.header = r.withTrimmedBottom(36);
+    auto c = r.reduced(12, 10);
+    auto top = c.removeFromTop(18);
+    const auto lampR = juce::Rectangle<float>(float(top.getX()), float(top.getCentreY() - 4), 8.f, 8.f);
+    if (s.muted) lamp(g, lampR, faint, false); else if (s.altered) lamp(g, lampR, altered, true, true); else lamp(g, lampR, green, true);
+    g.setFont(fonts::sans(13.f, 600));
+    g.setColour(s.muted ? faint : text);
+    g.drawFittedText(s.name, top.withTrimmedLeft(16), juce::Justification::centredLeft, 1, 0.9f);
+    auto l2 = c.removeFromTop(18);
+    g.setFont(fonts::sans(12.f));
+    g.setColour(faint);
+    const String chainLine = s.kind == Strip::System ? s.device : s.chain + u8(" · ") + String(int(s.slots.size()));
+    const String lat = s.kind == Strip::System ? String() : num(s.latencyMs, s.latencyMs < 10 ? 2 : 1);
+    g.drawFittedText(chainLine, l2.withTrimmedRight(44), juce::Justification::centredLeft, 1, 0.9f);
+    g.setFont(fonts::mono(12.f));
+    g.drawText(lat, l2, juce::Justification::centredRight);
+    // Mini meter and keys.
+    auto bottom = c.removeFromBottom(24);
+    auto keys = bottom.removeFromRight(s.listenKey ? 3 * 26 : 2 * 26);
+    auto key = [&](juce::Rectangle<int> k, const char* t, bool lit, juce::Colour on, juce::Colour onText) {
+        k = k.withTrimmedLeft(4);
+        g.setColour(lit ? on : control);
+        g.fillRoundedRectangle(k.toFloat(), 4.f);
+        g.setFont(fonts::sans(11.f, 600));
+        g.setColour(lit ? onText : dim);
+        g.drawText(t, k, juce::Justification::centred);
+    };
+    s.keyM = keys.removeFromLeft(26); key(s.keyM, "M", s.muted, text, bg);
+    s.keyB = keys.removeFromLeft(26); key(s.keyB, "B", core.bypass(), bypass, onBypass);
+    s.keyL = {};
+    if (s.listenKey) { s.keyL = keys.removeFromLeft(26); key(s.keyL, "L", s.altered, altered, onAltered); }
+    auto meter = bottom.withSizeKeepingCentre(bottom.getWidth() - 8, 6).withX(bottom.getX());
+    for (int ch = 0; ch < 2; ++ch) {
+        auto m = ch == 0 ? meter.removeFromTop(2) : meter.removeFromBottom(2);
+        g.setColour(control); g.fillRect(m);
+        g.setColour(s.muted ? fainter : text);
+        g.fillRect(m.withWidth(int(float(m.getWidth()) * meterPos(ch == 0 ? s.peakL : s.peakR))));
+    }
+    s.fader = {};
+    s.checks.clear();
+    s.add = {};
+}
+
+int ConsoleView::section(Graphics& g, juce::Rectangle<int>& area, const String& label, int height) {
+    auto r = area.removeFromTop(height);
+    g.setColour(panelLine);
+    g.fillRect(r.getX(), r.getY(), r.getWidth(), 1);
+    g.setFont(fonts::label());
+    g.setColour(faint);
+    g.drawText(label, r.getX(), r.getY() + 14, kLabelW, 16, juce::Justification::centredLeft);
+    return r.getX() + kLabelW;
+}
+
+void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) {
+    const bool bypassed = core.bypass();
+    area = area.reduced(40, 24);
+    drawerChecks.clear();
+    drawerNames.clear();
+    listenHits.clear();
+    // Header: label line, title, latency on the right, × in the corner.
+    drawerClose = area.withSize(24, 24).withX(area.getRight() - 24);
+    icon(g, icons::close, drawerClose.reduced(4).toFloat(), dim, 2.f);
+    auto head = area.removeFromTop(84).withTrimmedRight(40);
+    const String kind = s.kind == Strip::Input ? tr("input_6c2d") : s.kind == Strip::System ? tr("input_6c2d") : tr("output_2f6b");
+    g.setFont(fonts::label());
+    g.setColour(faint);
+    g.drawText(kind + u8(" · ") + s.device, head.getX(), head.getY(), head.getWidth() - 200, 16, juce::Justification::centredLeft);
+    g.setFont(fonts::sans(32.f, 700));
+    g.setColour(text);
+    g.drawFittedText(s.name, head.getX(), head.getY() + 22, head.getWidth() - 200, 40, juce::Justification::centredLeft, 1, 0.9f);
+    if (s.kind != Strip::System) {
+        auto lat = head.removeFromRight(180);
+        g.setFont(fonts::label());
+        g.setColour(faint);
+        g.drawText(tr("latency_1b5e"), lat.withHeight(16), juce::Justification::centredRight);
+        const String n = num(s.latencyMs, s.latencyMs < 10 ? 2 : 1);
+        g.setFont(fonts::mono(36.f, 300));
+        g.setColour(bypassed ? bypass : text);
+        const int w = textWidth(g.getCurrentFont(), n);
+        auto numR = lat.withTrimmedTop(20).withHeight(44).withTrimmedRight(28);
+        g.drawText(n, numR, juce::Justification::centredRight);
+        for (int dx = 0; dx < w; dx += 4) g.fillRect(numR.getRight() - w + dx, numR.getBottom() + 1, 2, 1);
+        g.setFont(fonts::sans(13.f));
+        g.setColour(faint);
+        g.drawText("ms", lat.withTrimmedTop(20).withHeight(44), juce::Justification::centredRight);
+    }
+    // Mute and Bypass.
+    {
+        auto row = area.removeFromTop(44).withHeight(28);
+        auto button = [&](juce::Rectangle<int> b, const String& t, bool lit, juce::Colour on, juce::Colour onText) {
+            g.setColour(lit ? on : control);
+            g.fillRoundedRectangle(b.toFloat(), 4.f);
+            g.setFont(fonts::sans(13.f, 500));
+            g.setColour(lit ? onText : text);
+            g.drawText(t, b, juce::Justification::centred);
+        };
+        drawerMute = row.removeFromLeft(84);
+        button(drawerMute, tr("mute_3d6a"), s.muted, text, bg);
+        row.removeFromLeft(8);
+        drawerBypass = row.removeFromLeft(96);
+        button(drawerBypass, bypassed ? tr("bypassed_4d19") : tr("bypass_0a5c"), bypassed, bypass, onBypass);
+    }
+    // Sections by endpoint kind.
+    auto rowLine = [&](int x, int y, int w) { g.setColour(panelLine); g.fillRect(x, y, w, 1); };
+    if (s.kind == Strip::System) {
+        const auto rows = core.appRows();
+        const int h = 48 + int(rows.size()) * kRowH;
+        const int x = section(g, area, tr("apps_b71c"), h);
+        int y = area.getY() - h + 6;
+        const auto appKeys = rows;
+        for (auto& a : rows) {
+            const bool chain = !core.appSlots(a.key).empty();
+            icon(g, icons::chevron, juce::Rectangle<float>(float(x), float(y + 13), 12.f, 12.f).withX(float(x)), chain ? accent : fainter, 2.f);
+            drawAppIcon(g, a.bundleID, a.name, juce::Rectangle<float>(float(x + 22), float(y + 8), 22.f, 22.f));
+            g.setFont(fonts::sans(14.f, 500));
+            g.setColour(a.playing ? text : faint);
+            g.drawText(a.name, x + 54, y, 220, kRowH - 2, juce::Justification::centredLeft);
+            g.setFont(fonts::mono(13.f));
+            g.setColour(dim);
+            g.drawText(fmtGain(a.gainDb, a.muted), area.getRight() - 120, y, 120, kRowH - 2, juce::Justification::centredRight);
+            if (chain) {
+                g.setFont(fonts::sans(12.f));
+                g.setColour(faint);
+                g.drawText(String(int(core.appSlots(a.key).size())) + " " + tr("plug_ins_4a10"), x + 280, y, 160, kRowH - 2, juce::Justification::centredLeft);
+            }
+            y += kRowH;
+            rowLine(x, y, area.getRight() - x);
+        }
+    } else {
+        const String from = s.kind == Strip::Input ? tr("source_8e57") : tr("from_5a3c");
+        const int x = section(g, area, from, 48);
+        g.setFont(fonts::sans(14.f, 500));
+        g.setColour(text);
+        g.drawText(s.kind == Strip::Input ? s.device : tr("system_5f1a"), x, area.getY() - 48, 300, 44, juce::Justification::centredLeft);
+    }
+    // Chain: Plug-in | ms | smp.
+    if (s.kind != Strip::System) {
+        const int h = 56 + int(s.slots.size()) * kRowH + kRowH;
+        auto chainArea = area.withHeight(h);
+        const int x = section(g, area, tr("chain_7d22"), h);
+        const auto info = core.deviceInfo();
+        const double rate = info.sampleRate > 0 ? info.sampleRate : 48000.0;
+        g.setFont(fonts::sans(13.f, 500));
+        g.setColour(text);
+        g.drawText(s.chain, chainArea.getX(), chainArea.getY() + 32, kLabelW - 12, 18, juce::Justification::centredLeft);
+        int y = chainArea.getY() + 8;
+        g.setFont(fonts::label());
+        g.setColour(faint);
+        g.drawText(tr("plug_in_1e9c"), x + 28, y, 200, 16, juce::Justification::centredLeft);
+        g.drawText("ms", chainArea.getRight() - 150, y, 60, 16, juce::Justification::centredRight);
+        g.drawText("smp", chainArea.getRight() - 80, y, 60, 16, juce::Justification::centredRight);
+        y += 24;
+        if (bypassed) g.setOpacity(0.5f);
+        for (auto& v : s.slots) {
+            rowLine(x, y, chainArea.getRight() - x);
+            auto mark = juce::Rectangle<int>(x, y, 24, kRowH);
+            if (v.failed) {
+                g.setColour(dangerBg);
+                g.fillRect(x, y + 1, chainArea.getRight() - x, kRowH - 1);
+                icon(g, kReload, mark.withSizeKeepingCentre(14, 14).toFloat(), danger, 2.f);
+            } else if (v.active) {
+                icon(g, kCheck, mark.withSizeKeepingCentre(16, 16).toFloat(), accent, 2.4f);
+            }
+            drawerChecks.push_back({v.id, mark});
+            g.setFont(fonts::sans(14.f, 500));
+            g.setColour(v.failed ? danger : v.active ? text : fainter);
+            const String nm = u8(v.name);
+            const int nw = textWidth(g.getCurrentFont(), nm);
+            g.drawText(nm, x + 28, y, nw + 2, kRowH, juce::Justification::centredLeft);
+            drawerNames.push_back({v.id, {x + 28, y, nw, kRowH}});
+            g.setFont(fonts::sans(12.f));
+            g.setColour(faint);
+            g.drawText(v.failed ? tr("plug_in_error_6f31") : u8(v.maker) + u8(" · ") + u8(v.format), x + 40 + nw, y, 260, kRowH, juce::Justification::centredLeft);
+            g.setFont(fonts::mono(13.f));
+            g.setColour(dim);
+            g.drawText(num(1000.0 * v.latency / rate, 2), chainArea.getRight() - 150, y, 60, kRowH, juce::Justification::centredRight);
+            g.drawText(String(v.latency), chainArea.getRight() - 80, y, 60, kRowH, juce::Justification::centredRight);
+            icon(g, icons::more, juce::Rectangle<float>(float(chainArea.getRight() - 16), float(y + 13), 14.f, 14.f), faint, 2.f);
+            y += kRowH;
+        }
+        g.setOpacity(1.f);
+        rowLine(x, y, chainArea.getRight() - x);
+        g.setFont(fonts::sans(14.f, 500));
+        g.setColour(accent);
+        const String addT = "+ " + tr("add_plug_in_a669");
+        drawerAdd = {x, y, textWidth(g.getCurrentFont(), addT) + 8, kRowH};
+        g.drawText(addT, drawerAdd, juce::Justification::centredLeft);
+    }
+    // Listen (outputs): two segmented controls, always visible.
+    if (s.listenKey) {
+        const int x = section(g, area, tr("listen_3e88"), 56);
+        const int y = area.getY() - 56 + 12;
+        auto segs = [&](int sx, std::initializer_list<std::pair<const char*, String>> items, const String& current) {
+            g.setFont(fonts::sans(13.f, 500));
+            for (auto& [name, label] : items) {
+                const int w = textWidth(g.getCurrentFont(), label) + 24;
+                juce::Rectangle<int> b(sx, y, w, 28);
+                const bool on = current == name;
+                g.setColour(on ? (String(name).isEmpty() ? control : altered) : bg);
+                g.fillRect(b);
+                g.setColour(line);
+                g.drawRect(b, 1);
+                g.setColour(on && String(name).isNotEmpty() ? onAltered : on ? text : dim);
+                g.drawText(label, b, juce::Justification::centred);
+                listenHits.push_back({String(name).isEmpty() ? (sx == x ? String("stereo") : String("full")) : String(name), b});
+                sx += w - 1;
+            }
+            return sx;
+        };
+        int sx = segs(x, {{"", tr("stereo_19a2")}, {"mono", tr("mono_2c8b")}, {"side", tr("side_5b07")}, {"left", tr("left_8d1f")}, {"right", tr("right_0e4c")}}, core.monitorChannel());
+        segs(sx + 16, {{"", tr("full_4f63")}, {"lows", tr("lows_7a30")}, {"lowmids", tr("low_mids_2d95")}, {"mids", tr("mids_6c48")}, {"highs", tr("highs_9b12")}}, core.monitorBand());
+    }
+}
+
+void ConsoleView::openDrawer(int strip) {
+    open = strip;
+    rebuild();
+}
+
+bool ConsoleView::keyPressed(const juce::KeyPress& k) {
+    if (k == juce::KeyPress::escapeKey && open >= 0) { openDrawer(-1); return true; }
+    return false;
+}
+
 // ------------------------------------------------------------------ interaction
 
 void ConsoleView::mouseDown(const juce::MouseEvent& e) {
@@ -437,6 +682,32 @@ void ConsoleView::mouseDown(const juce::MouseEvent& e) {
     if (bypassButton.contains(p)) { core.setBypass(!core.bypass()); repaint(); return; }
     if (settingsButton.contains(p)) { if (onSettings) onSettings(); return; }
     if (scenePicker.contains(p)) { showSceneMenu(); return; }
+    if (open >= 0 && size_t(open) < strips.size()) {
+        auto& s = strips[size_t(open)];
+        if (drawerClose.contains(p)) { openDrawer(-1); return; }
+        if (drawerMute.contains(p)) { toggleMute(s); return; }
+        if (drawerBypass.contains(p)) { core.setBypass(!core.bypass()); repaint(); return; }
+        if (drawerAdd.contains(p)) { if (onAddPlugin) onAddPlugin(s.key); return; }
+        for (auto& [id, r] : drawerChecks)
+            if (r.contains(p)) {
+                bool failed = false;
+                for (auto& v : s.slots) failed = failed || (v.id == id && v.failed);
+                if (failed) core.retrySlot(id); else core.toggleActive(id);
+                rebuild();
+                return;
+            }
+        for (auto& [id, r] : drawerNames)
+            if (r.contains(p)) { core.openEditor(id); return; }
+        for (auto& [name, r] : listenHits)
+            if (r.contains(p)) {
+                const bool channel = name == "stereo" || name == "mono" || name == "side" || name == "left" || name == "right";
+                const String cur = channel ? core.monitorChannel() : core.monitorBand();
+                if (name == "stereo" || name == "full") { if (cur.isNotEmpty()) core.toggleMonitor(cur); }
+                else if (cur != name) core.toggleMonitor(name);
+                rebuild();
+                return;
+            }
+    }
     for (size_t i = 0; i < strips.size(); ++i) {
         auto& s = strips[i];
         for (auto& [id, r] : s.checks)
@@ -450,8 +721,8 @@ void ConsoleView::mouseDown(const juce::MouseEvent& e) {
         if (s.add.contains(p)) { if (onAddPlugin) onAddPlugin(s.key); return; }
         if (s.keyM.contains(p)) { toggleMute(s); return; }
         if (s.keyB.contains(p)) { core.setBypass(!core.bypass()); repaint(); return; }
-        if (s.keyL.contains(p)) { if (s.altered) core.toggleMonitor("off"); else if (onOpen) onOpen(int(i)); return; }
-        if (s.header.contains(p)) { if (onOpen) onOpen(int(i)); return; }
+        if (s.keyL.contains(p)) { if (s.altered) core.toggleMonitor("off"); else openDrawer(int(i)); return; }
+        if (s.header.contains(p)) { openDrawer(open == int(i) ? -1 : int(i)); if (onOpen) onOpen(int(i)); return; }
         if (s.fader.contains(p) && s.hasFader) { dragStrip = int(i); mouseDrag(e); return; }
     }
 }

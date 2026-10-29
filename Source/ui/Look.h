@@ -54,6 +54,7 @@ inline constexpr const char* speakerOff = "M11 5 6 9H3v6h3l5 4V5zM16 9l5 6M21 9l
 inline constexpr const char* power = "M12 3v8M6.3 7.5a8 8 0 1 0 11.4 0";
 inline constexpr const char* sliders = "M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M14 6a2 2 0 1 0 4 0a2 2 0 1 0-4 0M8 12a2 2 0 1 0 4 0a2 2 0 1 0-4 0M16 18a2 2 0 1 0 4 0a2 2 0 1 0-4 0";
 inline constexpr const char* info = "M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18M12 11v5M12 8h.01";
+inline constexpr const char* more = "M5 12h.01M12 12h.01M19 12h.01";
 inline constexpr const char* close = "M6 6l12 12M18 6 6 18";
 inline constexpr const char* search = "M11 4a7 7 0 1 0 0 14a7 7 0 1 0 0-14M20 20l-3.5-3.5";
 inline constexpr const char* pulse = "M3 12h3l3-7 4 14 3-7h5";

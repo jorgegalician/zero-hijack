@@ -92,6 +92,8 @@ public:
     bool preview = false;                                           // offline render: demo levels
     void rebuild();                                                 // re-read the endpoints from Core
     void timerTick() { timerCallback(); }                           // offline render: advance the meters
+    void openDrawer(int strip);                                     // -1 closes it (×, Esc)
+    bool keyPressed(const juce::KeyPress&) override;
     void paint(juce::Graphics&) override;
     void resized() override;
     void mouseDown(const juce::MouseEvent&) override;
@@ -105,6 +107,9 @@ private:
     void paintHeader(juce::Graphics&, juce::Rectangle<int>);
     void paintStrip(juce::Graphics&, Strip&, juce::Rectangle<int>);
     void paintFooter(juce::Graphics&, juce::Rectangle<int>);
+    void paintCompact(juce::Graphics&, Strip&, juce::Rectangle<int>, bool selected);
+    void paintDrawer(juce::Graphics&, Strip&, juce::Rectangle<int>);
+    int section(juce::Graphics&, juce::Rectangle<int>& area, const juce::String& label, int height);   // label column + hairline; returns content x
     int problemCount() const;
     void toggleMute(Strip&);
     void showSceneMenu();
@@ -113,6 +118,10 @@ private:
     std::vector<Strip> strips;
     juce::Rectangle<int> scenePicker, bypassButton, settingsButton, addInput, addOutput;
     int dragStrip = -1;
+    int open = -1;   // strip whose drawer is open
+    juce::Rectangle<int> drawerClose, drawerMute, drawerBypass, drawerAdd;
+    std::vector<std::pair<juce::String, juce::Rectangle<int>>> listenHits;   // monitor name → segment
+    std::vector<std::pair<int, juce::Rectangle<int>>> drawerChecks, drawerNames;   // slot id → check mark / name
     int ticks = 0;
 };
 

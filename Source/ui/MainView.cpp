@@ -2216,6 +2216,12 @@ void MainWindow::snapshot(const juce::File& dir) {
         console.setSize(1100, 800);
         for (int i = 0; i < 12; ++i) console.timerTick();
         write(console, "1c-console");
+        console.openDrawer(2);
+        write(console, "1d-drawer-output");
+        console.openDrawer(1);
+        write(console, "1e-drawer-input");
+        console.openDrawer(0);
+        write(console, "1f-drawer-system");
     }
     {   // the total latency's hover card, with demo figures
         LatencyDetail card;
