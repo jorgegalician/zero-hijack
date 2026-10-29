@@ -80,7 +80,7 @@ void ConsoleView::rebuild() {
     const auto info = core.deviceInfo();
     const double rate = info.sampleRate > 0 ? info.sampleRate : 48000.0;
     auto ms = [&](int samples) { return 1000.0 * double(samples) / rate; };
-    const int base = int(info.bufferFrames) + int(info.safetyOffset) + int(info.latency);
+    const int base = int(info.bufferFrames) + int(info.safetyOffset) + int(info.latency) + int(info.streamLatency) + (core.isPreview() ? 72 : int(core.engine().driverAddedFrames()));   // same total as the latency card
     std::vector<Strip> next;
 
     // System: every app playing through Zero Hijack. Its chain is the per-app chains; the strip shows the app count.
