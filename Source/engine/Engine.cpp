@@ -1197,18 +1197,31 @@ void Engine::process(AudioBufferList* out, const AudioTimeStamp* outTime) {
         for (int f = 0; f < frames; ++f) { mainL_[size_t(f)] += laneL_[size_t(f)]; mainR_[size_t(f)] += laneR_[size_t(f)]; }
     }
 
-    // Hardware inputs, each through its own chain; the ones routed to the mix join it here, after the apps.
+    // Hardware inputs, each through its own chain; the ones routed to the mix join it here, after the apps, and the ones
+    // routed to the virtual mic are summed into the driver's mic ring at this cycle's sample numbers.
+    bool micWritten = false;
     if (chain)
         for (const InputPath& in : chain->inputs) {
             if (!in.source) continue;
             in.source->pull(pathL_.data(), pathR_.data(), frames);
             runSlots(in.slots, pathL_.data(), pathR_.data(), frames, bypass);
-            if (in.muted || !in.toMix) continue;
-            for (int f = 0; f < frames; ++f) {
-                mainL_[size_t(f)] += pathL_[size_t(f)] * in.gain;
-                mainR_[size_t(f)] += pathR_[size_t(f)] * in.gain;
+            if (in.muted) continue;
+            if (in.toMix)
+                for (int f = 0; f < frames; ++f) {
+                    mainL_[size_t(f)] += pathL_[size_t(f)] * in.gain;
+                    mainR_[size_t(f)] += pathR_[size_t(f)] * in.gain;
+                }
+            if (in.toMic) {
+                for (int f = 0; f < frames; ++f) {
+                    float* dst = &b->mic[size_t(uint32_t(start + f) & mask) * shared::kChannels];
+                    const float l = pathL_[size_t(f)] * in.gain, r = pathR_[size_t(f)] * in.gain;
+                    dst[0] = micWritten ? dst[0] + l : l;
+                    dst[1] = micWritten ? dst[1] + r : r;
+                }
+                micWritten = true;
             }
         }
+    if (micWritten) b->micWriteEnd.store(start + frames, std::memory_order_release);
 
     const float pkL = peakOf(rawL_.data(), frames), pkR = peakOf(rawR_.data(), frames);
     raise(meters_.inL, pkL);

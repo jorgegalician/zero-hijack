@@ -123,12 +123,12 @@ public:
     static bool isOutputOwner(const juce::String& owner) { return owner.startsWith("out:"); }
 
     // ---- input paths: hardware inputs, each with its own chain, optionally joining the mix. Owner key inputOwner(name).
-    struct InputView { juce::String name, deviceUID; int channel = 0; float gainDb = 0.f; bool muted = false, toMix = false, live = false; int latency = 0; };
+    struct InputView { juce::String name, deviceUID; int channel = 0; float gainDb = 0.f; bool muted = false, toMix = false, live = false; int latency = 0; bool toMic = false; };
     std::vector<InputView> inputPaths() const;
     std::vector<SlotView> inputSlots(const juce::String& name) const { return appSlots(inputOwner(name)); }
     bool addInputPath(const juce::String& name, const juce::String& deviceUID, int channel);   // false when the name is taken
     void removeInputPath(const juce::String& name);
-    void setInputPath(const juce::String& name, float gainDb, bool muted, bool toMix);
+    void setInputPath(const juce::String& name, float gainDb, bool muted, bool toMix, bool toMic);
     static juce::String inputOwner(const juce::String& name) { return "in:" + name; }
     static bool isInputOwner(const juce::String& owner) { return owner.startsWith("in:"); }
 
@@ -368,7 +368,7 @@ private:
     };
     void reopenOutputSides();   // message thread: after the engine (re)starts
     struct InputPathState {
-        juce::String name, deviceUID; int channel = 0; float gainDb = 0.f; bool muted = false, toMix = false;
+        juce::String name, deviceUID; int channel = 0; float gainDb = 0.f; bool muted = false, toMix = false, toMic = true;
         std::vector<engine::SlotPtr> slots;
         std::shared_ptr<engine::SideInput> source;   // open while the engine runs
     };

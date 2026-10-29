@@ -12,7 +12,7 @@ namespace zh::shared {
 
 inline constexpr const char* kServiceName = "com.zerohijack.driver";
 inline constexpr uint32_t kMagic = 0x5A485342;          // 'ZHSB'
-inline constexpr uint32_t kVersion = 8;
+inline constexpr uint32_t kVersion = 9;
 inline constexpr uint32_t kRingFrames = 1u << 15;       // power of two
 inline constexpr uint32_t kChannels = 2;
 inline constexpr uint32_t kMaxClients = 64;             // per-process gain and level tables
@@ -75,6 +75,11 @@ struct alignas(128) Block {
     // --- written by the driver: an app with a chain of its own plays here instead of into the mix, at the same sample
     // numbers as the ring (valid up to writeEnd), so the app can run its chain and add it to the mix.
     alignas(128) float lanes[kMaxLanes][kRingFrames * kChannels];
+
+    // --- written by the app: the processed inputs the device's input stream plays to apps (the virtual mic), at the
+    // same sample numbers as the ring; valid in [micWriteEnd - kRingFrames, micWriteEnd).
+    alignas(128) std::atomic<int64_t> micWriteEnd;
+    alignas(128) float mic[kRingFrames * kChannels];
 };
 
 // Attach message: the app sends one complex message with the memory entry and a reply port; size 0 and a null port

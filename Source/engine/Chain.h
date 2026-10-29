@@ -108,6 +108,7 @@ struct InputPath {
     std::vector<SlotPtr> slots;
     float gain = 1.f;
     bool toMix = false;
+    bool toMic = false;   // also plays into the virtual mic (the driver's input stream)
     bool muted = false;
 };
 

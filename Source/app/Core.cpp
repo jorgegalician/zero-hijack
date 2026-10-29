@@ -623,7 +623,7 @@ void Core::rebuildChainFrom(std::vector<SlotPtr> slots) {
         for (auto& o : outputs_)
             fresh->outputs.push_back({o.pair, o.slots, juce::Decibels::decibelsToGain(o.gainDb), o.muted, o.side});
         for (auto& i : inputs_)
-            fresh->inputs.push_back({i.source, i.slots, juce::Decibels::decibelsToGain(i.gainDb), i.toMix, i.muted});
+            fresh->inputs.push_back({i.source, i.slots, juce::Decibels::decibelsToGain(i.gainDb), i.toMix, i.toMic, i.muted});
         chain_ = fresh;
     }
     engine_.publishChain(fresh);
@@ -953,7 +953,7 @@ std::vector<Core::InputView> Core::inputPaths() const {
     for (auto& i : inputs_) {
         int latency = 0;
         for (auto& s : i.slots) if (s->wantActive.load()) latency += s->latency.load();
-        v.push_back({i.name, i.deviceUID, i.channel, i.gainDb, i.muted, i.toMix, i.source != nullptr, latency});
+        v.push_back({i.name, i.deviceUID, i.channel, i.gainDb, i.muted, i.toMix, i.source != nullptr, latency, i.toMic});
     }
     return v;
 }
@@ -982,7 +982,7 @@ void Core::removeInputPath(const juce::String& name) {
     rebuildChainFrom(std::move(master));
 }
 
-void Core::setInputPath(const juce::String& name, float gainDb, bool muted, bool toMix) {
+void Core::setInputPath(const juce::String& name, float gainDb, bool muted, bool toMix, bool toMic) {
     std::vector<SlotPtr> master;
     {
         juce::ScopedLock sl(lock_);
@@ -991,6 +991,7 @@ void Core::setInputPath(const juce::String& name, float gainDb, bool muted, bool
         i->gainDb = gainDb;
         i->muted = muted;
         i->toMix = toMix;
+        i->toMic = toMic;
         master = chain_->slots;
     }
     rebuildChainFrom(std::move(master));
@@ -2000,6 +2001,7 @@ void Core::saveState() {
             o->setProperty("gainDb", in.gainDb);
             o->setProperty("muted", in.muted);
             o->setProperty("toMix", in.toMix);
+            o->setProperty("toMic", in.toMic);
             ins.add(juce::var(o.get()));
         }
         root->setProperty("inputs", ins);
@@ -2115,6 +2117,7 @@ void Core::loadState() {
                 in.gainDb = float(double(a["gainDb"]));
                 in.muted = bool(a["muted"]);
                 in.toMix = bool(a["toMix"]);
+                in.toMic = a.hasProperty("toMic") ? bool(a["toMic"]) : true;
                 inputs_.push_back(std::move(in));
             }
 

@@ -27,7 +27,7 @@ using namespace zh::shared;
 
 namespace {
 
-enum : AudioObjectID { kObjPlugIn = kAudioObjectPlugInObject, kObjDevice = 2, kObjStream = 3, kObjVolume = 4, kObjMute = 5 };
+enum : AudioObjectID { kObjPlugIn = kAudioObjectPlugInObject, kObjDevice = 2, kObjStream = 3, kObjVolume = 4, kObjMute = 5, kObjInStream = 6 };
 
 // Output volume and mute, so macOS' volume keys and menu-bar slider work while Zero Hijack is the system output.
 // The driver only stores them; the app applies the gain after the plugin chain.
@@ -435,9 +435,13 @@ OSStatus getProperty(AudioObjectID obj, const AudioObjectPropertyAddress* a, UIn
         case kAudioObjectPropertyName: return out.string(CFSTR("Zero Hijack"));
         case kAudioObjectPropertyManufacturer: return out.string(CFSTR("Zero Hijack"));
         case kAudioObjectPropertyOwnedObjects: {
-            if (a->mScope == kAudioObjectPropertyScopeInput) return out.array<AudioObjectID>(nullptr, 0);
-            AudioObjectID owned[3] = {kObjStream, kObjVolume, kObjMute};
-            return out.array(owned, 3);
+            if (a->mScope == kAudioObjectPropertyScopeInput) { AudioObjectID s = kObjInStream; return out.array(&s, 1); }
+            if (a->mScope == kAudioObjectPropertyScopeOutput) {
+                AudioObjectID owned[3] = {kObjStream, kObjVolume, kObjMute};
+                return out.array(owned, 3);
+            }
+            AudioObjectID owned[4] = {kObjStream, kObjInStream, kObjVolume, kObjMute};
+            return out.array(owned, 4);
         }
         case kAudioDevicePropertyDeviceUID: return out.string(CFSTR("com.zerohijack.device"));
         case kAudioDevicePropertyModelUID: return out.string(CFSTR("com.zerohijack.device.model"));
@@ -458,9 +462,10 @@ OSStatus getProperty(AudioObjectID obj, const AudioObjectPropertyAddress* a, UIn
         case kAudioDevicePropertyDeviceCanBeDefaultSystemDevice: return out.value<UInt32>(1);
         case kAudioDevicePropertyLatency: return out.value<UInt32>(0);
         case kAudioDevicePropertyStreams: {
-            if (a->mScope == kAudioObjectPropertyScopeInput) return out.array<AudioObjectID>(nullptr, 0);
-            AudioObjectID s = kObjStream;
-            return out.array(&s, 1);
+            if (a->mScope == kAudioObjectPropertyScopeInput) { AudioObjectID s = kObjInStream; return out.array(&s, 1); }
+            if (a->mScope == kAudioObjectPropertyScopeOutput) { AudioObjectID s = kObjStream; return out.array(&s, 1); }
+            AudioObjectID s[2] = {kObjStream, kObjInStream};
+            return out.array(s, 2);
         }
         case kAudioObjectPropertyControlList: {
             AudioObjectID controls[2] = {kObjVolume, kObjMute};
@@ -529,14 +534,16 @@ OSStatus getProperty(AudioObjectID obj, const AudioObjectPropertyAddress* a, UIn
         }
         break;
     case kObjStream:
+    case kObjInStream:
         switch (sel) {
         case kAudioObjectPropertyBaseClass: return out.value<AudioClassID>(kAudioObjectClassID);
         case kAudioObjectPropertyClass: return out.value<AudioClassID>(kAudioStreamClassID);
         case kAudioObjectPropertyOwner: return out.value<AudioObjectID>(kObjDevice);
         case kAudioObjectPropertyOwnedObjects: return out.array<AudioObjectID>(nullptr, 0);
         case kAudioStreamPropertyIsActive: return out.value<UInt32>(1);
-        case kAudioStreamPropertyDirection: return out.value<UInt32>(0);   // output
-        case kAudioStreamPropertyTerminalType: return out.value<UInt32>(kAudioStreamTerminalTypeLine);
+        case kAudioStreamPropertyDirection: return out.value<UInt32>(obj == kObjInStream ? 1 : 0);   // 1 input: the virtual mic
+        case kAudioStreamPropertyTerminalType:
+            return out.value<UInt32>(obj == kObjInStream ? kAudioStreamTerminalTypeMicrophone : kAudioStreamTerminalTypeLine);
         case kAudioStreamPropertyStartingChannel: return out.value<UInt32>(1);
         case kAudioStreamPropertyLatency: return out.value<UInt32>(0);
         case kAudioStreamPropertyVirtualFormat:
@@ -719,7 +726,7 @@ OSStatus SetPropertyData(AudioServerPlugInDriverRef, AudioObjectID obj, pid_t, c
     if (obj == kObjDevice && a->mSelector == kAudioDevicePropertyNominalSampleRate) {
         if (size != sizeof(Float64)) return kAudioHardwareBadPropertySizeError;
         want = *static_cast<const Float64*>(data);
-    } else if (obj == kObjStream &&
+    } else if ((obj == kObjStream || obj == kObjInStream) &&
                (a->mSelector == kAudioStreamPropertyVirtualFormat || a->mSelector == kAudioStreamPropertyPhysicalFormat)) {
         if (size != sizeof(AudioStreamBasicDescription)) return kAudioHardwareBadPropertySizeError;
         const auto* f = static_cast<const AudioStreamBasicDescription*>(data);
@@ -826,7 +833,8 @@ OSStatus GetZeroTimeStamp(AudioServerPlugInDriverRef, AudioObjectID dev, UInt32,
 
 OSStatus WillDoIOOperation(AudioServerPlugInDriverRef, AudioObjectID, UInt32, UInt32 op, Boolean* willDo,
                            Boolean* inPlace) {
-    *willDo = op == kAudioServerPlugInIOOperationWriteMix || op == kAudioServerPlugInIOOperationProcessOutput;
+    *willDo = op == kAudioServerPlugInIOOperationWriteMix || op == kAudioServerPlugInIOOperationProcessOutput ||
+              op == kAudioServerPlugInIOOperationReadInput;
     *inPlace = true;
     return kAudioHardwareNoError;
 }
@@ -951,6 +959,21 @@ OSStatus DoIOOperation(AudioServerPlugInDriverRef, AudioObjectID, AudioObjectID,
     if (!b || !main) return kAudioHardwareNoError;
     if (op == kAudioServerPlugInIOOperationProcessOutput) {
         processClient(b, clientID, static_cast<float*>(main), frames, info);
+        return kAudioHardwareNoError;
+    }
+    if (op == kAudioServerPlugInIOOperationReadInput) {
+        // The virtual mic: what the app wrote at these sample numbers, silence where it has not (or no longer holds it).
+        auto* dst = static_cast<float*>(main);
+        std::memset(dst, 0, size_t(frames) * kChannels * sizeof(float));
+        if (!info || !std::isfinite(info->mInputTime.mSampleTime)) return kAudioHardwareNoError;
+        const int64_t start = int64_t(info->mInputTime.mSampleTime);
+        const int64_t end = b->micWriteEnd.load(std::memory_order_acquire);
+        const int64_t lo = std::max(start, end - int64_t(kRingFrames)), hi = std::min(start + int64_t(frames), end);
+        const uint32_t mask = kRingFrames - 1;
+        for (int64_t s = lo; s < hi; ++s) {
+            const float* src = &b->mic[size_t(uint32_t(s) & mask) * kChannels];
+            for (UInt32 ch = 0; ch < kChannels; ++ch) dst[size_t(s - start) * kChannels + ch] = src[ch];
+        }
         return kAudioHardwareNoError;
     }
     if (op != kAudioServerPlugInIOOperationWriteMix) return kAudioHardwareNoError;
