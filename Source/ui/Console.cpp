@@ -19,6 +19,7 @@ namespace {
 constexpr int kCompactH = 88, kLabelW = 110, kRowH = 40;
 constexpr int kHeaderH = 44, kFooterH = 26, kStripW = 176, kAddW = 44, kSlotH = 28, kSlots = 4;
 constexpr const char* kCheck = "M5 12.5l4.5 4.5L19 7.5";
+constexpr const char* kTrash = "M4 7h16M10 11v6M14 11v6M5 7l1 13h12l1-13M9 7V4h6v3";
 constexpr const char* kReload = "M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7";
 constexpr const char* kGear = "M12 9a3 3 0 1 0 0 6a3 3 0 1 0 0-6M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z";
 
@@ -525,6 +526,7 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
     area = area.reduced(40, 24);
     drawerChecks.clear();
     drawerNames.clear();
+    drawerMore.clear();
     listenHits.clear();
     // Header: label line, title, latency on the right, × in the corner.
     drawerClose = area.withSize(24, 24).withX(area.getRight() - 24);
@@ -687,7 +689,8 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
             g.setColour(dim);
             g.drawText(num(1000.0 * v.latency / rate, 2), chainArea.getRight() - 150, y, 60, kRowH, juce::Justification::centredRight);
             g.drawText(String(v.latency), chainArea.getRight() - 80, y, 60, kRowH, juce::Justification::centredRight);
-            icon(g, icons::more, juce::Rectangle<float>(float(chainArea.getRight() - 16), float(y + 13), 14.f, 14.f), faint, 2.f);
+            icon(g, v.failed ? kTrash : icons::more, juce::Rectangle<float>(float(chainArea.getRight() - 16), float(y + 13), 14.f, 14.f), v.failed ? danger : faint, v.failed ? 1.8f : 2.f);
+            drawerMore.push_back({v.id, {chainArea.getRight() - 22, y, 26, kRowH}});
             y += kRowH;
         }
         g.setOpacity(1.f);
@@ -914,6 +917,7 @@ void ConsoleView::paintMini(Graphics& g) {
     }
     drawerChecks.clear();
     drawerNames.clear();
+    drawerMore.clear();
     drawerAdd = drawerClose = {};
     if (!selected) return;
     // The selected strip's chain.
@@ -942,7 +946,9 @@ void ConsoleView::paintMini(Graphics& g) {
         if (v.failed) icon(g, kReload, mark.withSizeKeepingCentre(13, 13).toFloat(), danger, 2.f);
         else if (v.active) icon(g, kCheck, mark.withSizeKeepingCentre(14, 14).toFloat(), accent, 2.4f);
         drawerChecks.push_back({v.id, mark});
-        icon(g, icons::more, row.removeFromRight(18).withSizeKeepingCentre(14, 14).toFloat(), faint, 2.f);
+        auto more = row.removeFromRight(18);
+        icon(g, icons::more, more.withSizeKeepingCentre(14, 14).toFloat(), faint, 2.f);
+        drawerMore.push_back({v.id, more});
         g.setFont(fonts::mono(12.f));
         g.setColour(dim);
         g.drawText(num(1000.0 * v.latency / rate, 2), row.removeFromRight(56), juce::Justification::centredRight);
@@ -1054,6 +1060,13 @@ void ConsoleView::mouseDown(const juce::MouseEvent& e) {
                 for (auto& v : s.slots) failed = failed || (v.id == id && v.failed);
                 if (failed) core.retrySlot(id); else core.toggleActive(id);
                 rebuild();
+                return;
+            }
+        for (auto& [id, r] : drawerMore)
+            if (r.contains(p)) {
+                bool failed = false;
+                for (auto& v : s.slots) failed = failed || (v.id == id && v.failed);
+                if (failed) { core.removeSlot(id); rebuild(); } else showSlotMenu(id, r);   // a failed row's trash removes it at once
                 return;
             }
         for (auto& [id, r] : drawerNames)
@@ -1195,6 +1208,20 @@ void ConsoleView::showAddInputMenu() {
                         core.addInputPath(name, p.uid, p.channel, p.mono);
                         rebuild();
                     });
+}
+
+void ConsoleView::showSlotMenu(int id, juce::Rectangle<int> at) {
+    juce::PopupMenu m;
+    m.addItem(1, tr("move_up_aff4"));
+    m.addItem(2, tr("move_down_98ff"));
+    m.addSeparator();
+    m.addItem(3, tr("remove_from_chain_e896"));
+    m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this).withTargetScreenArea(localAreaToGlobal(at)), [this, id](int r) {
+        if (r == 1) core.moveSlot(id, -1);
+        else if (r == 2) core.moveSlot(id, 1);
+        else if (r == 3) core.removeSlot(id);
+        rebuild();
+    });
 }
 
 void ConsoleView::showSceneMenu() {
