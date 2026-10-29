@@ -6,16 +6,18 @@ namespace zh::ui {
 
 // Colour tokens of the design system ("Sistema visual" board).
 namespace pal {
-inline juce::Colour bg{0xff0e1013}, bar{0xff111317}, panel{0xff121418}, control{0xff1a1d22}, slot{0xff171a1f};
-inline juce::Colour well{0xff0a0b0d}, track{0xff262a31}, meterBg{0xff1a1e24}, navOn{0xff1f242b};
-inline juce::Colour edge{0xff1c2026}, panelLine{0xff1e2228}, line{0xff23272e}, ctlLine{0xff2a2f37}, slotLine{0xff22262d};
-inline juce::Colour text{0xffe7e9ec}, strong{0xffeef0f2}, soft{0xffc3c8cf}, dim{0xffaeb4bd}, muted{0xff8b929c};
-inline juce::Colour faint{0xff7f8691}, fainter{0xff5b626c}, handle{0xff4a505a};
-inline juce::Colour accent{0xff5cc8e6}, onAccent{0xff04212a}, accentSoft{0xff8fd8ee};
-inline juce::Colour green{0xff3fd68a}, swOn{0xff2c8a5c};
-inline juce::Colour altered{0xfff5c542}, onAltered{0xff231a00};
-inline juce::Colour warn{0xfff5b544}, warnDim{0xffb08a45}, warnBg{0xff2b2210};
-inline juce::Colour danger{0xffff6b6b}, dangerText{0xffff8a8a}, dangerBg{0xff2a1515};
+inline juce::Colour bg{0xff1a1b1c}, bar{0xff202022}, panel{0xff1a1b1c}, control{0xff28292b}, slot{0xff202022};
+inline juce::Colour well{0xff131415}, track{0xff343537}, meterBg{0xff272829}, navOn{0xff2d2d34};
+inline juce::Colour edge{0xff272829}, panelLine{0xff272829}, line{0xff343537}, ctlLine{0xff343537}, slotLine{0xff272829};
+inline juce::Colour text{0xffdddee0}, strong{0xffeeeef0}, soft{0xffc3c4c7}, dim{0xffaaabad}, muted{0xff8b8c8f};
+inline juce::Colour faint{0xff8b8c8f}, fainter{0xff626366}, handle{0xff626366};
+inline juce::Colour accent{0xffa4a1ee}, onAccent{0xff19182c}, accentSoft{0xffc4c2f4};
+inline juce::Colour green{0xff7bcc98}, swOn{0xff4f8a64};
+// Altered listening is pink; yellow is reserved for bypass (docs/DESIGN.md §6).
+inline juce::Colour altered{0xfff594c3}, onAltered{0xff28121d}, alteredBg{0xff3f2431};
+inline juce::Colour bypass{0xffeed059}, onBypass{0xff201a03}, bypassBg{0xff373014};
+inline juce::Colour warn{0xffeed059}, warnDim{0xffa8954a}, warnBg{0xff373014};
+inline juce::Colour danger{0xffec7b74}, dangerText{0xffec7b74}, dangerBg{0xff382220};
 inline juce::Colour violet{0xffb6a6f0}, tagBg{0xff1e2a3a}, tagText{0xff8fbfea};
 
 // Light theme. The palette is written for the dark one; the light one is derived from it by turning the lightness of every
