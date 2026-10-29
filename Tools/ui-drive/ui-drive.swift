@@ -108,10 +108,10 @@ case "windows":
     for w in windows() { print("\(w.id)\t\(w.onscreen ? "on" : "off")\tlayer \(w.layer)\t\(Int(w.b.minX)),\(Int(w.b.minY)) \(Int(w.b.width))x\(Int(w.b.height))\t\(w.name)") }
 case "shot": shot(rest.first ?? "/tmp/zh.png", win: win())
 case "activate": activate()
-case "move": glide(to: pt(rest))
-case "click": click(pt(rest))
-case "rclick": click(pt(rest), right: true)
-case "dclick": click(pt(rest), count: 2)
+case "move": activate(); glide(to: pt(rest))
+case "click": activate(); click(pt(rest))
+case "rclick": activate(); click(pt(rest), right: true)
+case "dclick": activate(); click(pt(rest), count: 2)
 case "drag":
     guard rest.count >= 4 else { fail("need x1 y1 x2 y2") }
     let a = pt(Array(rest[0..<2])), b = pt(Array(rest[2..<4]))

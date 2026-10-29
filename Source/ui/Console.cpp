@@ -578,6 +578,9 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
     auto rowLine = [&](int x, int y, int w) { g.setColour(panelLine); g.fillRect(x, y, w, 1); };
     appChevrons.clear();
     appAdds.clear();
+    appFaders.clear();
+    appMutes.clear();
+    appSolos.clear();
     if (s.kind == Strip::System) {
         const auto rows = core.appRows();
         const auto info = core.deviceInfo();
@@ -604,7 +607,31 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
             g.drawText(a.name, x + 54, y, 220, kRowH - 2, juce::Justification::centredLeft);
             g.setFont(fonts::mono(13.f));
             g.setColour(dim);
-            g.drawText(fmtGain(a.gainDb, a.muted), area.getRight() - 120, y, 120, kRowH - 2, juce::Justification::centredRight);
+            {   // fader, value, M and S
+                const int R = area.getRight();
+                const auto solo = juce::Rectangle<int>(R - 24, y + 8, 24, 22), mute = juce::Rectangle<int>(R - 52, y + 8, 24, 22);
+                appMutes.push_back({a.key, mute});
+                appSolos.push_back({a.key, solo});
+                auto key = [&](juce::Rectangle<int> b, const char* t, bool lit) {
+                    g.setColour(lit ? text : control);
+                    g.fillRoundedRectangle(b.toFloat(), 4.f);
+                    g.setFont(fonts::sans(12.f, 600));
+                    g.setColour(lit ? bg : dim);
+                    g.drawText(t, b, juce::Justification::centred);
+                };
+                key(mute, "M", a.muted);
+                key(solo, "S", a.soloed);
+                g.setFont(fonts::mono(13.f));
+                g.setColour(dim);
+                g.drawText(fmtGain(a.gainDb, a.muted), R - 128, y, 70, kRowH - 2, juce::Justification::centredRight);
+                const auto fader = juce::Rectangle<int>(R - 288, y + 8, 150, 22);
+                appFaders.push_back({a.key, fader});
+                const float pos = juce::jlimit(0.f, 1.f, ((a.muted ? app::Core::kAppMinDb : a.gainDb) - app::Core::kAppMinDb) / (app::Core::kAppMaxDb - app::Core::kAppMinDb));
+                g.setColour(a.playing ? line : panelLine);
+                g.fillRect(fader.getX(), fader.getCentreY(), fader.getWidth(), 1);
+                g.setColour(a.playing ? text : faint);
+                g.fillRect(fader.getX() + int(pos * float(fader.getWidth() - 2)), fader.getCentreY() - 6, 2, 12);
+            }
             if (!slots.empty()) {
                 int lat = 0;
                 for (auto& v : slots) lat += v.active ? v.latency : 0;
@@ -724,6 +751,15 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
         g.setColour(accent);
         const String addT = "+ " + tr("add_plug_in_a669");
         drawerAdd = {x, y, textWidth(g.getCurrentFont(), addT) + 8, kRowH};
+        g.drawText(addT, drawerAdd, juce::Justification::centredLeft);
+    }
+    // System's own chain: empty, it is just the add button.
+    if (s.kind == Strip::System) {
+        const int x = section(g, area, tr("chain_7d22"), 48);
+        g.setFont(fonts::sans(14.f, 500));
+        g.setColour(accent);
+        const String addT = "+ " + tr("add_plug_in_a669");
+        drawerAdd = {x, area.getY() - 48, textWidth(g.getCurrentFont(), addT) + 8, 48};
         g.drawText(addT, drawerAdd, juce::Justification::centredLeft);
     }
     // To (inputs, System): where it goes; "Connect" for the ones it does not reach.
@@ -1090,6 +1126,7 @@ void ConsoleView::mouseDown(const juce::MouseEvent& e) {
     const auto p = e.getPosition();
     dragStrip = -1;
     dragDrawerFader = false;
+    dragApp = {};
     if (bypassButton.contains(p)) { core.setBypass(!core.bypass()); rebuild(); return; }
     if (backToFull.contains(p)) { core.toggleMonitor("off"); rebuild(); return; }
     if (settingsButton.contains(p)) { if (onSettings) onSettings(); return; }
@@ -1134,6 +1171,12 @@ void ConsoleView::mouseDown(const juce::MouseEvent& e) {
             }
         for (auto& [id, r] : drawerNames)
             if (r.contains(p)) { core.openEditor(id); return; }
+        for (auto& [key, r] : appMutes)
+            if (r.contains(p)) { for (auto& a : core.appRows()) if (a.key == key) core.setAppMuted(key, !a.muted); repaint(); return; }
+        for (auto& [key, r] : appSolos)
+            if (r.contains(p)) { for (auto& a : core.appRows()) if (a.key == key) core.setAppSoloed(key, !a.soloed); repaint(); return; }
+        for (auto& [key, r] : appFaders)
+            if (r.expanded(0, 6).contains(p)) { dragApp = key; mouseDrag(e); return; }
         for (auto& [key, r] : appChevrons)
             if (r.contains(p)) { if (!openApps.erase(key)) openApps.insert(key); repaint(); return; }
         for (auto& [key, r] : appAdds)
@@ -1170,6 +1213,17 @@ void ConsoleView::mouseDown(const juce::MouseEvent& e) {
 }
 
 void ConsoleView::mouseDrag(const juce::MouseEvent& e) {
+    if (dragApp.isNotEmpty()) {
+        for (auto& [key, r] : appFaders)
+            if (key == dragApp) {
+                const float pos = juce::jlimit(0.f, 1.f, float(e.getPosition().x - r.getX()) / float(std::max(1, r.getWidth() - 2)));
+                const float db = app::Core::kAppMinDb + pos * (app::Core::kAppMaxDb - app::Core::kAppMinDb);
+                for (auto& a : core.appRows()) if (a.key == key && a.muted) core.setAppMuted(key, false);
+                core.setAppGain(key, db);
+                repaint();
+            }
+        return;
+    }
     if (dragStrip < 0 || size_t(dragStrip) >= strips.size()) return;
     auto& s = strips[size_t(dragStrip)];
     const float pos = dragDrawerFader ? float(e.getPosition().x - drawerFader.getX()) / float(std::max(1, drawerFader.getWidth()))
@@ -1189,7 +1243,7 @@ void ConsoleView::mouseDrag(const juce::MouseEvent& e) {
     repaint();
 }
 
-void ConsoleView::mouseUp(const juce::MouseEvent&) { dragStrip = -1; dragDrawerFader = false; }
+void ConsoleView::mouseUp(const juce::MouseEvent&) { dragStrip = -1; dragDrawerFader = false; dragApp = {}; }
 
 int ConsoleView::latencyAt(juce::Point<int> p) const {
     if (open >= 0 && !mini && drawerLatency.contains(p)) return open;

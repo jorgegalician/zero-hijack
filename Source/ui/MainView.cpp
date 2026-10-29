@@ -367,7 +367,7 @@ public:
         };
         core.addChangeListener(this);
         setWantsKeyboardFocus(true);
-        setSize(1240, 900);
+        setSize(1100, 800);
         refresh();
     }
     ~MainComponent() override {
