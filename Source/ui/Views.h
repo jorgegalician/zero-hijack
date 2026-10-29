@@ -151,6 +151,8 @@ private:
     std::vector<std::pair<juce::String, juce::Rectangle<int>>> listenHits;   // monitor name → segment
     std::vector<std::pair<int, juce::Rectangle<int>>> drawerChecks, drawerNames, drawerMore;   // slot id → check / name / ⋯
     void showSlotMenu(int id, juce::Rectangle<int> at);
+    void showRouteMenu(int strip, juce::Rectangle<int> at);
+    void showChainMenu(int strip, juce::Rectangle<int> at);
     std::vector<std::pair<juce::String, juce::Rectangle<int>>> appChevrons, appAdds;     // app key → chevron / its "+ Add plug-in"   // slot id → check mark / name
     int ticks = 0;
 };

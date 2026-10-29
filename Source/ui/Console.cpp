@@ -63,7 +63,7 @@ struct ConsoleView::Strip {
     float maxPeakDb = -100.f, lufs = -200.f;
     bool muted = false, altered = false, hasFader = true, showLufs = true, listenKey = false, bypassed = false;
     // Hit areas from the last paint.
-    juce::Rectangle<int> header, fader, keyM, keyB, keyL, latency;
+    juce::Rectangle<int> header, fader, keyM, keyB, keyL, latency, routeHit, chainHit;
     std::vector<std::pair<int, juce::Rectangle<int>>> checks;   // slot id → its check mark
     juce::Rectangle<int> add;
 };
@@ -323,9 +323,11 @@ void ConsoleView::paintStrip(Graphics& g, Strip& s, juce::Rectangle<int> r) {
         g.drawFittedText(t, row.withTrimmedRight(16), juce::Justification::centredLeft, 1, 0.9f);
         icon(g, icons::chevron, juce::Rectangle<float>(float(row.getRight() - 12), float(row.getCentreY() - 5), 10.f, 10.f), faint, 2.f);
     };
-    rowText(col.removeFromTop(30), s.route, dim);
+    s.routeHit = col.removeFromTop(30);
+    rowText(s.routeHit, s.route, dim);
     const bool noChain = s.slots.empty() && s.kind != Strip::System;
-    rowText(col.removeFromTop(30), s.chain, noChain || s.kind == Strip::System ? faint : text);
+    s.chainHit = col.removeFromTop(30);
+    rowText(s.chainHit, s.chain, noChain || s.kind == Strip::System ? faint : text);
     // 4. Four plug-in slots.
     s.checks.clear();
     s.add = {};
@@ -1096,6 +1098,8 @@ void ConsoleView::mouseDown(const juce::MouseEvent& e) {
                 return;
             }
         if (s.add.contains(p)) { if (onAddPlugin) onAddPlugin(s.key); return; }
+        if (open < 0 && !mini && s.routeHit.contains(p)) { showRouteMenu(int(i), s.routeHit); return; }
+        if (open < 0 && !mini && s.chainHit.contains(p)) { showChainMenu(int(i), s.chainHit); return; }
         if (s.keyM.contains(p)) { toggleMute(s); return; }
         if (s.keyB.contains(p)) { core.setEndpointBypassed(s.key, !core.endpointBypassed(s.key)); rebuild(); return; }
         if (s.keyL.contains(p)) { if (s.altered) core.toggleMonitor("off"); else openDrawer(int(i)); return; }
@@ -1222,6 +1226,63 @@ void ConsoleView::showSlotMenu(int id, juce::Rectangle<int> at) {
         else if (r == 3) core.removeSlot(id);
         rebuild();
     });
+}
+
+// Inputs choose where they go (the virtual mic, every output); outputs take System and the inputs routed to every output.
+void ConsoleView::showRouteMenu(int strip, juce::Rectangle<int> at) {
+    if (size_t(strip) >= strips.size()) return;
+    const auto& s = strips[size_t(strip)];
+    juce::PopupMenu m;
+    if (s.kind == Strip::Input) {
+        for (auto& in : core.inputPaths())
+            if (in.name == s.name) {
+                m.addItem(1, "ZH Mic", true, in.toMic);
+                m.addItem(2, tr("to_all_outputs_9d04"), true, in.toMix);
+            }
+    } else if (s.kind == Strip::Main || s.kind == Strip::Output) {
+        m.addItem(-1, tr("system_5f1a"), false, true);
+        for (auto& in : core.inputPaths()) m.addItem(-1, in.name, false, in.toMix);
+    } else {
+        m.addItem(-1, tr("to_all_outputs_9d04"), false, true);
+    }
+    const String name = s.name;
+    m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this).withTargetScreenArea(localAreaToGlobal(at)), [this, name](int r) {
+        if (r <= 0) return;
+        for (auto& in : core.inputPaths())
+            if (in.name == name) core.setInputPath(in.name, in.gainDb, in.muted, r == 2 ? !in.toMix : in.toMix, r == 1 ? !in.toMic : in.toMic);
+        rebuild();
+    });
+}
+
+// The main output switches between saved chains; an added endpoint can clear its chain or be removed.
+void ConsoleView::showChainMenu(int strip, juce::Rectangle<int> at) {
+    if (size_t(strip) >= strips.size()) return;
+    const auto& s = strips[size_t(strip)];
+    juce::PopupMenu m;
+    const auto chains = core.chainInfos();
+    if (s.kind == Strip::Main) {
+        for (int i = 0; i < int(chains.size()); ++i) m.addItem(i + 1, chains[size_t(i)].name, true, chains[size_t(i)].name == core.currentChain());
+        if (chains.empty()) m.addItem(-1, tr("no_saved_chains_yet_2234"), false);
+    } else if (s.kind == Strip::Output || s.kind == Strip::Input) {
+        m.addItem(1001, tr("clear_chain_6a1f"), !s.slots.empty());
+        m.addSeparator();
+        m.addItem(1002, s.kind == Strip::Output ? tr("remove_output_4c8e") : tr("remove_input_2b5d"));
+    } else {
+        return;
+    }
+    const auto kind = s.kind;
+    const String name = s.name;
+    const auto slots = s.slots;
+    m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this).withTargetScreenArea(localAreaToGlobal(at)),
+                    [this, kind, name, slots, chains](int r) {
+                        if (r > 0 && r <= int(chains.size())) core.loadChain(chains[size_t(r - 1)].name);
+                        else if (r == 1001) for (auto& v : slots) core.removeSlot(v.id);
+                        else if (r == 1002) {
+                            if (kind == Strip::Output) core.removeOutputPath(name);
+                            else core.removeInputPath(name);
+                        }
+                        rebuild();
+                    });
 }
 
 void ConsoleView::showSceneMenu() {
