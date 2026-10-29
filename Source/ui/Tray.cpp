@@ -201,9 +201,16 @@ public:
         quit.onClick = [this] { if (!tray) return; tray->hide(true); if (tray->quit) tray->quit(); };
         core.addChangeListener(this);
         volume.level = 0.f;
+        // The approved menu bar is the mini console (docs/DESIGN.md §5); the older rows stay out of sight until removed.
+        mini = std::make_unique<ConsoleView>(core);
+        mini->mini = true;
+        mini->onAddPlugin = [this](const String&) { if (!tray) return; tray->hide(true); if (tray->showWindow) tray->showWindow(); };
+        addAndMakeVisible(*mini);
+        for (juce::Component* old : std::initializer_list<juce::Component*>{&view, &feedback, &about, &pin}) old->setVisible(false);
         rebuild();
         startTimerHz(30);
     }
+    std::unique_ptr<ConsoleView> mini;
     ~Panel() override {
         view.setViewedComponent(nullptr, false);
         core.removeChangeListener(this);
@@ -280,6 +287,11 @@ public:
         const int screenH = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay()->userBounds.toNearestInt().getHeight();
         const int want = natural + kFoot + 28 + 10 + (snapshotMode ? kMenuBarH + 6 : 0);
         setSize(kWidth, std::min(want, std::max(320, screenH - 40)));
+        if (mini) {
+            mini->preview = snapshotMode;
+            mini->rebuild();
+            setSize(kWidth, ConsoleView::kMiniHeight + kFoot + 28 + 10 + (snapshotMode ? kMenuBarH + 6 : 0));
+        }
         resized();
         repaint();
     }
@@ -299,6 +311,7 @@ public:
         footLine = r.getBottom() - 13;
         r.removeFromBottom(26);
         view.setBounds(r);
+        if (mini) mini->setBounds(card().reduced(1).withTrimmedBottom(14 + 32 + 26 - 13).withTrimmedTop(1));
         // Room for the scroll bar only when there is something to scroll.
         if (layoutContent(r.getWidth()) > r.getHeight()) layoutContent(r.getWidth() - 14);
     }
@@ -662,6 +675,7 @@ void Tray::snapshot(app::Core& c, const juce::File& file) {
     Panel p(c, nullptr);
     p.snapshotMode = true;
     p.rebuild();
+    for (int i = 0; i < 12; ++i) p.mini->timerTick();
     auto img = p.createComponentSnapshot(p.getLocalBounds(), true, 2.0f);
     juce::FileOutputStream out(file);
     if (out.openedOk()) { out.setPosition(0); out.truncate(); juce::PNGImageFormat().writeImageToStream(img, out); }

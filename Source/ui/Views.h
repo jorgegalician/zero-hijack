@@ -90,6 +90,8 @@ public:
     std::function<void(int strip)> onOpen;                          // a strip's header was clicked: open its drawer
     std::function<void(const juce::String& owner)> onAddPlugin;    // the strip's + : add to that chain
     bool preview = false;                                           // offline render: demo levels
+    bool mini = false;                                              // the menu bar's mini console (docs/DESIGN.md §5)
+    static constexpr int kMiniHeight = 470;
     int headerInset = 16;                                           // left padding of the header (the window's buttons)
     int bannerSpace = 0;                                            // room under the header for the window's banners
     std::function<void(bool twice)> onDragWindow;                   // a press on the header's empty part
@@ -111,6 +113,8 @@ private:
     void paintStrip(juce::Graphics&, Strip&, juce::Rectangle<int>);
     void paintFooter(juce::Graphics&, juce::Rectangle<int>);
     void paintCompact(juce::Graphics&, Strip&, juce::Rectangle<int>, bool selected);
+    void paintMini(juce::Graphics&);
+    void paintMiniStrip(juce::Graphics&, Strip&, juce::Rectangle<int>, bool selected);
     void paintDrawer(juce::Graphics&, Strip&, juce::Rectangle<int>);
     int section(juce::Graphics&, juce::Rectangle<int>& area, const juce::String& label, int height);   // label column + hairline; returns content x
     int problemCount() const;
