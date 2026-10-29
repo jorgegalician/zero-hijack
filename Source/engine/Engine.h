@@ -231,7 +231,7 @@ public:
     // is absent, is the main one, or would not start.
     std::shared_ptr<SideOutput> openSideOutput(const std::string& uid, int firstChannel);
     // The same for a hardware input feeding an InputPath; null when absent or it would not start.
-    std::shared_ptr<SideInput> openSideInput(const std::string& uid, int firstChannel);
+    std::shared_ptr<SideInput> openSideInput(const std::string& uid, int firstChannel, bool mono = false);
 
 private:
     struct OutBuf { uint32_t buffer = 0, offset = 0, stride = 1; };

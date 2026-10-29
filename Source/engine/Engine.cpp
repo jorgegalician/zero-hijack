@@ -318,7 +318,7 @@ Error SideOutput::start(AudioObjectID device, int firstChannel, double sourceRat
     return {};
 }
 
-Error SideInput::start(AudioObjectID device, int firstChannel, double engineRate) {
+Error SideInput::start(AudioObjectID device, int firstChannel, double engineRate, bool mono) {
     stop();
     Float64 rate = 0;
     getProp(device, kAudioDevicePropertyNominalSampleRate, rate);
@@ -333,7 +333,7 @@ Error SideInput::start(AudioObjectID device, int firstChannel, double engineRate
         for (uint32_t c = 0; c < bufs[b]; ++c) inMap_.push_back({b, c, bufs[b]});
     if (inMap_.empty() || size_t(firstChannel) >= inMap_.size()) return Error{Err::SideNoPair};
     first_ = firstChannel;
-    second_ = size_t(firstChannel) + 1 < inMap_.size() ? firstChannel + 1 : firstChannel;   // mono: both sides
+    second_ = !mono && size_t(firstChannel) + 1 < inMap_.size() ? firstChannel + 1 : firstChannel;   // mono: both sides
     primed_ = false;
     device_ = device;
     if (AudioDeviceCreateIOProcID(device, &SideInput::ioProc, this, &proc_) != noErr) { proc_ = nullptr; return Error{Err::SideOpen}; }
@@ -353,12 +353,12 @@ void SideInput::stop() {
     proc_ = nullptr;
 }
 
-std::shared_ptr<SideInput> Engine::openSideInput(const std::string& uid, int firstChannel) {
+std::shared_ptr<SideInput> Engine::openSideInput(const std::string& uid, int firstChannel, bool mono) {
     if (state_ != State::Running) return nullptr;
     const AudioObjectID dev = findInputDevice(uid);
     if (dev == kAudioObjectUnknown) return nullptr;
     auto in = std::make_shared<SideInput>();
-    if (in->start(dev, firstChannel, rate_)) return nullptr;
+    if (in->start(dev, firstChannel, rate_, mono)) return nullptr;
     return in;
 }
 

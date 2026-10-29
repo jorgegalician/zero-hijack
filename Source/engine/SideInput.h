@@ -19,7 +19,7 @@ public:
     ~SideInput() { stop(); }
 
     // Message thread. `firstChannel` 0-based; a device with one channel is taken as mono. No error on success.
-    Error start(AudioObjectID device, int firstChannel, double engineRate);
+    Error start(AudioObjectID device, int firstChannel, double engineRate, bool mono = false);
     void stop();
     bool running() const { return proc_ != nullptr; }
 

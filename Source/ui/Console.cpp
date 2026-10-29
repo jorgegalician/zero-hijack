@@ -99,7 +99,7 @@ void ConsoleView::rebuild() {
         Strip s;
         s.kind = Strip::Input;
         s.name = in.name;
-        s.device = String("In ") + String(in.channel + 1) + (in.live ? String() : u8(" · ") + tr("absent_77e0"));
+        s.device = String("In ") + String(in.channel + 1) + (in.mono ? String() : "+" + String(in.channel + 2)) + (in.live ? String() : u8(" · ") + tr("absent_77e0"));
         s.route = in.toMic ? tr("to_zh_mic_2b7d") : in.toMix ? tr("to_all_outputs_9d04") : tr("not_routed_0c93");
         s.key = app::Core::inputOwner(in.name);
         s.slots = core.inputSlots(in.name);
@@ -1117,7 +1117,7 @@ void ConsoleView::showAddOutputMenu() {
 
 // Each input device with its channels: one at a time (mono, to both sides) and the stereo pairs.
 void ConsoleView::showAddInputMenu() {
-    struct Pick { String uid, name; int channel; String label; };
+    struct Pick { String uid, name; int channel; String label; bool mono; };
     auto picks = std::make_shared<std::vector<Pick>>();
     juce::PopupMenu m;
     std::vector<engine::OutputDevice> devices;
@@ -1126,11 +1126,11 @@ void ConsoleView::showAddInputMenu() {
     for (auto& d : devices) {
         juce::PopupMenu sub;
         for (int c = 0; c < int(d.channels); ++c) {
-            picks->push_back({u8(d.uid), u8(d.name), c, "In " + String(c + 1)});
+            picks->push_back({u8(d.uid), u8(d.name), c, "In " + String(c + 1), true});
             sub.addItem(int(picks->size()), picks->back().label);
         }
         for (int c = 0; c + 1 < int(d.channels); c += 2) {
-            picks->push_back({u8(d.uid), u8(d.name), c, "In " + String(c + 1) + "+" + String(c + 2)});
+            picks->push_back({u8(d.uid), u8(d.name), c, "In " + String(c + 1) + "+" + String(c + 2), false});
             sub.addItem(int(picks->size()), picks->back().label);
         }
         m.addSubMenu(u8(d.name), sub);
@@ -1143,7 +1143,7 @@ void ConsoleView::showAddInputMenu() {
                         const auto existing = core.inputPaths();
                         auto taken = [&](const String& n) { return std::any_of(existing.begin(), existing.end(), [&](auto& i) { return i.name == n; }); };
                         for (int n = 2; taken(name); ++n) name = p.name + " " + p.label + " " + String(n);
-                        core.addInputPath(name, p.uid, p.channel);
+                        core.addInputPath(name, p.uid, p.channel, p.mono);
                         rebuild();
                     });
 }

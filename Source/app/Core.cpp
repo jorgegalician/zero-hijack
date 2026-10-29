@@ -231,7 +231,7 @@ void Core::startPreview() {
         o.name = "Headphones"; o.pair = 4; o.gainDb = -6.f; outputs_.push_back(o);
         o.name = "Analyzer"; o.pair = 6; o.gainDb = 0.f; outputs_.push_back(o);
         InputPathState in;
-        in.name = "Mic"; in.deviceUID = "demo"; in.channel = 0; in.toMic = true; inputs_.push_back(in);
+        in.name = "Mic"; in.deviceUID = "demo"; in.channel = 0; in.toMic = true; in.mono = true; inputs_.push_back(in);
         demoAppSlots_[outputOwner("Monitors B")] = {{21, "Room B", "FabFilter Pro-Q 4", "FabFilter", "AudioUnit", true, 0, false}};
         demoAppSlots_[outputOwner("Headphones")] = {{22, "HD 650", "Sonarworks SoundID Reference", "Sonarworks", "VST3", true, 256, false}};
         demoAppSlots_[inputOwner("Mic")] = {{23, "Gate", "Pro-G", "FabFilter", "AudioUnit", true, 0, false},
@@ -990,12 +990,12 @@ std::vector<Core::InputView> Core::inputPaths() const {
     for (auto& i : inputs_) {
         int latency = 0;
         for (auto& s : i.slots) if (s->wantActive.load()) latency += s->latency.load();
-        v.push_back({i.name, i.deviceUID, i.channel, i.gainDb, i.muted, i.toMix, i.source != nullptr || preview_, latency, i.toMic});
+        v.push_back({i.name, i.deviceUID, i.channel, i.gainDb, i.muted, i.toMix, i.source != nullptr || preview_, latency, i.toMic, i.mono});
     }
     return v;
 }
 
-bool Core::addInputPath(const juce::String& name, const juce::String& deviceUID, int channel) {
+bool Core::addInputPath(const juce::String& name, const juce::String& deviceUID, int channel, bool mono) {
     {
         juce::ScopedLock sl(lock_);
         if (name.isEmpty() || deviceUID.isEmpty() || findInput(inputOwner(name))) return false;
@@ -1003,6 +1003,7 @@ bool Core::addInputPath(const juce::String& name, const juce::String& deviceUID,
         i.name = name;
         i.deviceUID = deviceUID;
         i.channel = channel;
+        i.mono = mono;
         inputs_.push_back(std::move(i));
     }
     reopenOutputSides();
@@ -1039,7 +1040,7 @@ void Core::reopenOutputSides() {
     std::vector<SlotPtr> master;
     {
         juce::ScopedLock sl(lock_);
-        for (auto& i : inputs_) i.source = preview_ ? nullptr : engine_.openSideInput(i.deviceUID.toStdString(), i.channel);
+        for (auto& i : inputs_) i.source = preview_ ? nullptr : engine_.openSideInput(i.deviceUID.toStdString(), i.channel, i.mono);
         for (auto& o : outputs_)
             o.side = o.deviceUID.isEmpty() || preview_ ? nullptr : engine_.openSideOutput(o.deviceUID.toStdString(), o.pair);
         master = chain_->slots;
@@ -2026,6 +2027,7 @@ void Core::writeEndpoints(juce::DynamicObject& root) {
             o->setProperty("muted", in.muted);
             o->setProperty("toMix", in.toMix);
             o->setProperty("toMic", in.toMic);
+            o->setProperty("mono", in.mono);
             ins.add(juce::var(o.get()));
         }
         root.setProperty("inputs", ins);
@@ -2222,6 +2224,7 @@ void Core::readEndpoints(const juce::DynamicObject& o) {
                 in.muted = bool(a["muted"]);
                 in.toMix = bool(a["toMix"]);
                 in.toMic = a.hasProperty("toMic") ? bool(a["toMic"]) : true;
+                in.mono = bool(a["mono"]);
                 inputs_.push_back(std::move(in));
             }
 
