@@ -61,7 +61,7 @@ struct ConsoleView::Strip {
     float maxPeakDb = -100.f, lufs = -200.f;
     bool muted = false, altered = false, hasFader = true, showLufs = true, listenKey = false;
     // Hit areas from the last paint.
-    juce::Rectangle<int> header, fader, keyM, keyB, keyL;
+    juce::Rectangle<int> header, fader, keyM, keyB, keyL, latency;
     std::vector<std::pair<int, juce::Rectangle<int>>> checks;   // slot id → its check mark
     juce::Rectangle<int> add;
 };
@@ -355,6 +355,7 @@ void ConsoleView::paintStrip(Graphics& g, Strip& s, juce::Rectangle<int> r) {
             g.setColour(bypassed ? bypass : text);
             const int w = textWidth(g.getCurrentFont(), n);
             g.drawText(n, row.withWidth(w + 2), juce::Justification::centredLeft);
+            s.latency = row.withWidth(w + 30);
             for (int dx = 0; dx < w; dx += 3) g.fillRect(row.getX() + dx, row.getCentreY() + 9, 1, 1);
             g.setFont(fonts::sans(12.f));
             g.setColour(faint);
@@ -533,6 +534,7 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
         g.setColour(bypassed ? bypass : text);
         const int w = textWidth(g.getCurrentFont(), n);
         auto numR = lat.withTrimmedTop(20).withHeight(44).withTrimmedRight(28);
+        drawerLatency = numR.withLeft(numR.getRight() - w).withRight(lat.getRight());
         g.drawText(n, numR, juce::Justification::centredRight);
         for (int dx = 0; dx < w; dx += 4) g.fillRect(numR.getRight() - w + dx, numR.getBottom() + 1, 2, 1);
         g.setFont(fonts::sans(13.f));
@@ -893,6 +895,10 @@ void ConsoleView::mouseDown(const juce::MouseEvent& e) {
     if (backToFull.contains(p)) { core.toggleMonitor("off"); rebuild(); return; }
     if (settingsButton.contains(p)) { if (onSettings) onSettings(); return; }
     if (scenePicker.contains(p)) { showSceneMenu(); return; }
+    if (const int at = latencyAt(p); at >= 0) {
+        if (onLatency) onLatency(localAreaToGlobal(open >= 0 ? drawerLatency : strips[size_t(at)].latency), strips[size_t(at)].slots, true);
+        return;
+    }
     if (!mini && addOutput.contains(p) && open < 0) { showAddOutputMenu(); return; }
     if (p.y < kHeaderH) { if (onDragWindow) onDragWindow(e.getNumberOfClicks() == 2); return; }
     if (open >= 0 && size_t(open) < strips.size()) {
@@ -960,6 +966,28 @@ void ConsoleView::mouseDrag(const juce::MouseEvent& e) {
 }
 
 void ConsoleView::mouseUp(const juce::MouseEvent&) { dragStrip = -1; }
+
+int ConsoleView::latencyAt(juce::Point<int> p) const {
+    if (open >= 0 && !mini && drawerLatency.contains(p)) return open;
+    if (open >= 0 || mini) return -2;
+    for (size_t i = 0; i < strips.size(); ++i)
+        if (strips[i].kind != Strip::System && strips[i].latency.contains(p)) return int(i);
+    return -2;
+}
+
+void ConsoleView::mouseMove(const juce::MouseEvent& e) {
+    const int at = latencyAt(e.getPosition());
+    if (at == hoveredLatency) return;
+    hoveredLatency = at;
+    if (at < 0) { if (onLatencyLeave) onLatencyLeave(); return; }
+    const auto area = open >= 0 ? drawerLatency : strips[size_t(at)].latency;
+    if (onLatency) onLatency(localAreaToGlobal(area), strips[size_t(at)].slots, false);
+}
+
+void ConsoleView::mouseExit(const juce::MouseEvent&) {
+    if (hoveredLatency >= 0 && onLatencyLeave) onLatencyLeave();
+    hoveredLatency = -2;
+}
 
 void ConsoleView::toggleMute(Strip& s) {
     if (s.kind == Strip::Main) core.setMasterMuted(!s.muted);

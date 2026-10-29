@@ -1975,12 +1975,59 @@ public:
             openBrowser(-1, owner == "system" ? String() : owner, {});
         };
         console.onDragWindow = [this](bool twice) { if (getPeer()) platform::dragWindow(getPeer()->getNativeHandle(), twice); };
+        console.onLatency = [this](juce::Rectangle<int> area, const std::vector<app::SlotView>& slots, bool pin) { showLatency(area, slots, pin); };
+        console.onLatencyLeave = [this] { if (!latencyPinned) latencyCard.reset(); };
+        clickAway.onDown = [this](const juce::MouseEvent&) {
+            // Any click elsewhere unpins it (the click that pinned it arrives before this listener is added).
+            latencyPinned = false;
+            juce::Desktop::getInstance().removeGlobalMouseListener(&clickAway);
+            latencyCard.reset();
+        };
         core.addChangeListener(this);
         setWantsKeyboardFocus(true);
         setSize(1240, 900);
         refresh();
     }
-    ~MainComponent() override { core.removeChangeListener(this); }
+    ~MainComponent() override {
+        juce::Desktop::getInstance().removeGlobalMouseListener(&clickAway);
+        core.removeChangeListener(this);
+    }
+
+    // The latency breakdown card (docs/DESIGN.md §4.3): opens on hover, pins on click until a click elsewhere.
+    void showLatency(juce::Rectangle<int> anchor, const std::vector<app::SlotView>& slots, bool pin) {
+        if (!isShowing()) return;
+        const auto info = core.deviceInfo();
+        LatencyDetail::Data d;
+        d.rate = info.sampleRate > 0 ? info.sampleRate : 48000.0;
+        d.info = info;
+        d.buffer = info.bufferFrames;
+        d.driver = core.isPreview() ? 72 : core.engine().driverAddedFrames();
+        d.samples = core.uiPrefs().samples;
+        d.bypass = core.bypass();
+        d.running = core.running();
+        d.late = core.engine().health().late.load();
+        for (auto& v : slots)
+            if (v.active && !v.failed) {
+                d.chain += v.latency;
+                if (v.latency > 0) d.plugins.push_back({u8(v.name), v.latency});
+            }
+        std::sort(d.plugins.begin(), d.plugins.end(), [](const auto& a, const auto& b) { return a.frames > b.frames; });
+        if (!latencyCard) {
+            latencyCard = std::make_unique<LatencyDetail>();
+            latencyCard->addToDesktop(juce::ComponentPeer::windowIsTemporary | juce::ComponentPeer::windowHasDropShadow | juce::ComponentPeer::windowIgnoresKeyPresses);
+        }
+        latencyCard->set(d);
+        auto area = juce::Desktop::getInstance().getDisplays().getDisplayForPoint(anchor.getCentre())->userArea;
+        int x = juce::jlimit(area.getX() + 8, std::max(area.getX() + 8, area.getRight() - latencyCard->getWidth() - 8), anchor.getX());
+        int y = std::min(anchor.getBottom() + 8, area.getBottom() - latencyCard->getHeight() - 8);
+        latencyCard->setTopLeftPosition(x, y);
+        latencyCard->setVisible(true);
+        latencyCard->toFront(false);
+        if (pin && !latencyPinned) {
+            latencyPinned = true;
+            juce::MessageManager::callAsync([this] { if (latencyPinned) juce::Desktop::getInstance().addGlobalMouseListener(&clickAway); });
+        }
+    }
 
     std::function<void(int)> onSettings;
     std::unique_ptr<SetupSheet> setup;
@@ -2105,6 +2152,12 @@ private:
     app::Core& core;
     app::UiPrefs prefs;
     ConsoleView console;
+    std::unique_ptr<LatencyDetail> latencyCard;
+    bool latencyPinned = false;
+    struct ClickAway : juce::MouseListener {
+        std::function<void(const juce::MouseEvent&)> onDown;
+        void mouseDown(const juce::MouseEvent& e) override { if (onDown) onDown(e); }
+    } clickAway;
     std::vector<std::unique_ptr<BannerView>> banners;
     juce::StringArray dismissed;
 };

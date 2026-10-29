@@ -95,6 +95,12 @@ public:
     int headerInset = 16;                                           // left padding of the header (the window's buttons)
     int bannerSpace = 0;                                            // room under the header for the window's banners
     std::function<void(bool twice)> onDragWindow;                   // a press on the header's empty part
+    // A latency figure is hovered (pin false) or clicked (pin true): the breakdown for that endpoint's plug-ins, under
+    // `screenArea`. onLatencyLeave: the pointer left it (a pinned card stays).
+    std::function<void(juce::Rectangle<int> screenArea, const std::vector<app::SlotView>& slots, bool pin)> onLatency;
+    std::function<void()> onLatencyLeave;
+    void mouseMove(const juce::MouseEvent&) override;
+    void mouseExit(const juce::MouseEvent&) override;
     void rebuild();                                                 // re-read the endpoints from Core
     void timerTick() { timerCallback(); }                           // offline render: advance the meters
     void openDrawer(int strip);                                     // -1 closes it (×, Esc)
@@ -129,7 +135,9 @@ private:
     juce::Rectangle<int> scenePicker, bypassButton, settingsButton, addInput, addOutput;
     int dragStrip = -1;
     int open = -1;   // strip whose drawer is open
-    juce::Rectangle<int> backToFull;   // the Altered banner's way out
+    juce::Rectangle<int> backToFull, drawerLatency;
+    int hoveredLatency = -2;   // strip index whose latency is under the pointer; -2 none
+    int latencyAt(juce::Point<int>) const;   // the Altered banner's way out
     juce::Rectangle<int> drawerClose, drawerMute, drawerBypass, drawerAdd;
     std::vector<std::pair<juce::String, juce::Rectangle<int>>> listenHits;   // monitor name → segment
     std::vector<std::pair<int, juce::Rectangle<int>>> drawerChecks, drawerNames;   // slot id → check mark / name
