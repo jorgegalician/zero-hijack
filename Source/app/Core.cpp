@@ -225,6 +225,19 @@ void Core::startPreview() {
                                            {13, "Pro-C 2", "Pro-C 2", "FabFilter", "AudioUnit", true, 64, false}};
     chainName_ = u8("Headphones");
     chainModified_ = true;
+    {   // demo endpoints for the console (docs/DESIGN.md: Monitors B, Headphones, Analyzer, a Mic)
+        OutputPathState o;
+        o.name = "Monitors B"; o.pair = 2; outputs_.push_back(o);
+        o.name = "Headphones"; o.pair = 4; o.gainDb = -6.f; outputs_.push_back(o);
+        o.name = "Analyzer"; o.pair = 6; o.gainDb = 0.f; outputs_.push_back(o);
+        InputPathState in;
+        in.name = "Mic"; in.deviceUID = "demo"; in.channel = 0; in.toMic = true; inputs_.push_back(in);
+        demoAppSlots_[outputOwner("Monitors B")] = {{21, "Room B", "FabFilter Pro-Q 4", "FabFilter", "AudioUnit", true, 0, false}};
+        demoAppSlots_[outputOwner("Headphones")] = {{22, "HD 650", "Sonarworks SoundID Reference", "Sonarworks", "VST3", true, 256, false}};
+        demoAppSlots_[inputOwner("Mic")] = {{23, "Gate", "Pro-G", "FabFilter", "AudioUnit", true, 0, false},
+                                            {24, "Voice", "Pro-Q 4", "FabFilter", "AudioUnit", true, 0, false}};
+        currentScene_ = "Studio";
+    }
     if (juce::SystemStats::getEnvironmentVariable("ZH_PREVIEW_FIRSTRUN", {}) == "1") onboarded_ = false;   // renders the first-run sheet
 }
 
@@ -953,7 +966,7 @@ std::vector<Core::InputView> Core::inputPaths() const {
     for (auto& i : inputs_) {
         int latency = 0;
         for (auto& s : i.slots) if (s->wantActive.load()) latency += s->latency.load();
-        v.push_back({i.name, i.deviceUID, i.channel, i.gainDb, i.muted, i.toMix, i.source != nullptr, latency, i.toMic});
+        v.push_back({i.name, i.deviceUID, i.channel, i.gainDb, i.muted, i.toMix, i.source != nullptr || preview_, latency, i.toMic});
     }
     return v;
 }

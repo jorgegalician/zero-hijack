@@ -2210,6 +2210,13 @@ void MainWindow::snapshot(const juce::File& dir) {
         return;
     }
     write(*m, "1-main");
+    {   // the approved console (docs/DESIGN.md §4), while it replaces the old main view
+        ConsoleView console(core);
+        console.preview = true;
+        console.setSize(1100, 800);
+        for (int i = 0; i < 12; ++i) console.timerTick();
+        write(console, "1c-console");
+    }
     {   // the total latency's hover card, with demo figures
         LatencyDetail card;
         LatencyDetail::Data d;

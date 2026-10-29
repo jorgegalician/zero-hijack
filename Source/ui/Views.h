@@ -81,4 +81,39 @@ private:
     juce::Rectangle<int> searchBox, footArea, navArea, headerArea;
 };
 
+// The console (docs/DESIGN.md §4): header with the scene and Bypass all, a channel strip per endpoint, footer.
+class ConsoleView : public juce::Component, private juce::Timer {
+public:
+    explicit ConsoleView(app::Core& c);
+    ~ConsoleView() override;
+    std::function<void()> onSettings;
+    std::function<void(int strip)> onOpen;                          // a strip's header was clicked: open its drawer
+    std::function<void(const juce::String& owner)> onAddPlugin;    // the strip's + : add to that chain
+    bool preview = false;                                           // offline render: demo levels
+    void rebuild();                                                 // re-read the endpoints from Core
+    void timerTick() { timerCallback(); }                           // offline render: advance the meters
+    void paint(juce::Graphics&) override;
+    void resized() override;
+    void mouseDown(const juce::MouseEvent&) override;
+    void mouseDrag(const juce::MouseEvent&) override;
+    void mouseUp(const juce::MouseEvent&) override;
+
+private:
+    struct Strip;
+    void timerCallback() override;
+    juce::Rectangle<int> stripsArea() const;
+    void paintHeader(juce::Graphics&, juce::Rectangle<int>);
+    void paintStrip(juce::Graphics&, Strip&, juce::Rectangle<int>);
+    void paintFooter(juce::Graphics&, juce::Rectangle<int>);
+    int problemCount() const;
+    void toggleMute(Strip&);
+    void showSceneMenu();
+
+    app::Core& core;
+    std::vector<Strip> strips;
+    juce::Rectangle<int> scenePicker, bypassButton, settingsButton, addInput, addOutput;
+    int dragStrip = -1;
+    int ticks = 0;
+};
+
 }  // namespace zh::ui
