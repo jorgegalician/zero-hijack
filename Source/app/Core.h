@@ -110,6 +110,17 @@ public:
     void removeAppChain(const juce::String& appKey);
     static constexpr int kMaxAppChains = int(shared::kMaxLanes);
 
+    // ---- output paths: further output pairs on the interface, each with a chain of its own (docs/DESIGN.md §3). Their
+    // plug-ins are added, moved and removed like an app's, with outputOwner(name) as the owner key.
+    struct OutputView { juce::String name; int pair = 0; float gainDb = 0.f; bool muted = false; int latency = 0; };
+    std::vector<OutputView> outputPaths() const;
+    std::vector<SlotView> outputSlots(const juce::String& name) const { return appSlots(outputOwner(name)); }
+    bool addOutputPath(const juce::String& name, int pair);   // false when the name or the pair is taken
+    void removeOutputPath(const juce::String& name);
+    void setOutputPath(const juce::String& name, int pair, float gainDb, bool muted);
+    static juce::String outputOwner(const juce::String& name) { return "out:" + name; }
+    static bool isOutputOwner(const juce::String& owner) { return owner.startsWith("out:"); }
+
     // ---- plugin browser
     juce::StringArray favoritePlugins() const { return favorites_; }   // fileOrIdentifier
     juce::StringArray recentPlugins() const { return recents_; }       // most recent first
@@ -338,7 +349,10 @@ private:
     mutable juce::CriticalSection lock_;   // guards chain_, appChains_ and appLanes_
     std::shared_ptr<engine::Chain> chain_ = std::make_shared<engine::Chain>();
     std::map<juce::String, std::vector<engine::SlotPtr>> appChains_;   // by app key; never empty lists
-    std::map<juce::String, int> appLanes_;   // the driver lane of each app chain; kept while it exists so audio never jumps
+    std::map<juce::String, int> appLanes_;
+    struct OutputPathState { juce::String name; int pair = 2; float gainDb = 0.f; bool muted = false; std::vector<engine::SlotPtr> slots; };
+    std::vector<OutputPathState> outputs_;   // under lock_
+    OutputPathState* findOutput(const juce::String& owner);   // by owner key; under lock_   // the driver lane of each app chain; kept while it exists so audio never jumps
     std::set<juce::String> soloed_;
     std::map<juce::String, std::vector<SlotView>> demoAppSlots_;
     int nextId_ = 1;

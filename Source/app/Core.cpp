@@ -518,6 +518,7 @@ std::vector<SlotPtr> Core::allSlots() const {
     juce::ScopedLock sl(lock_);
     auto all = chain_->slots;
     for (auto& [key, list] : appChains_) all.insert(all.end(), list.begin(), list.end());
+    for (auto& o : outputs_) all.insert(all.end(), o.slots.begin(), o.slots.end());
     return all;
 }
 
@@ -528,12 +529,19 @@ bool Core::ownerOf(int id, juce::String& owner) const {
     for (auto& [key, list] : appChains_)
         for (auto& s : list)
             if (s->id == id) { owner = key; return true; }
+    for (auto& o : outputs_)
+        for (auto& s : o.slots)
+            if (s->id == id) { owner = outputOwner(o.name); return true; }
     return false;
 }
 
 std::vector<SlotPtr> Core::listOf(const juce::String& owner) const {
     juce::ScopedLock sl(lock_);
     if (owner.isEmpty()) return chain_->slots;
+    if (isOutputOwner(owner)) {
+        for (auto& o : outputs_) if (outputOwner(o.name) == owner) return o.slots;
+        return {};
+    }
     auto it = appChains_.find(owner);
     return it == appChains_.end() ? std::vector<SlotPtr>() : it->second;
 }
@@ -542,6 +550,16 @@ void Core::setList(const juce::String& owner, std::vector<SlotPtr> slots) {
     if (owner.isEmpty()) {
         { juce::ScopedLock sl(lock_); chainModified_ = true; }
         rebuildChainFrom(std::move(slots));
+        return;
+    }
+    if (isOutputOwner(owner)) {
+        std::vector<SlotPtr> master;
+        {
+            juce::ScopedLock sl(lock_);
+            if (auto* o = findOutput(owner)) o->slots = std::move(slots);
+            master = chain_->slots;
+        }
+        rebuildChainFrom(std::move(master));
         return;
     }
     // The app is listed by its settings while it is quiet: make sure it has them, with the name it plays under.
@@ -586,6 +604,8 @@ void Core::rebuildChainFrom(std::vector<SlotPtr> slots) {
     {
         juce::ScopedLock sl(lock_);
         fresh->lanes = laneChains();
+        for (auto& o : outputs_)
+            fresh->outputs.push_back({o.pair, o.slots, juce::Decibels::decibelsToGain(o.gainDb), o.muted});
         chain_ = fresh;
     }
     engine_.publishChain(fresh);
@@ -865,10 +885,61 @@ int Core::appChainCount() const {
 }
 
 bool Core::canAddToApp(const juce::String& appKey) const {
-    if (appKey.isEmpty()) return true;
+    if (appKey.isEmpty() || isOutputOwner(appKey)) return true;
     if (preview_) return true;
     juce::ScopedLock sl(lock_);
     return appChains_.count(appKey) || int(appChains_.size()) < kMaxAppChains;
+}
+
+Core::OutputPathState* Core::findOutput(const juce::String& owner) {
+    for (auto& o : outputs_) if (outputOwner(o.name) == owner) return &o;
+    return nullptr;
+}
+
+std::vector<Core::OutputView> Core::outputPaths() const {
+    juce::ScopedLock sl(lock_);
+    std::vector<OutputView> v;
+    for (auto& o : outputs_) {
+        int latency = 0;
+        for (auto& s : o.slots) if (s->wantActive.load()) latency += s->latency.load();
+        v.push_back({o.name, o.pair, o.gainDb, o.muted, latency});
+    }
+    return v;
+}
+
+bool Core::addOutputPath(const juce::String& name, int pair) {
+    {
+        juce::ScopedLock sl(lock_);
+        if (name.isEmpty() || findOutput(outputOwner(name)) || pair == engine_.config().mainOut) return false;
+        for (auto& o : outputs_) if (o.pair == pair) return false;
+        outputs_.push_back({name, pair, 0.f, false, {}});
+    }
+    setList(outputOwner(name), {});
+    return true;
+}
+
+void Core::removeOutputPath(const juce::String& name) {
+    std::vector<SlotPtr> master;
+    {
+        juce::ScopedLock sl(lock_);
+        outputs_.erase(std::remove_if(outputs_.begin(), outputs_.end(), [&](auto& o) { return o.name == name; }), outputs_.end());
+        master = chain_->slots;
+    }
+    rebuildChainFrom(std::move(master));
+}
+
+void Core::setOutputPath(const juce::String& name, int pair, float gainDb, bool muted) {
+    std::vector<SlotPtr> master;
+    {
+        juce::ScopedLock sl(lock_);
+        auto* o = findOutput(outputOwner(name));
+        if (!o) return;
+        o->pair = pair;
+        o->gainDb = gainDb;
+        o->muted = muted;
+        master = chain_->slots;
+    }
+    rebuildChainFrom(std::move(master));
 }
 
 std::map<int, Core::SlotPeaks> Core::takeSlotPeaks() {
@@ -1771,6 +1842,21 @@ void Core::saveState() {
                 }
                 slotsVar.add(juce::var(o.get()));
             }
+        for (auto& out : outputs_)
+            for (auto& s : out.slots) {
+                juce::DynamicObject::Ptr o = new juce::DynamicObject();
+                o->setProperty("id", s->id);
+                o->setProperty("app", outputOwner(out.name));
+                o->setProperty("active", s->wantActive.load());
+                if (!s->alias.empty()) o->setProperty("alias", u8(s->alias));
+                if (auto xml = s->description.createXml()) o->setProperty("description", xml->toString());
+                if (s->plugin) {
+                    juce::MemoryBlock state;
+                    s->plugin->getStateInformation(state);
+                    o->setProperty("state", state.toBase64Encoding());
+                }
+                slotsVar.add(juce::var(o.get()));
+            }
         // Slots that have not finished loading yet must survive a quit.
         for (auto& p : pending_) {
             juce::DynamicObject::Ptr o = new juce::DynamicObject();
@@ -1784,6 +1870,19 @@ void Core::saveState() {
         }
     }
     root->setProperty("slots", slotsVar);
+    {
+        juce::Array<juce::var> outs;
+        juce::ScopedLock sl(lock_);
+        for (auto& out : outputs_) {
+            juce::DynamicObject::Ptr o = new juce::DynamicObject();
+            o->setProperty("name", out.name);
+            o->setProperty("pair", out.pair);
+            o->setProperty("gainDb", out.gainDb);
+            o->setProperty("muted", out.muted);
+            outs.add(juce::var(o.get()));
+        }
+        root->setProperty("outputs", outs);
+    }
 
     dataDir().createDirectory();
     auto file = dataDir().getChildFile("state.json");
@@ -1870,6 +1969,12 @@ void Core::loadState() {
             appPrefs_[key] = {bundle, name, bool(a["pinned"]), float(double(a["gainDb"])), bool(a["muted"])};
         }
 
+    outputs_.clear();
+    if (auto* arr = o->getProperty("outputs").getArray())
+        for (auto& a : *arr)
+            if (a["name"].toString().isNotEmpty())
+                outputs_.push_back({a["name"].toString(), int(a["pair"]), float(double(a["gainDb"])), bool(a["muted"]), {}});
+
     if (auto* arr = o->getProperty("slots").getArray())
         for (auto& sv : *arr) {
             SavedSlot s;
@@ -1913,6 +2018,10 @@ void Core::instantiateSaved() {
             juce::ScopedLock sl(lock_);
             int lane = 0;
             for (auto& [key, list] : apps) {
+                if (isOutputOwner(key)) {
+                    if (auto* out = findOutput(key)) out->slots = std::move(list);
+                    continue;
+                }
                 if (lane >= kMaxAppChains) break;
                 appChains_[key] = std::move(list);
                 appLanes_[key] = lane++;
