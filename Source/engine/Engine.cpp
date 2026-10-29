@@ -56,6 +56,33 @@ std::vector<uint32_t> outputBuffers(AudioObjectID dev) {
     return r;
 }
 
+std::vector<uint32_t> inputBuffers(AudioObjectID dev) {
+    AudioObjectPropertyAddress a{kAudioDevicePropertyStreamConfiguration, kAudioObjectPropertyScopeInput, kAudioObjectPropertyElementMain};
+    UInt32 size = 0;
+    if (AudioObjectGetPropertyDataSize(dev, &a, 0, nullptr, &size) != noErr || size < sizeof(AudioBufferList)) return {};
+    std::vector<uint8_t> raw(size);
+    auto* l = reinterpret_cast<AudioBufferList*>(raw.data());
+    if (AudioObjectGetPropertyData(dev, &a, 0, nullptr, &size, l) != noErr) return {};
+    std::vector<uint32_t> r;
+    for (UInt32 i = 0; i < l->mNumberBuffers; ++i) r.push_back(l->mBuffers[i].mNumberChannels);
+    return r;
+}
+
+// An input device by UID (Zero Hijack's own excluded).
+AudioObjectID findInputDevice(const std::string& uid) {
+    if (uid.empty() || uid == kDriverUID) return kAudioObjectUnknown;
+    CFStringRef cf = CFStringCreateWithBytes(nullptr, reinterpret_cast<const UInt8*>(uid.data()), CFIndex(uid.size()), kCFStringEncodingUTF8, false);
+    AudioObjectID found = kAudioObjectUnknown;
+    if (cf) {
+        AudioObjectPropertyAddress a{kAudioHardwarePropertyTranslateUIDToDevice, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+        UInt32 size = sizeof found;
+        if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &a, sizeof cf, &cf, &size, &found) != noErr) found = kAudioObjectUnknown;
+        CFRelease(cf);
+    }
+    if (found != kAudioObjectUnknown && !inputBuffers(found).empty()) return found;
+    return kAudioObjectUnknown;
+}
+
 // An output device by UID. Zero Hijack's own device is never an output of the engine (it is found with driverDevice()).
 AudioObjectID findDevice(const std::string& uid) {
     if (uid.empty() || uid == kDriverUID) return kAudioObjectUnknown;
@@ -275,6 +302,50 @@ Error SideOutput::start(AudioObjectID device, int firstChannel, double sourceRat
         return Error{Err::SideOpen};
     }
     return {};
+}
+
+Error SideInput::start(AudioObjectID device, int firstChannel, double engineRate) {
+    stop();
+    Float64 rate = 0;
+    getProp(device, kAudioDevicePropertyNominalSampleRate, rate);
+    if (rate <= 0) return Error{Err::SideRate};
+    ratio_ = rate / engineRate;   // device frames consumed per engine frame
+    UInt32 buffer = 512;
+    getProp(device, kAudioDevicePropertyBufferFrameSize, buffer);
+    targetFill_ = std::max<uint64_t>(1024, uint64_t(buffer) * 4);
+    inMap_.clear();
+    auto bufs = inputBuffers(device);
+    for (uint32_t b = 0; b < bufs.size(); ++b)
+        for (uint32_t c = 0; c < bufs[b]; ++c) inMap_.push_back({b, c, bufs[b]});
+    if (inMap_.empty() || size_t(firstChannel) >= inMap_.size()) return Error{Err::SideNoPair};
+    first_ = firstChannel;
+    second_ = size_t(firstChannel) + 1 < inMap_.size() ? firstChannel + 1 : firstChannel;   // mono: both sides
+    primed_ = false;
+    device_ = device;
+    if (AudioDeviceCreateIOProcID(device, &SideInput::ioProc, this, &proc_) != noErr) { proc_ = nullptr; return Error{Err::SideOpen}; }
+    if (AudioDeviceStart(device, proc_) != noErr) {
+        AudioDeviceDestroyIOProcID(device, proc_);
+        proc_ = nullptr;
+        return Error{Err::SideOpen};
+    }
+    return {};
+}
+
+void SideInput::stop() {
+    if (proc_) {
+        AudioDeviceStop(device_, proc_);
+        AudioDeviceDestroyIOProcID(device_, proc_);
+    }
+    proc_ = nullptr;
+}
+
+std::shared_ptr<SideInput> Engine::openSideInput(const std::string& uid, int firstChannel) {
+    if (state_ != State::Running) return nullptr;
+    const AudioObjectID dev = findInputDevice(uid);
+    if (dev == kAudioObjectUnknown) return nullptr;
+    auto in = std::make_shared<SideInput>();
+    if (in->start(dev, firstChannel, rate_)) return nullptr;
+    return in;
 }
 
 void SideOutput::stop() {
@@ -1125,6 +1196,19 @@ void Engine::process(AudioBufferList* out, const AudioTimeStamp* outTime) {
         if (hasChain) runSlots(chain->lanes[lane], laneL_.data(), laneR_.data(), frames, bypass);   // also while silent: tails ring out
         for (int f = 0; f < frames; ++f) { mainL_[size_t(f)] += laneL_[size_t(f)]; mainR_[size_t(f)] += laneR_[size_t(f)]; }
     }
+
+    // Hardware inputs, each through its own chain; the ones routed to the mix join it here, after the apps.
+    if (chain)
+        for (const InputPath& in : chain->inputs) {
+            if (!in.source) continue;
+            in.source->pull(pathL_.data(), pathR_.data(), frames);
+            runSlots(in.slots, pathL_.data(), pathR_.data(), frames, bypass);
+            if (in.muted || !in.toMix) continue;
+            for (int f = 0; f < frames; ++f) {
+                mainL_[size_t(f)] += pathL_[size_t(f)] * in.gain;
+                mainR_[size_t(f)] += pathR_[size_t(f)] * in.gain;
+            }
+        }
 
     const float pkL = peakOf(rawL_.data(), frames), pkR = peakOf(rawR_.data(), frames);
     raise(meters_.inL, pkL);

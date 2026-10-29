@@ -105,7 +105,7 @@ juce_add_gui_app(ZeroHijackApp
     VERSION ${ZH_VERSION}
     COMPANY_NAME "Zero Hijack"
     ICON_BIG Resources/Icon/AppIcon.png
-    PLIST_TO_MERGE "<plist><dict><key>NSDocumentsFolderUsageDescription</key><string>Some plug-ins keep their presets or licences in Documents.</string><key>NSBluetoothAlwaysUsageDescription</key><string>Zero Hijack connects your Bluetooth headphones when you choose them as the output.</string><key>CFBundleLocalizations</key><array><string>en</string><string>es</string></array><key>CFBundleDevelopmentRegion</key><string>en</string></dict></plist>")
+    PLIST_TO_MERGE "<plist><dict><key>NSDocumentsFolderUsageDescription</key><string>Some plug-ins keep their presets or licences in Documents.</string><key>NSMicrophoneUsageDescription</key><string>Zero Hijack processes the inputs you add, such as a microphone, through their plug-ins.</string><key>NSBluetoothAlwaysUsageDescription</key><string>Zero Hijack connects your Bluetooth headphones when you choose them as the output.</string><key>CFBundleLocalizations</key><array><string>en</string><string>es</string></array><key>CFBundleDevelopmentRegion</key><string>en</string></dict></plist>")
 
 # Schibsted Grotesk and Spline Sans Mono (SIL Open Font License, Resources/Fonts/OFL-*.txt), embedded.
 juce_add_binary_data(ZHFonts SOURCES

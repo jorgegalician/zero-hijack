@@ -122,6 +122,16 @@ public:
     static juce::String outputOwner(const juce::String& name) { return "out:" + name; }
     static bool isOutputOwner(const juce::String& owner) { return owner.startsWith("out:"); }
 
+    // ---- input paths: hardware inputs, each with its own chain, optionally joining the mix. Owner key inputOwner(name).
+    struct InputView { juce::String name, deviceUID; int channel = 0; float gainDb = 0.f; bool muted = false, toMix = false, live = false; int latency = 0; };
+    std::vector<InputView> inputPaths() const;
+    std::vector<SlotView> inputSlots(const juce::String& name) const { return appSlots(inputOwner(name)); }
+    bool addInputPath(const juce::String& name, const juce::String& deviceUID, int channel);   // false when the name is taken
+    void removeInputPath(const juce::String& name);
+    void setInputPath(const juce::String& name, float gainDb, bool muted, bool toMix);
+    static juce::String inputOwner(const juce::String& name) { return "in:" + name; }
+    static bool isInputOwner(const juce::String& owner) { return owner.startsWith("in:"); }
+
     // ---- plugin browser
     juce::StringArray favoritePlugins() const { return favorites_; }   // fileOrIdentifier
     juce::StringArray recentPlugins() const { return recents_; }       // most recent first
@@ -357,6 +367,13 @@ private:
         std::shared_ptr<engine::SideOutput> side;       // open while the engine runs, for another device
     };
     void reopenOutputSides();   // message thread: after the engine (re)starts
+    struct InputPathState {
+        juce::String name, deviceUID; int channel = 0; float gainDb = 0.f; bool muted = false, toMix = false;
+        std::vector<engine::SlotPtr> slots;
+        std::shared_ptr<engine::SideInput> source;   // open while the engine runs
+    };
+    std::vector<InputPathState> inputs_;   // under lock_
+    InputPathState* findInput(const juce::String& owner);   // under lock_
     std::vector<OutputPathState> outputs_;   // under lock_
     OutputPathState* findOutput(const juce::String& owner);   // by owner key; under lock_   // the driver lane of each app chain; kept while it exists so audio never jumps
     std::set<juce::String> soloed_;

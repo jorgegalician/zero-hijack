@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "Loudness.h"
+#include "SideInput.h"
 #include "SideOutput.h"
 #include "common/Error.h"
 
@@ -100,10 +101,21 @@ struct OutputPath {
     std::shared_ptr<SideOutput> side;
 };
 
+// A hardware input with its own chain (docs/DESIGN.md §3). After its chain it joins the mix at `gain` when `toMix`, so
+// every output hears it; later it also feeds the ZH Mic virtual input.
+struct InputPath {
+    std::shared_ptr<SideInput> source;
+    std::vector<SlotPtr> slots;
+    float gain = 1.f;
+    bool toMix = false;
+    bool muted = false;
+};
+
 struct Chain {
     std::vector<SlotPtr> slots;
     std::vector<std::vector<SlotPtr>> lanes;
     std::vector<OutputPath> outputs;
+    std::vector<InputPath> inputs;
 };
 
 }  // namespace zh::engine

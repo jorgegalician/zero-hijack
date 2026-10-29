@@ -313,6 +313,7 @@ void Core::restartEngine() {
         {
             juce::ScopedLock sl(lock_);
             for (auto& o : outputs_) otherDevices = otherDevices || o.deviceUID.isNotEmpty();
+            otherDevices = otherDevices || !inputs_.empty();
         }
         if (otherDevices) reopenOutputSides();   // the rate may have changed: each one is opened again at the new one
     }
@@ -525,6 +526,7 @@ std::vector<SlotPtr> Core::allSlots() const {
     auto all = chain_->slots;
     for (auto& [key, list] : appChains_) all.insert(all.end(), list.begin(), list.end());
     for (auto& o : outputs_) all.insert(all.end(), o.slots.begin(), o.slots.end());
+    for (auto& i : inputs_) all.insert(all.end(), i.slots.begin(), i.slots.end());
     return all;
 }
 
@@ -538,6 +540,9 @@ bool Core::ownerOf(int id, juce::String& owner) const {
     for (auto& o : outputs_)
         for (auto& s : o.slots)
             if (s->id == id) { owner = outputOwner(o.name); return true; }
+    for (auto& i : inputs_)
+        for (auto& s : i.slots)
+            if (s->id == id) { owner = inputOwner(i.name); return true; }
     return false;
 }
 
@@ -546,6 +551,10 @@ std::vector<SlotPtr> Core::listOf(const juce::String& owner) const {
     if (owner.isEmpty()) return chain_->slots;
     if (isOutputOwner(owner)) {
         for (auto& o : outputs_) if (outputOwner(o.name) == owner) return o.slots;
+        return {};
+    }
+    if (isInputOwner(owner)) {
+        for (auto& i : inputs_) if (inputOwner(i.name) == owner) return i.slots;
         return {};
     }
     auto it = appChains_.find(owner);
@@ -558,11 +567,12 @@ void Core::setList(const juce::String& owner, std::vector<SlotPtr> slots) {
         rebuildChainFrom(std::move(slots));
         return;
     }
-    if (isOutputOwner(owner)) {
+    if (isOutputOwner(owner) || isInputOwner(owner)) {
         std::vector<SlotPtr> master;
         {
             juce::ScopedLock sl(lock_);
             if (auto* o = findOutput(owner)) o->slots = std::move(slots);
+            else if (auto* i = findInput(owner)) i->slots = std::move(slots);
             master = chain_->slots;
         }
         rebuildChainFrom(std::move(master));
@@ -612,6 +622,8 @@ void Core::rebuildChainFrom(std::vector<SlotPtr> slots) {
         fresh->lanes = laneChains();
         for (auto& o : outputs_)
             fresh->outputs.push_back({o.pair, o.slots, juce::Decibels::decibelsToGain(o.gainDb), o.muted, o.side});
+        for (auto& i : inputs_)
+            fresh->inputs.push_back({i.source, i.slots, juce::Decibels::decibelsToGain(i.gainDb), i.toMix, i.muted});
         chain_ = fresh;
     }
     engine_.publishChain(fresh);
@@ -891,7 +903,7 @@ int Core::appChainCount() const {
 }
 
 bool Core::canAddToApp(const juce::String& appKey) const {
-    if (appKey.isEmpty() || isOutputOwner(appKey)) return true;
+    if (appKey.isEmpty() || isOutputOwner(appKey) || isInputOwner(appKey)) return true;
     if (preview_) return true;
     juce::ScopedLock sl(lock_);
     return appChains_.count(appKey) || int(appChains_.size()) < kMaxAppChains;
@@ -930,10 +942,66 @@ bool Core::addOutputPath(const juce::String& name, int pair, const juce::String&
     return true;
 }
 
+Core::InputPathState* Core::findInput(const juce::String& owner) {
+    for (auto& i : inputs_) if (inputOwner(i.name) == owner) return &i;
+    return nullptr;
+}
+
+std::vector<Core::InputView> Core::inputPaths() const {
+    juce::ScopedLock sl(lock_);
+    std::vector<InputView> v;
+    for (auto& i : inputs_) {
+        int latency = 0;
+        for (auto& s : i.slots) if (s->wantActive.load()) latency += s->latency.load();
+        v.push_back({i.name, i.deviceUID, i.channel, i.gainDb, i.muted, i.toMix, i.source != nullptr, latency});
+    }
+    return v;
+}
+
+bool Core::addInputPath(const juce::String& name, const juce::String& deviceUID, int channel) {
+    {
+        juce::ScopedLock sl(lock_);
+        if (name.isEmpty() || deviceUID.isEmpty() || findInput(inputOwner(name))) return false;
+        InputPathState i;
+        i.name = name;
+        i.deviceUID = deviceUID;
+        i.channel = channel;
+        inputs_.push_back(std::move(i));
+    }
+    reopenOutputSides();
+    return true;
+}
+
+void Core::removeInputPath(const juce::String& name) {
+    std::vector<SlotPtr> master;
+    {
+        juce::ScopedLock sl(lock_);
+        inputs_.erase(std::remove_if(inputs_.begin(), inputs_.end(), [&](auto& i) { return i.name == name; }), inputs_.end());
+        master = chain_->slots;
+    }
+    rebuildChainFrom(std::move(master));
+}
+
+void Core::setInputPath(const juce::String& name, float gainDb, bool muted, bool toMix) {
+    std::vector<SlotPtr> master;
+    {
+        juce::ScopedLock sl(lock_);
+        auto* i = findInput(inputOwner(name));
+        if (!i) return;
+        i->gainDb = gainDb;
+        i->muted = muted;
+        i->toMix = toMix;
+        master = chain_->slots;
+    }
+    rebuildChainFrom(std::move(master));
+}
+
+// Opens (again) every other-device output and every hardware input at the engine's current rate.
 void Core::reopenOutputSides() {
     std::vector<SlotPtr> master;
     {
         juce::ScopedLock sl(lock_);
+        for (auto& i : inputs_) i.source = preview_ ? nullptr : engine_.openSideInput(i.deviceUID.toStdString(), i.channel);
         for (auto& o : outputs_)
             o.side = o.deviceUID.isEmpty() || preview_ ? nullptr : engine_.openSideOutput(o.deviceUID.toStdString(), o.pair);
         master = chain_->slots;
@@ -1882,6 +1950,21 @@ void Core::saveState() {
                 }
                 slotsVar.add(juce::var(o.get()));
             }
+        for (auto& in : inputs_)
+            for (auto& s : in.slots) {
+                juce::DynamicObject::Ptr o = new juce::DynamicObject();
+                o->setProperty("id", s->id);
+                o->setProperty("app", inputOwner(in.name));
+                o->setProperty("active", s->wantActive.load());
+                if (!s->alias.empty()) o->setProperty("alias", u8(s->alias));
+                if (auto xml = s->description.createXml()) o->setProperty("description", xml->toString());
+                if (s->plugin) {
+                    juce::MemoryBlock state;
+                    s->plugin->getStateInformation(state);
+                    o->setProperty("state", state.toBase64Encoding());
+                }
+                slotsVar.add(juce::var(o.get()));
+            }
         // Slots that have not finished loading yet must survive a quit.
         for (auto& p : pending_) {
             juce::DynamicObject::Ptr o = new juce::DynamicObject();
@@ -1908,6 +1991,18 @@ void Core::saveState() {
             outs.add(juce::var(o.get()));
         }
         root->setProperty("outputs", outs);
+        juce::Array<juce::var> ins;
+        for (auto& in : inputs_) {
+            juce::DynamicObject::Ptr o = new juce::DynamicObject();
+            o->setProperty("name", in.name);
+            o->setProperty("device", in.deviceUID);
+            o->setProperty("channel", in.channel);
+            o->setProperty("gainDb", in.gainDb);
+            o->setProperty("muted", in.muted);
+            o->setProperty("toMix", in.toMix);
+            ins.add(juce::var(o.get()));
+        }
+        root->setProperty("inputs", ins);
     }
 
     dataDir().createDirectory();
@@ -2009,6 +2104,20 @@ void Core::loadState() {
                 outputs_.push_back(std::move(out));
             }
 
+    inputs_.clear();
+    if (auto* arr = o->getProperty("inputs").getArray())
+        for (auto& a : *arr)
+            if (a["name"].toString().isNotEmpty() && a["device"].toString().isNotEmpty()) {
+                InputPathState in;
+                in.name = a["name"].toString();
+                in.deviceUID = a["device"].toString();
+                in.channel = int(a["channel"]);
+                in.gainDb = float(double(a["gainDb"]));
+                in.muted = bool(a["muted"]);
+                in.toMix = bool(a["toMix"]);
+                inputs_.push_back(std::move(in));
+            }
+
     if (auto* arr = o->getProperty("slots").getArray())
         for (auto& sv : *arr) {
             SavedSlot s;
@@ -2054,6 +2163,10 @@ void Core::instantiateSaved() {
             for (auto& [key, list] : apps) {
                 if (isOutputOwner(key)) {
                     if (auto* out = findOutput(key)) out->slots = std::move(list);
+                    continue;
+                }
+                if (isInputOwner(key)) {
+                    if (auto* in = findInput(key)) in->slots = std::move(list);
                     continue;
                 }
                 if (lane >= kMaxAppChains) break;
