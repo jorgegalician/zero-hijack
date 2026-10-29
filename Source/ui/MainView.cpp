@@ -2235,6 +2235,7 @@ void MainWindow::snapshot(const juce::File& dir) {
         console.openDrawer(1);
         write(console, "1e-drawer-input");
         console.openDrawer(0);
+        console.openApps.insert("com.spotify.client");
         write(console, "1f-drawer-system");
         console.openDrawer(-1);
         core.setBypass(true);

@@ -1,5 +1,7 @@
 #pragma once
 
+#include <set>
+
 // Pieces shared by the views of the UI (not part of the public interface).
 
 #include "app/Core.h"
@@ -90,6 +92,7 @@ public:
     std::function<void(int strip)> onOpen;                          // a strip's header was clicked: open its drawer
     std::function<void(const juce::String& owner)> onAddPlugin;    // the strip's + : add to that chain
     bool preview = false;                                           // offline render: demo levels
+    std::set<juce::String> openApps;                                // System drawer: apps showing their plug-ins
     int drawerScroll = 0;                                           // the drawer scrolls when it is taller than the window
     bool mini = false;                                              // the menu bar's mini console (docs/DESIGN.md §5)
     static constexpr int kMiniHeight = 470;
@@ -146,7 +149,8 @@ private:
     int latencyAt(juce::Point<int>) const;   // the Altered banner's way out
     juce::Rectangle<int> drawerClose, drawerMute, drawerBypass, drawerAdd;
     std::vector<std::pair<juce::String, juce::Rectangle<int>>> listenHits;   // monitor name → segment
-    std::vector<std::pair<int, juce::Rectangle<int>>> drawerChecks, drawerNames;   // slot id → check mark / name
+    std::vector<std::pair<int, juce::Rectangle<int>>> drawerChecks, drawerNames;
+    std::vector<std::pair<juce::String, juce::Rectangle<int>>> appChevrons, appAdds;     // app key → chevron / its "+ Add plug-in"   // slot id → check mark / name
     int ticks = 0;
 };
 

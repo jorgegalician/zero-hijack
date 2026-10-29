@@ -336,6 +336,7 @@
 {"plays_outside_the_chain_it_a023", " plays outside the chain: it uses a different output."},
 {"plug_in_1e9c", "Plug-in"},
 {"plug_in_error_6f31", "Plug-in error"},
+{"plug_in_lc_3f2e", "plug-in"},
 {"plug_ins_4a10", "plug-ins"},
 {"plug_ins_apps_and_monitoring_615a", "Plug-ins, apps and monitoring in the menu bar"},
 {"previous_14f4", "Previous"},

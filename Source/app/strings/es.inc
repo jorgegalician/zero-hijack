@@ -336,6 +336,7 @@
 {"plays_outside_the_chain_it_a023", " suena fuera de la cadena: tiene otra salida elegida."},
 {"plug_in_1e9c", "Plug-in"},
 {"plug_in_error_6f31", "Error del plug-in"},
+{"plug_in_lc_3f2e", "plug-in"},
 {"plug_ins_4a10", "plug-ins"},
 {"plug_ins_apps_and_monitoring_615a", "Plugins, apps y escucha en el menú de la barra"},
 {"previous_14f4", "Anterior"},

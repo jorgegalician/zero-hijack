@@ -569,15 +569,28 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
     }
     // Sections by endpoint kind.
     auto rowLine = [&](int x, int y, int w) { g.setColour(panelLine); g.fillRect(x, y, w, 1); };
+    appChevrons.clear();
+    appAdds.clear();
     if (s.kind == Strip::System) {
         const auto rows = core.appRows();
-        const int h = 48 + int(rows.size()) * kRowH;
+        const auto info = core.deviceInfo();
+        const double rate = info.sampleRate > 0 ? info.sampleRate : 48000.0;
+        int h = 48 + int(rows.size()) * kRowH;
+        for (auto& a : rows)
+            if (openApps.count(a.key)) h += (int(core.appSlots(a.key).size()) + 1) * 34;
         const int x = section(g, area, tr("apps_b71c"), h);
         int y = area.getY() - h + 6;
-        const auto appKeys = rows;
         for (auto& a : rows) {
-            const bool chain = !core.appSlots(a.key).empty();
-            icon(g, icons::chevron, juce::Rectangle<float>(float(x), float(y + 13), 12.f, 12.f).withX(float(x)), chain ? accent : fainter, 2.f);
+            const auto slots = core.appSlots(a.key);
+            const bool isOpen = openApps.count(a.key) > 0;
+            auto chev = juce::Rectangle<int>(x - 4, y, 24, kRowH);
+            appChevrons.push_back({a.key, chev});
+            {
+                juce::Graphics::ScopedSaveState st(g);
+                const auto c = chev.withSizeKeepingCentre(12, 12).toFloat();
+                if (!isOpen) g.addTransform(juce::AffineTransform::rotation(-juce::MathConstants<float>::halfPi, c.getCentreX(), c.getCentreY()));
+                icon(g, icons::chevron, c, slots.empty() ? fainter : accent, 2.f);
+            }
             drawAppIcon(g, a.bundleID, a.name, juce::Rectangle<float>(float(x + 22), float(y + 8), 22.f, 22.f));
             g.setFont(fonts::sans(14.f, 500));
             g.setColour(a.playing ? text : faint);
@@ -585,12 +598,41 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
             g.setFont(fonts::mono(13.f));
             g.setColour(dim);
             g.drawText(fmtGain(a.gainDb, a.muted), area.getRight() - 120, y, 120, kRowH - 2, juce::Justification::centredRight);
-            if (chain) {
+            if (!slots.empty()) {
+                int lat = 0;
+                for (auto& v : slots) lat += v.active ? v.latency : 0;
                 g.setFont(fonts::sans(12.f));
                 g.setColour(faint);
-                g.drawText(String(int(core.appSlots(a.key).size())) + " " + tr("plug_ins_4a10"), x + 280, y, 160, kRowH - 2, juce::Justification::centredLeft);
+                g.drawText(String(int(slots.size())) + " " + (slots.size() == 1 ? tr("plug_in_lc_3f2e") : tr("plug_ins_4a10")) + u8(" · ") + num(1000.0 * lat / rate, 2) + " ms",
+                           x + 280, y, 220, kRowH - 2, juce::Justification::centredLeft);
             }
             y += kRowH;
+            rowLine(x, y, area.getRight() - x);
+            if (!isOpen) continue;
+            // The app's own plug-ins, in the chain row style, then its add action.
+            for (auto& v : slots) {
+                auto mark = juce::Rectangle<int>(x + 22, y, 24, 34);
+                if (v.failed) icon(g, kReload, mark.withSizeKeepingCentre(13, 13).toFloat(), danger, 2.f);
+                else if (v.active) icon(g, kCheck, mark.withSizeKeepingCentre(14, 14).toFloat(), accent, 2.4f);
+                drawerChecks.push_back({v.id, mark});
+                g.setFont(fonts::sans(13.f, 500));
+                g.setColour(v.failed ? danger : v.active ? text : fainter);
+                const String nm = u8(v.name);
+                const int nw = textWidth(g.getCurrentFont(), nm);
+                g.drawText(nm, x + 54, y, nw + 2, 34, juce::Justification::centredLeft);
+                drawerNames.push_back({v.id, {x + 54, y, nw, 34}});
+                g.setFont(fonts::mono(12.f));
+                g.setColour(dim);
+                g.drawText(num(1000.0 * v.latency / rate, 2), area.getRight() - 120, y, 120, 34, juce::Justification::centredRight);
+                y += 34;
+            }
+            g.setFont(fonts::sans(13.f, 500));
+            g.setColour(accent);
+            const String addT = "+ " + tr("add_plug_in_a669");
+            auto add = juce::Rectangle<int>(x + 54, y, textWidth(g.getCurrentFont(), addT) + 8, 34);
+            g.drawText(addT, add, juce::Justification::centredLeft);
+            appAdds.push_back({a.key, add});
+            y += 34;
             rowLine(x, y, area.getRight() - x);
         }
     } else {
@@ -1013,6 +1055,10 @@ void ConsoleView::mouseDown(const juce::MouseEvent& e) {
             }
         for (auto& [id, r] : drawerNames)
             if (r.contains(p)) { core.openEditor(id); return; }
+        for (auto& [key, r] : appChevrons)
+            if (r.contains(p)) { if (!openApps.erase(key)) openApps.insert(key); repaint(); return; }
+        for (auto& [key, r] : appAdds)
+            if (r.contains(p)) { if (onAddPlugin) onAddPlugin(key); return; }
         for (auto& [name, r] : listenHits)
             if (r.contains(p)) {
                 const bool channel = name == "stereo" || name == "mono" || name == "side" || name == "left" || name == "right";
