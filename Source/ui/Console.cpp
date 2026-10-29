@@ -1021,11 +1021,11 @@ void ConsoleView::paintMini(Graphics& g) {
     g.setFont(fonts::label());
     g.setColour(faint);
     const String lbl = tr("chain_7d22") + u8(" · ") + s.name;
-    const int lw = textWidth(g.getCurrentFont(), lbl);
-    g.drawText(lbl, head.removeFromLeft(lw + 4), juce::Justification::centredLeft);
+    const int lw = std::min(textWidth(g.getCurrentFont(), lbl) + 4, head.getWidth() * 45 / 100);
+    g.drawText(lbl, head.removeFromLeft(lw), juce::Justification::centredLeft, true);
     g.setFont(fonts::sans(13.f, 500));
     g.setColour(s.slots.empty() ? faint : text);
-    g.drawText(s.chain, head.withTrimmedLeft(12), juce::Justification::centredLeft);
+    g.drawText(s.chain, head.withTrimmedLeft(12), juce::Justification::centredLeft, true);
     const auto info = core.deviceInfo();
     const double rate = info.sampleRate > 0 ? info.sampleRate : 48000.0;
     for (auto& v : s.slots) {
