@@ -457,6 +457,15 @@ void Engine::setMasterMuted(bool muted) {
     setControl(kAudioMuteControlClassID, kAudioBooleanControlPropertyValue, &m, sizeof m);
 }
 
+std::shared_ptr<SideOutput> Engine::openSideOutput(const std::string& uid, int firstChannel) {
+    if (state_ != State::Running) return nullptr;
+    const AudioObjectID dev = findDevice(uid);
+    if (dev == kAudioObjectUnknown || dev == device_) return nullptr;
+    auto side = std::make_shared<SideOutput>();
+    if (side->start(dev, firstChannel, rate_)) return nullptr;
+    return side;
+}
+
 void Engine::startSide() {
     sideOn_ = false;
     side_.stop();
@@ -1164,13 +1173,14 @@ void Engine::process(AudioBufferList* out, const AudioTimeStamp* outTime) {
     // (the buffers were zeroed above).
     if (chain)
         for (const OutputPath& o : chain->outputs) {
-            if (o.muted || o.pair == mainPair || o.pair == rawPair) continue;
+            if (o.muted || (!o.side && (o.pair == mainPair || o.pair == rawPair))) continue;
             std::memcpy(pathL_.data(), mainL_.data(), size_t(frames) * sizeof(float));
             std::memcpy(pathR_.data(), mainR_.data(), size_t(frames) * sizeof(float));
             runSlots(o.slots, pathL_.data(), pathR_.data(), frames, bypass);
             if (o.gain != 1.f)
                 for (int f = 0; f < frames; ++f) { pathL_[size_t(f)] *= o.gain; pathR_[size_t(f)] *= o.gain; }
-            writePair(o.pair, pathL_.data(), pathR_.data());
+            if (o.side) o.side->push(pathL_.data(), pathR_.data(), frames);
+            else writePair(o.pair, pathL_.data(), pathR_.data());
         }
 
     // The monitor chain, over everything.

@@ -112,10 +112,11 @@ public:
 
     // ---- output paths: further output pairs on the interface, each with a chain of its own (docs/DESIGN.md §3). Their
     // plug-ins are added, moved and removed like an app's, with outputOwner(name) as the owner key.
-    struct OutputView { juce::String name; int pair = 0; float gainDb = 0.f; bool muted = false; int latency = 0; };
+    // `deviceUID` empty: a pair of the main interface; otherwise that device's pair (resampled, not sample-aligned).
+    struct OutputView { juce::String name; int pair = 0; float gainDb = 0.f; bool muted = false; int latency = 0; juce::String deviceUID; bool live = true; };
     std::vector<OutputView> outputPaths() const;
     std::vector<SlotView> outputSlots(const juce::String& name) const { return appSlots(outputOwner(name)); }
-    bool addOutputPath(const juce::String& name, int pair);   // false when the name or the pair is taken
+    bool addOutputPath(const juce::String& name, int pair, const juce::String& deviceUID = {});   // false when the name or the pair is taken
     void removeOutputPath(const juce::String& name);
     void setOutputPath(const juce::String& name, int pair, float gainDb, bool muted);
     static juce::String outputOwner(const juce::String& name) { return "out:" + name; }
@@ -350,7 +351,12 @@ private:
     std::shared_ptr<engine::Chain> chain_ = std::make_shared<engine::Chain>();
     std::map<juce::String, std::vector<engine::SlotPtr>> appChains_;   // by app key; never empty lists
     std::map<juce::String, int> appLanes_;
-    struct OutputPathState { juce::String name; int pair = 2; float gainDb = 0.f; bool muted = false; std::vector<engine::SlotPtr> slots; };
+    struct OutputPathState {
+        juce::String name; int pair = 2; float gainDb = 0.f; bool muted = false; std::vector<engine::SlotPtr> slots;
+        juce::String deviceUID;                         // empty: the main interface
+        std::shared_ptr<engine::SideOutput> side;       // open while the engine runs, for another device
+    };
+    void reopenOutputSides();   // message thread: after the engine (re)starts
     std::vector<OutputPathState> outputs_;   // under lock_
     OutputPathState* findOutput(const juce::String& owner);   // by owner key; under lock_   // the driver lane of each app chain; kept while it exists so audio never jumps
     std::set<juce::String> soloed_;

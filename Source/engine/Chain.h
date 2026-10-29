@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "Loudness.h"
+#include "SideOutput.h"
 #include "common/Error.h"
 
 namespace zh::engine {
@@ -94,6 +95,9 @@ struct OutputPath {
     std::vector<SlotPtr> slots;
     float gain = 1.f;              // linear, after the chain
     bool muted = false;
+    // Set when the pair is on another device: the path goes out through it (resampled, its own clock) instead of a pair
+    // of the interface. Opened on the message thread by Engine::openSideOutput.
+    std::shared_ptr<SideOutput> side;
 };
 
 struct Chain {

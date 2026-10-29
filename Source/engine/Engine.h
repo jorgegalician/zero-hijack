@@ -225,6 +225,9 @@ public:
     // The unprocessed copy is going out on its own device right now.
     bool analyzerOnSideDevice() const { return sideOn_.load(); }
     void startSide();   // message thread: (re)opens the copy's own device when the config asks for one
+    // Message thread, engine running: a started output on another device's pair for an OutputPath; null when the device
+    // is absent, is the main one, or would not start.
+    std::shared_ptr<SideOutput> openSideOutput(const std::string& uid, int firstChannel);
 
 private:
     struct OutBuf { uint32_t buffer = 0, offset = 0, stride = 1; };

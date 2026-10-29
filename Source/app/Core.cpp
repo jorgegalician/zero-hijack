@@ -309,6 +309,12 @@ void Core::restartEngine() {
     } else {
         if (isEngineError(lastError_.code)) lastError_ = {};
         if (takeDefault_ && onboarded_) engine_.takeDefaultOutput();
+        bool otherDevices = false;
+        {
+            juce::ScopedLock sl(lock_);
+            for (auto& o : outputs_) otherDevices = otherDevices || o.deviceUID.isNotEmpty();
+        }
+        if (otherDevices) reopenOutputSides();   // the rate may have changed: each one is opened again at the new one
     }
     lastCycles_ = 0;
     stalledTicks_ = 0;
@@ -605,7 +611,7 @@ void Core::rebuildChainFrom(std::vector<SlotPtr> slots) {
         juce::ScopedLock sl(lock_);
         fresh->lanes = laneChains();
         for (auto& o : outputs_)
-            fresh->outputs.push_back({o.pair, o.slots, juce::Decibels::decibelsToGain(o.gainDb), o.muted});
+            fresh->outputs.push_back({o.pair, o.slots, juce::Decibels::decibelsToGain(o.gainDb), o.muted, o.side});
         chain_ = fresh;
     }
     engine_.publishChain(fresh);
@@ -902,20 +908,37 @@ std::vector<Core::OutputView> Core::outputPaths() const {
     for (auto& o : outputs_) {
         int latency = 0;
         for (auto& s : o.slots) if (s->wantActive.load()) latency += s->latency.load();
-        v.push_back({o.name, o.pair, o.gainDb, o.muted, latency});
+        v.push_back({o.name, o.pair, o.gainDb, o.muted, latency, o.deviceUID, o.deviceUID.isEmpty() || o.side != nullptr});
     }
     return v;
 }
 
-bool Core::addOutputPath(const juce::String& name, int pair) {
+bool Core::addOutputPath(const juce::String& name, int pair, const juce::String& deviceUID) {
+    const bool here = deviceUID.isEmpty() || u8(engine_.config().deviceUID) == deviceUID;
     {
         juce::ScopedLock sl(lock_);
-        if (name.isEmpty() || findOutput(outputOwner(name)) || pair == engine_.config().mainOut) return false;
-        for (auto& o : outputs_) if (o.pair == pair) return false;
-        outputs_.push_back({name, pair, 0.f, false, {}});
+        if (name.isEmpty() || findOutput(outputOwner(name))) return false;
+        if (here && pair == engine_.config().mainOut) return false;
+        for (auto& o : outputs_) if (o.pair == pair && o.deviceUID == (here ? juce::String() : deviceUID)) return false;
+        OutputPathState o;
+        o.name = name;
+        o.pair = pair;
+        o.deviceUID = here ? juce::String() : deviceUID;
+        outputs_.push_back(std::move(o));
     }
-    setList(outputOwner(name), {});
+    reopenOutputSides();
     return true;
+}
+
+void Core::reopenOutputSides() {
+    std::vector<SlotPtr> master;
+    {
+        juce::ScopedLock sl(lock_);
+        for (auto& o : outputs_)
+            o.side = o.deviceUID.isEmpty() || preview_ ? nullptr : engine_.openSideOutput(o.deviceUID.toStdString(), o.pair);
+        master = chain_->slots;
+    }
+    rebuildChainFrom(std::move(master));
 }
 
 void Core::removeOutputPath(const juce::String& name) {
@@ -934,9 +957,11 @@ void Core::setOutputPath(const juce::String& name, int pair, float gainDb, bool 
         juce::ScopedLock sl(lock_);
         auto* o = findOutput(outputOwner(name));
         if (!o) return;
+        const bool moved = o->pair != pair;
         o->pair = pair;
         o->gainDb = gainDb;
         o->muted = muted;
+        if (moved && o->deviceUID.isNotEmpty()) o->side = engine_.openSideOutput(o->deviceUID.toStdString(), pair);
         master = chain_->slots;
     }
     rebuildChainFrom(std::move(master));
@@ -1879,6 +1904,7 @@ void Core::saveState() {
             o->setProperty("pair", out.pair);
             o->setProperty("gainDb", out.gainDb);
             o->setProperty("muted", out.muted);
+            if (out.deviceUID.isNotEmpty()) o->setProperty("device", out.deviceUID);
             outs.add(juce::var(o.get()));
         }
         root->setProperty("outputs", outs);
@@ -1973,7 +1999,15 @@ void Core::loadState() {
     if (auto* arr = o->getProperty("outputs").getArray())
         for (auto& a : *arr)
             if (a["name"].toString().isNotEmpty())
-                outputs_.push_back({a["name"].toString(), int(a["pair"]), float(double(a["gainDb"])), bool(a["muted"]), {}});
+            {
+                OutputPathState out;
+                out.name = a["name"].toString();
+                out.pair = int(a["pair"]);
+                out.gainDb = float(double(a["gainDb"]));
+                out.muted = bool(a["muted"]);
+                out.deviceUID = a["device"].toString();
+                outputs_.push_back(std::move(out));
+            }
 
     if (auto* arr = o->getProperty("slots").getArray())
         for (auto& sv : *arr) {
