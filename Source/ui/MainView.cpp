@@ -2229,6 +2229,9 @@ void MainWindow::snapshot(const juce::File& dir) {
         write(console, "1c-console");
         console.openDrawer(2);
         write(console, "1d-drawer-output");
+        console.drawerScroll = 400;
+        console.repaint();
+        write(console, "1d2-drawer-output-scrolled");
         console.openDrawer(1);
         write(console, "1e-drawer-input");
         console.openDrawer(0);

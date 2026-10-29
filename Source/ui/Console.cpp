@@ -172,6 +172,7 @@ void ConsoleView::timerCallback() {
         } else if (s.kind == Strip::Main) {
             l = m.outL.exchange(0.f); r = m.outR.exchange(0.f); lufs = m.lufsOut.load();
         }
+        if (s.kind == Strip::System) { inPeakDb = toDb(std::max(l, r)) > inPeakDb ? toDb(std::max(l, r)) : inPeakDb - 0.5f; inLufs = lufs; }
         decay(s.peakL, l);
         decay(s.peakR, r);
         s.maxPeakDb = std::max(s.maxPeakDb, toDb(std::max(l, r)));
@@ -209,7 +210,13 @@ void ConsoleView::paint(Graphics& g) {
         }
         g.setColour(line);
         g.fillRect(area.removeFromTop(1));
-        paintDrawer(g, strips[size_t(open)], area);
+        {
+            juce::Graphics::ScopedSaveState clip(g);
+            g.reduceClipRegion(area);
+            const int visible = area.getHeight();
+            paintDrawer(g, strips[size_t(open)], area.withY(area.getY() - drawerScroll).withHeight(4000));
+            drawerScroll = juce::jlimit(0, std::max(0, drawerContentH - visible), drawerScroll);
+        }
         paintFooter(g, getLocalBounds().removeFromBottom(kFooterH));
         return;
     }
@@ -509,6 +516,7 @@ int ConsoleView::section(Graphics& g, juce::Rectangle<int>& area, const String& 
 
 void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) {
     const bool bypassed = core.bypass();
+    const int top = area.getY();
     area = area.reduced(40, 24);
     drawerChecks.clear();
     drawerNames.clear();
@@ -643,6 +651,81 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
         drawerAdd = {x, y, textWidth(g.getCurrentFont(), addT) + 8, kRowH};
         g.drawText(addT, drawerAdd, juce::Justification::centredLeft);
     }
+    // Out (outputs): L/R meters with peak and LUFS, the Δ against what reaches the endpoint, volume, volume keys.
+    drawerFader = volumeKeys = {};
+    if (s.kind == Strip::Main || s.kind == Strip::Output) {
+        const int x = section(g, area, tr("out_4b19"), 132);
+        auto o = juce::Rectangle<int>(x, area.getY() - 132 + 14, area.getRight() - x, 112);
+        auto meters = o.removeFromTop(40);
+        auto readout = meters.removeFromRight(170);
+        for (int ch = 0; ch < 2; ++ch) {
+            auto m = meters.removeFromTop(14).withTrimmedBottom(6);
+            g.setFont(fonts::mono(11.f));
+            g.setColour(faint);
+            g.drawText(ch == 0 ? "L" : "R", m.removeFromLeft(16), juce::Justification::centredLeft);
+            m = m.withTrimmedRight(24);
+            g.setColour(control);
+            g.fillRect(m);
+            const float lin = ch == 0 ? s.peakL : s.peakR;
+            g.setColour(lin >= 1.f ? danger : text);
+            g.fillRect(m.withWidth(int(float(m.getWidth()) * meterPos(lin))));
+            // Scale ticks every 12 dB.
+            g.setColour(bg);
+            for (int db = -48; db < 0; db += 12) g.fillRect(m.getX() + int(float(m.getWidth()) * float(db + 60) / 60.f), m.getY(), 1, m.getHeight());
+        }
+        g.setFont(fonts::mono(13.f));
+        g.setColour(text);
+        g.drawText(dbText(s.maxPeakDb) + " dB", readout.removeFromTop(18), juce::Justification::centredRight);
+        g.setColour(dim);
+        g.drawText((s.lufs > -100.f ? num(s.lufs, 1) : u8("—")) + " LUFS", readout.removeFromTop(18), juce::Justification::centredRight);
+        // Δ: two-sided around the centre, peak and LUFS against what reaches the endpoint.
+        auto delta = o.removeFromTop(32).withTrimmedTop(6);
+        g.setFont(fonts::label());
+        g.setColour(faint);
+        g.drawText(u8("Δ"), delta.removeFromLeft(16), juce::Justification::centredLeft);
+        auto dreadout = delta.removeFromRight(170);
+        auto bar = delta.withTrimmedRight(24).withSizeKeepingCentre(delta.getWidth() - 24, 6);
+        g.setColour(control);
+        g.fillRect(bar);
+        const float dPeak = s.maxPeakDb > -99.f && inPeakDb > -99.f ? s.maxPeakDb - inPeakDb : 0.f;
+        const float dLufs = s.lufs > -100.f && inLufs > -100.f ? s.lufs - inLufs : 0.f;
+        const int cx = bar.getCentreX();
+        const int dw = int(float(bar.getWidth() / 2) * juce::jlimit(-1.f, 1.f, dLufs / 12.f));
+        g.setColour(text);
+        g.fillRect(dw >= 0 ? juce::Rectangle<int>(cx, bar.getY(), dw, bar.getHeight()) : juce::Rectangle<int>(cx + dw, bar.getY(), -dw, bar.getHeight()));
+        g.setColour(faint);
+        g.fillRect(cx, bar.getY() - 3, 1, bar.getHeight() + 6);
+        g.setFont(fonts::mono(12.f));
+        g.setColour(dim);
+        g.drawText(dbText(dPeak) + " / " + dbText(dLufs) + " LU", dreadout, juce::Justification::centredRight);
+        // Volume and the volume-keys toggle.
+        auto vol = o.removeFromTop(36).withTrimmedTop(6);
+        g.setFont(fonts::label());
+        g.setColour(faint);
+        const String vl = tr("volume_7e5a");
+        g.drawText(vl, vol.removeFromLeft(textWidth(fonts::label(), vl) + 12), juce::Justification::centredLeft);
+        auto keys = vol.removeFromRight(340);
+        drawerFader = vol.withTrimmedRight(24);
+        auto track = drawerFader.withSizeKeepingCentre(drawerFader.getWidth(), 2);
+        g.setColour(line);
+        g.fillRect(track);
+        const int hx = track.getX() + int(float(track.getWidth()) * faderPos(s.volumeDb));
+        g.setColour(text);
+        g.fillRect(hx - 1, drawerFader.getCentreY() - 8, 2, 16);
+        g.setFont(fonts::mono(13.f));
+        g.drawText(dbText(s.volumeDb) + " dB", keys.removeFromLeft(80), juce::Justification::centredRight);
+        keys.removeFromLeft(24);
+        // Toggle: only the main output follows the Mac's volume keys.
+        const bool on = s.kind == Strip::Main;
+        volumeKeys = keys.removeFromRight(34).withSizeKeepingCentre(30, 16);
+        g.setColour(on ? accent : control);
+        g.fillRoundedRectangle(volumeKeys.toFloat(), 8.f);
+        g.setColour(on ? onAccent : dim);
+        g.fillEllipse(juce::Rectangle<float>(float(on ? volumeKeys.getRight() - 14 : volumeKeys.getX() + 2), float(volumeKeys.getY() + 2), 12.f, 12.f));
+        g.setFont(fonts::sans(12.f));
+        g.setColour(dim);
+        g.drawFittedText(tr("mac_volume_keys_control_this_1d6c"), keys.withTrimmedRight(8), juce::Justification::centredRight, 1, 0.85f);
+    }
     // Listen (outputs): two segmented controls, always visible.
     if (s.listenKey) {
         const int x = section(g, area, tr("listen_3e88"), 56);
@@ -667,6 +750,13 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
         int sx = segs(x, {{"", tr("stereo_19a2")}, {"mono", tr("mono_2c8b")}, {"side", tr("side_5b07")}, {"left", tr("left_8d1f")}, {"right", tr("right_0e4c")}}, core.monitorChannel());
         segs(sx + 16, {{"", tr("full_4f63")}, {"lows", tr("lows_7a30")}, {"lowmids", tr("low_mids_2d95")}, {"mids", tr("mids_6c48")}, {"highs", tr("highs_9b12")}}, core.monitorBand());
     }
+    drawerContentH = area.getY() - top + 48;
+}
+
+void ConsoleView::mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& w) {
+    if (open < 0 || mini) { Component::mouseWheelMove(e, w); return; }
+    drawerScroll = std::max(0, drawerScroll - int(w.deltaY * 240.f));
+    repaint();
 }
 
 // ------------------------------------------------------------------ state banners (docs/DESIGN.md §6)
@@ -878,6 +968,7 @@ void ConsoleView::paintMiniStrip(Graphics& g, Strip& s, juce::Rectangle<int> r, 
 
 void ConsoleView::openDrawer(int strip) {
     open = strip;
+    drawerScroll = 0;
     rebuild();
 }
 
@@ -891,6 +982,7 @@ bool ConsoleView::keyPressed(const juce::KeyPress& k) {
 void ConsoleView::mouseDown(const juce::MouseEvent& e) {
     const auto p = e.getPosition();
     dragStrip = -1;
+    dragDrawerFader = false;
     if (bypassButton.contains(p)) { core.setBypass(!core.bypass()); rebuild(); return; }
     if (backToFull.contains(p)) { core.toggleMonitor("off"); rebuild(); return; }
     if (settingsButton.contains(p)) { if (onSettings) onSettings(); return; }
@@ -907,6 +999,7 @@ void ConsoleView::mouseDown(const juce::MouseEvent& e) {
         if (!mini && drawerMute.contains(p)) { toggleMute(s); return; }
         if (!mini && drawerBypass.contains(p)) { core.setBypass(!core.bypass()); repaint(); return; }
         if (drawerAdd.contains(p)) { if (onAddPlugin) onAddPlugin(s.key); return; }
+        if (!mini && drawerFader.contains(p)) { dragStrip = open; dragDrawerFader = true; mouseDrag(e); return; }
         for (auto& [id, r] : drawerChecks)
             if (r.contains(p)) {
                 bool failed = false;
@@ -949,7 +1042,8 @@ void ConsoleView::mouseDown(const juce::MouseEvent& e) {
 void ConsoleView::mouseDrag(const juce::MouseEvent& e) {
     if (dragStrip < 0 || size_t(dragStrip) >= strips.size()) return;
     auto& s = strips[size_t(dragStrip)];
-    const float pos = 1.f - float(e.getPosition().y - s.fader.getY()) / float(std::max(1, s.fader.getHeight()));
+    const float pos = dragDrawerFader ? float(e.getPosition().x - drawerFader.getX()) / float(std::max(1, drawerFader.getWidth()))
+                                      : 1.f - float(e.getPosition().y - s.fader.getY()) / float(std::max(1, s.fader.getHeight()));
     s.volumeDb = faderDb(juce::jlimit(0.f, 1.f, pos));
     if (s.kind == Strip::Main) {
         // The master volume is the driver's 0..1 scalar (it attenuates only).
@@ -965,7 +1059,7 @@ void ConsoleView::mouseDrag(const juce::MouseEvent& e) {
     repaint();
 }
 
-void ConsoleView::mouseUp(const juce::MouseEvent&) { dragStrip = -1; }
+void ConsoleView::mouseUp(const juce::MouseEvent&) { dragStrip = -1; dragDrawerFader = false; }
 
 int ConsoleView::latencyAt(juce::Point<int> p) const {
     if (open >= 0 && !mini && drawerLatency.contains(p)) return open;

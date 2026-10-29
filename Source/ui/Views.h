@@ -90,6 +90,7 @@ public:
     std::function<void(int strip)> onOpen;                          // a strip's header was clicked: open its drawer
     std::function<void(const juce::String& owner)> onAddPlugin;    // the strip's + : add to that chain
     bool preview = false;                                           // offline render: demo levels
+    int drawerScroll = 0;                                           // the drawer scrolls when it is taller than the window
     bool mini = false;                                              // the menu bar's mini console (docs/DESIGN.md §5)
     static constexpr int kMiniHeight = 470;
     int headerInset = 16;                                           // left padding of the header (the window's buttons)
@@ -135,7 +136,11 @@ private:
     juce::Rectangle<int> scenePicker, bypassButton, settingsButton, addInput, addOutput;
     int dragStrip = -1;
     int open = -1;   // strip whose drawer is open
-    juce::Rectangle<int> backToFull, drawerLatency;
+    juce::Rectangle<int> backToFull, drawerLatency, drawerFader, volumeKeys;
+    bool dragDrawerFader = false;
+    int drawerContentH = 0;
+    void mouseWheelMove(const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
+    float inPeakDb = -100.f, inLufs = -200.f;   // what reaches the endpoint, for the Δ meter
     int hoveredLatency = -2;   // strip index whose latency is under the pointer; -2 none
     int latencyAt(juce::Point<int>) const;   // the Altered banner's way out
     juce::Rectangle<int> drawerClose, drawerMute, drawerBypass, drawerAdd;
