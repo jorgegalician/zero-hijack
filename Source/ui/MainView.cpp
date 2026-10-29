@@ -1977,6 +1977,7 @@ public:
         console.onDragWindow = [this](bool twice) { if (getPeer()) platform::dragWindow(getPeer()->getNativeHandle(), twice); };
         console.onLatency = [this](juce::Rectangle<int> area, const std::vector<app::SlotView>& slots, bool pin) { showLatency(area, slots, pin); };
         console.onLatencyLeave = [this] { if (!latencyPinned) latencyCard.reset(); };
+        console.onRoutingHelp = [](const String& apps) { routingHelp(apps); };
         clickAway.onDown = [this](const juce::MouseEvent&) {
             // Any click elsewhere unpins it (the click that pinned it arrives before this listener is added).
             latencyPinned = false;

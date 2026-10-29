@@ -103,6 +103,7 @@ public:
     // `screenArea`. onLatencyLeave: the pointer left it (a pinned card stays).
     std::function<void(juce::Rectangle<int> screenArea, const std::vector<app::SlotView>& slots, bool pin)> onLatency;
     std::function<void()> onLatencyLeave;
+    std::function<void(const juce::String& apps)> onRoutingHelp;   // the System drawer's footnote action
     void mouseMove(const juce::MouseEvent&) override;
     void mouseExit(const juce::MouseEvent&) override;
     void rebuild();                                                 // re-read the endpoints from Core
@@ -140,7 +141,8 @@ private:
     juce::Rectangle<int> scenePicker, bypassButton, settingsButton, addInput, addOutput;
     int dragStrip = -1;
     int open = -1;   // strip whose drawer is open
-    juce::Rectangle<int> backToFull, drawerLatency, drawerFader, volumeKeys;
+    juce::Rectangle<int> backToFull, drawerLatency, drawerFader, volumeKeys, routeHelp, toMicRow, toMixRow;
+    juce::String outsideNames;
     bool dragDrawerFader = false;
     int drawerContentH = 0;
     void mouseWheelMove(const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
