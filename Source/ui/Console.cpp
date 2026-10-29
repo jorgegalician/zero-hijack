@@ -694,9 +694,16 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
         g.setColour(text);
         g.drawText(s.kind == Strip::Input ? s.device : tr("system_5f1a"), x, area.getY() - 48, 300, 44, juce::Justification::centredLeft);
         if (s.kind == Strip::Input) {
+            // Peak meter of the incoming signal, between the channel and the note.
+            auto well = juce::Rectangle<int>(x + 120, area.getY() - 48 + 18, 220, 8);
+            g.setColour(control);
+            g.fillRect(well);
+            const float lin = std::max(s.peakL, s.peakR);
+            g.setColour(lin >= 1.f ? danger : text);
+            g.fillRect(well.withWidth(int(float(well.getWidth()) * meterPos(lin))));
             g.setFont(fonts::sans(12.f));
             g.setColour(faint);
-            g.drawText(tr("gain_is_set_on_the_interface_7d4b"), x + 300, area.getY() - 48, area.getRight() - x - 300, 44, juce::Justification::centredRight);
+            g.drawText(tr("gain_is_set_on_the_interface_7d4b"), x + 360, area.getY() - 48, area.getRight() - x - 360, 44, juce::Justification::centredRight);
         }
     }
     // Chain: Plug-in | ms | smp.
