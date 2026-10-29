@@ -2180,6 +2180,14 @@ void MainWindow::snapshot(const juce::File& dir) {
         write(console, "1e-drawer-input");
         console.openDrawer(0);
         write(console, "1f-drawer-system");
+        console.openDrawer(-1);
+        core.setBypass(true);
+        core.toggleMonitor("mono");
+        core.toggleMonitor("lows");
+        console.rebuild();
+        write(console, "1g-states");
+        core.setBypass(false);
+        core.toggleMonitor("off");
     }
     {   // the total latency's hover card, with demo figures
         LatencyDetail card;

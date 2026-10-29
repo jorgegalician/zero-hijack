@@ -114,6 +114,8 @@ private:
     void paintFooter(juce::Graphics&, juce::Rectangle<int>);
     void paintCompact(juce::Graphics&, Strip&, juce::Rectangle<int>, bool selected);
     void paintMini(juce::Graphics&);
+    int stateBanners() const;                       // how many of Bypassed / Altered are showing
+    void paintStateBanners(juce::Graphics&, juce::Rectangle<int>);
     void paintMiniStrip(juce::Graphics&, Strip&, juce::Rectangle<int>, bool selected);
     void paintDrawer(juce::Graphics&, Strip&, juce::Rectangle<int>);
     int section(juce::Graphics&, juce::Rectangle<int>& area, const juce::String& label, int height);   // label column + hairline; returns content x
@@ -127,6 +129,7 @@ private:
     juce::Rectangle<int> scenePicker, bypassButton, settingsButton, addInput, addOutput;
     int dragStrip = -1;
     int open = -1;   // strip whose drawer is open
+    juce::Rectangle<int> backToFull;   // the Altered banner's way out
     juce::Rectangle<int> drawerClose, drawerMute, drawerBypass, drawerAdd;
     std::vector<std::pair<juce::String, juce::Rectangle<int>>> listenHits;   // monitor name → segment
     std::vector<std::pair<int, juce::Rectangle<int>>> drawerChecks, drawerNames;   // slot id → check mark / name

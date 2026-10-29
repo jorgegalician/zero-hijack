@@ -183,7 +183,7 @@ void ConsoleView::timerCallback() {
 // ------------------------------------------------------------------ layout
 
 juce::Rectangle<int> ConsoleView::stripsArea() const {
-    return getLocalBounds().withTrimmedTop(kHeaderH + bannerSpace).withTrimmedBottom(kFooterH);
+    return getLocalBounds().withTrimmedTop(kHeaderH + bannerSpace + stateBanners() * 48).withTrimmedBottom(kFooterH);
 }
 
 void ConsoleView::resized() { rebuild(); }
@@ -194,6 +194,7 @@ void ConsoleView::paint(Graphics& g) {
     if (mini) { paintMini(g); return; }
     g.fillAll(bg);
     paintHeader(g, getLocalBounds().removeFromTop(kHeaderH));
+    paintStateBanners(g, getLocalBounds().withTrimmedTop(kHeaderH + bannerSpace).withHeight(stateBanners() * 48));
     auto area = stripsArea();
     if (open >= 0 && size_t(open) < strips.size()) {
         // Compact row of every strip, then the open one's drawer.
@@ -666,6 +667,60 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
     }
 }
 
+// ------------------------------------------------------------------ state banners (docs/DESIGN.md §6)
+
+int ConsoleView::stateBanners() const {
+    if (mini) return 0;
+    const bool altered = core.monitorChannel().isNotEmpty() || core.monitorBand().isNotEmpty();
+    return (core.bypass() ? 1 : 0) + (altered ? 1 : 0);
+}
+
+void ConsoleView::paintStateBanners(Graphics& g, juce::Rectangle<int> r) {
+    backToFull = {};
+    auto banner = [&](juce::Colour fill, juce::Colour edge, juce::Colour ink, bool diamond, const String& bold, const String& rest) {
+        auto b = r.removeFromTop(48).reduced(16, 4);
+        g.setColour(fill);
+        g.fillRoundedRectangle(b.toFloat(), 6.f);
+        g.setColour(edge.withAlpha(0.5f));
+        g.drawRoundedRectangle(b.toFloat().reduced(0.5f), 6.f, 1.f);
+        auto in = b.reduced(14, 0);
+        lamp(g, juce::Rectangle<float>(float(in.getX()), float(in.getCentreY() - 4), 8.f, 8.f), edge, true, diamond);
+        in.removeFromLeft(18);
+        g.setFont(fonts::sans(13.f, 600));
+        g.setColour(edge);
+        const int bw = textWidth(g.getCurrentFont(), bold);
+        g.drawText(bold, in.removeFromLeft(bw + 6), juce::Justification::centredLeft);
+        g.setFont(fonts::sans(13.f));
+        g.setColour(ink);
+        return std::make_pair(in, rest);
+    };
+    if (core.bypass()) {
+        auto [in, rest] = banner(bypassBg, bypass, text, false, tr("bypassed_dot_8e21"), tr("every_chain_is_off_3f70"));
+        g.drawText(rest, in, juce::Justification::centredLeft);
+    }
+    const String ch = core.monitorChannel(), band = core.monitorBand();
+    if (ch.isNotEmpty() || band.isNotEmpty()) {
+        String mode;
+        for (auto& k : {ch, band})
+            if (k.isNotEmpty()) mode += (mode.isEmpty() ? String() : u8(" · ")) + tr("monitor_badge_" + k.toStdString());
+        String where;
+        for (auto& s : strips) if (s.kind == Strip::Main) where = s.name;
+        auto [in, rest] = banner(alteredBg, altered, text, true, tr("altered_dot_5d02"),
+                                 where + " " + tr("plays_9b40") + " " + mode + tr("not_what_its_chain_sends_61c7"));
+        g.setFont(fonts::sans(13.f, 600));
+        const String back = tr("back_to_stereo_full_2a8e");
+        const int w = textWidth(g.getCurrentFont(), back) + 20;
+        backToFull = in.removeFromRight(w).withSizeKeepingCentre(w, 26);
+        g.setColour(altered);
+        g.fillRoundedRectangle(backToFull.toFloat(), 4.f);
+        g.setColour(onAltered);
+        g.drawText(back, backToFull, juce::Justification::centred);
+        g.setFont(fonts::sans(13.f));
+        g.setColour(text);
+        g.drawFittedText(rest, in.withTrimmedRight(12), juce::Justification::centredLeft, 1, 0.9f);
+    }
+}
+
 // ------------------------------------------------------------------ mini console (menu bar)
 
 void ConsoleView::paintMini(Graphics& g) {
@@ -834,7 +889,8 @@ bool ConsoleView::keyPressed(const juce::KeyPress& k) {
 void ConsoleView::mouseDown(const juce::MouseEvent& e) {
     const auto p = e.getPosition();
     dragStrip = -1;
-    if (bypassButton.contains(p)) { core.setBypass(!core.bypass()); repaint(); return; }
+    if (bypassButton.contains(p)) { core.setBypass(!core.bypass()); rebuild(); return; }
+    if (backToFull.contains(p)) { core.toggleMonitor("off"); rebuild(); return; }
     if (settingsButton.contains(p)) { if (onSettings) onSettings(); return; }
     if (scenePicker.contains(p)) { showSceneMenu(); return; }
     if (!mini && addOutput.contains(p) && open < 0) { showAddOutputMenu(); return; }
