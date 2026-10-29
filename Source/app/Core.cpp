@@ -1835,76 +1835,63 @@ juce::String Core::statusLine() const {
 
 // ------------------------------------------------------------------ persistence
 
-void Core::saveState() {
-    stateDirty_ = false;
-    juce::DynamicObject::Ptr root = new juce::DynamicObject();
-    auto cfg = engine_.config();
-    root->setProperty("schema", kStateSchema);
-    root->setProperty("onboarded", onboarded_);
-    root->setProperty("deviceUID", preferredUID_);
-    root->setProperty("deviceName", preferredName_);
-    root->setProperty("fallbackUID", fallbackUID_);
-    root->setProperty("fallbackName", fallbackName_);
-    {
-        juce::DynamicObject::Ptr l = new juce::DynamicObject();
-        for (auto& [dev, frames] : learntSafety_) l->setProperty(dev, frames);
-        root->setProperty("learntSafety", juce::var(l.get()));
-    }
-    root->setProperty("mainOut", cfg.mainOut);
-    root->setProperty("analyzerEnabled", cfg.analyzerEnabled);
-    root->setProperty("analyzerOut", cfg.analyzerOut);
-    root->setProperty("analyzerDeviceUID", u8(cfg.analyzerDeviceUID));
-    root->setProperty("analyzerDeviceName", analyzerName_);
-    root->setProperty("bufferFrames", int(cfg.bufferFrames));
-    root->setProperty("bufferAdaptive", bufferAdaptive_);
-    root->setProperty("takeDefault", takeDefault_);
-    root->setProperty("followSystemOutput", followSystemOutput_);
-    root->setProperty("updateCheck", autoUpdateCheck_);
-    root->setProperty("lastUpdateCheck", juce::String(lastUpdateCheck_));
-    root->setProperty("readDelay", int(cfg.readDelay));
-    root->setProperty("meterHold", meters_.holdSeconds);
-    root->setProperty("meterDiffWindow", meters_.diffWindowSeconds);
-    root->setProperty("meterRange", meters_.rangeDb);
-    {
-        juce::Array<juce::var> e;
-        for (double v : edges_) e.add(v);
-        root->setProperty("monitorEdges", e);
-    }
-    root->setProperty("nextId", nextId_);
-    root->setProperty("chainName", currentChain());
-    root->setProperty("chainModified", chainModified());
-    root->setProperty("favoritePlugins", favorites_.joinIntoString("\n"));
-    root->setProperty("recentPlugins", recents_.joinIntoString("\n"));
-    {
-        juce::DynamicObject::Ptr u = new juce::DynamicObject();
-        u->setProperty("language", ui_.language);
-        const std::pair<const char*, bool> flags[] = {
-            {"latencyBreakdown", ui_.latencyBreakdown}, {"samples", ui_.samples}, {"delta", ui_.delta}, {"lufs", ui_.lufs},
-            {"outsideRows", ui_.outsideRows}, {"appLevel", ui_.appLevel}, {"driverHealth", ui_.driverHealth},
-            {"rawCopyInChain", ui_.rawCopyInChain}, {"crossovers", ui_.crossovers}, {"formatMaker", ui_.formatMaker}, {"trayFull", ui_.trayFull}, {"trayMeter", ui_.trayMeter}, {"trayLatency", ui_.trayLatency}};
-        for (auto& [k, v] : flags) u->setProperty(k, v);
-        root->setProperty("ui", juce::var(u.get()));
-    }
-    {
-        juce::DynamicObject::Ptr m = new juce::DynamicObject();
-        for (auto& [uid, mode] : volumeModes_) m->setProperty(uid, mode);
-        root->setProperty("volumeModes", juce::var(m.get()));
-    }
-    {
-        juce::Array<juce::var> apps;
-        for (auto& [key, p] : appPrefs_) {
-            if (!p.pinned && p.gainDb == 0.f && !p.muted && !appChains_.count(key)) continue;
-            juce::DynamicObject::Ptr a = new juce::DynamicObject();
-            a->setProperty("name", p.name);
-            a->setProperty("bundleID", p.bundleID);
-            a->setProperty("pinned", p.pinned);
-            a->setProperty("gainDb", p.gainDb);
-            a->setProperty("muted", p.muted);
-            apps.add(juce::var(a.get()));
-        }
-        root->setProperty("apps", apps);
-    }
+juce::StringArray Core::sceneNames() const {
+    juce::StringArray names;
+    for (auto& f : scenesDir().findChildFiles(juce::File::findFiles, false, "*.json")) names.add(f.getFileNameWithoutExtension());
+    names.sortNatural();
+    return names;
+}
 
+bool Core::saveScene(const juce::String& name) {
+    const auto safe = juce::File::createLegalFileName(name.trim());
+    if (safe.isEmpty()) return false;
+    juce::DynamicObject::Ptr root = new juce::DynamicObject();
+    root->setProperty("scene", 1);
+    writeEndpoints(*root);
+    scenesDir().createDirectory();
+    if (!scenesDir().getChildFile(safe + ".json").replaceWithText(juce::JSON::toString(juce::var(root.get())))) return false;
+    currentScene_ = safe;
+    markDirty();
+    changed();
+    return true;
+}
+
+bool Core::recallScene(const juce::String& name) {
+    auto parsed = juce::JSON::parse(scenesDir().getChildFile(juce::File::createLegalFileName(name) + ".json"));
+    auto* o = parsed.getDynamicObject();
+    if (!o) return false;
+    editors_.clear();   // their plug-ins are about to go
+    {
+        juce::ScopedLock sl(lock_);
+        appChains_.clear();
+        appLanes_.clear();
+        outputs_.clear();
+        inputs_.clear();
+    }
+    pending_.clear();
+    readEndpoints(*o);
+    {
+        juce::ScopedLock sl(lock_);
+        for (auto& s : pending_) s.id = nextId_++;   // fresh ids: the scene's may clash with ones still in use
+    }
+    rebuildChainFrom({});
+    pushAppGains();
+    reopenOutputSides();
+    instantiateSaved();
+    currentScene_ = name;
+    markDirty();
+    changed();
+    return true;
+}
+
+void Core::deleteScene(const juce::String& name) {
+    scenesDir().getChildFile(juce::File::createLegalFileName(name) + ".json").deleteFile();
+    if (currentScene_ == name) currentScene_ = {};
+    changed();
+}
+
+// The endpoints and every chain, with the plug-ins' state: what state.json and a scene hold.
+void Core::writeEndpoints(juce::DynamicObject& root) {
     juce::Array<juce::var> slotsVar;
     {
         juce::ScopedLock sl(lock_);
@@ -1978,7 +1965,7 @@ void Core::saveState() {
             slotsVar.add(juce::var(o.get()));
         }
     }
-    root->setProperty("slots", slotsVar);
+    root.setProperty("slots", slotsVar);
     {
         juce::Array<juce::var> outs;
         juce::ScopedLock sl(lock_);
@@ -1991,7 +1978,7 @@ void Core::saveState() {
             if (out.deviceUID.isNotEmpty()) o->setProperty("device", out.deviceUID);
             outs.add(juce::var(o.get()));
         }
-        root->setProperty("outputs", outs);
+        root.setProperty("outputs", outs);
         juce::Array<juce::var> ins;
         for (auto& in : inputs_) {
             juce::DynamicObject::Ptr o = new juce::DynamicObject();
@@ -2004,8 +1991,82 @@ void Core::saveState() {
             o->setProperty("toMic", in.toMic);
             ins.add(juce::var(o.get()));
         }
-        root->setProperty("inputs", ins);
+        root.setProperty("inputs", ins);
     }
+}
+
+void Core::saveState() {
+    stateDirty_ = false;
+    juce::DynamicObject::Ptr root = new juce::DynamicObject();
+    auto cfg = engine_.config();
+    root->setProperty("schema", kStateSchema);
+    root->setProperty("onboarded", onboarded_);
+    root->setProperty("deviceUID", preferredUID_);
+    root->setProperty("deviceName", preferredName_);
+    root->setProperty("fallbackUID", fallbackUID_);
+    root->setProperty("fallbackName", fallbackName_);
+    {
+        juce::DynamicObject::Ptr l = new juce::DynamicObject();
+        for (auto& [dev, frames] : learntSafety_) l->setProperty(dev, frames);
+        root->setProperty("learntSafety", juce::var(l.get()));
+    }
+    root->setProperty("mainOut", cfg.mainOut);
+    root->setProperty("analyzerEnabled", cfg.analyzerEnabled);
+    root->setProperty("analyzerOut", cfg.analyzerOut);
+    root->setProperty("analyzerDeviceUID", u8(cfg.analyzerDeviceUID));
+    root->setProperty("analyzerDeviceName", analyzerName_);
+    root->setProperty("bufferFrames", int(cfg.bufferFrames));
+    root->setProperty("bufferAdaptive", bufferAdaptive_);
+    root->setProperty("takeDefault", takeDefault_);
+    root->setProperty("followSystemOutput", followSystemOutput_);
+    root->setProperty("updateCheck", autoUpdateCheck_);
+    root->setProperty("lastUpdateCheck", juce::String(lastUpdateCheck_));
+    root->setProperty("readDelay", int(cfg.readDelay));
+    root->setProperty("meterHold", meters_.holdSeconds);
+    root->setProperty("meterDiffWindow", meters_.diffWindowSeconds);
+    root->setProperty("meterRange", meters_.rangeDb);
+    {
+        juce::Array<juce::var> e;
+        for (double v : edges_) e.add(v);
+        root->setProperty("monitorEdges", e);
+    }
+    root->setProperty("nextId", nextId_);
+    root->setProperty("chainName", currentChain());
+    root->setProperty("chainModified", chainModified());
+    root->setProperty("favoritePlugins", favorites_.joinIntoString("\n"));
+    root->setProperty("recentPlugins", recents_.joinIntoString("\n"));
+    {
+        juce::DynamicObject::Ptr u = new juce::DynamicObject();
+        u->setProperty("language", ui_.language);
+        const std::pair<const char*, bool> flags[] = {
+            {"latencyBreakdown", ui_.latencyBreakdown}, {"samples", ui_.samples}, {"delta", ui_.delta}, {"lufs", ui_.lufs},
+            {"outsideRows", ui_.outsideRows}, {"appLevel", ui_.appLevel}, {"driverHealth", ui_.driverHealth},
+            {"rawCopyInChain", ui_.rawCopyInChain}, {"crossovers", ui_.crossovers}, {"formatMaker", ui_.formatMaker}, {"trayFull", ui_.trayFull}, {"trayMeter", ui_.trayMeter}, {"trayLatency", ui_.trayLatency}};
+        for (auto& [k, v] : flags) u->setProperty(k, v);
+        root->setProperty("ui", juce::var(u.get()));
+    }
+    {
+        juce::DynamicObject::Ptr m = new juce::DynamicObject();
+        for (auto& [uid, mode] : volumeModes_) m->setProperty(uid, mode);
+        root->setProperty("volumeModes", juce::var(m.get()));
+    }
+    {
+        juce::Array<juce::var> apps;
+        for (auto& [key, p] : appPrefs_) {
+            if (!p.pinned && p.gainDb == 0.f && !p.muted && !appChains_.count(key)) continue;
+            juce::DynamicObject::Ptr a = new juce::DynamicObject();
+            a->setProperty("name", p.name);
+            a->setProperty("bundleID", p.bundleID);
+            a->setProperty("pinned", p.pinned);
+            a->setProperty("gainDb", p.gainDb);
+            a->setProperty("muted", p.muted);
+            apps.add(juce::var(a.get()));
+        }
+        root->setProperty("apps", apps);
+    }
+
+    writeEndpoints(*root);
+    if (currentScene_.isNotEmpty()) root->setProperty("currentScene", currentScene_);
 
     dataDir().createDirectory();
     auto file = dataDir().getChildFile("state.json");
@@ -2092,8 +2153,14 @@ void Core::loadState() {
             appPrefs_[key] = {bundle, name, bool(a["pinned"]), float(double(a["gainDb"])), bool(a["muted"])};
         }
 
+    readEndpoints(*o);
+    currentScene_ = o->getProperty("currentScene").toString();
+}
+
+// Endpoint settings and the plug-ins to load (pending_), from state.json or a scene. instantiateSaved() loads them.
+void Core::readEndpoints(const juce::DynamicObject& o) {
     outputs_.clear();
-    if (auto* arr = o->getProperty("outputs").getArray())
+    if (auto* arr = o.getProperty("outputs").getArray())
         for (auto& a : *arr)
             if (a["name"].toString().isNotEmpty())
             {
@@ -2107,7 +2174,7 @@ void Core::loadState() {
             }
 
     inputs_.clear();
-    if (auto* arr = o->getProperty("inputs").getArray())
+    if (auto* arr = o.getProperty("inputs").getArray())
         for (auto& a : *arr)
             if (a["name"].toString().isNotEmpty() && a["device"].toString().isNotEmpty()) {
                 InputPathState in;
@@ -2121,7 +2188,7 @@ void Core::loadState() {
                 inputs_.push_back(std::move(in));
             }
 
-    if (auto* arr = o->getProperty("slots").getArray())
+    if (auto* arr = o.getProperty("slots").getArray())
         for (auto& sv : *arr) {
             SavedSlot s;
             s.id = int(sv["id"]);

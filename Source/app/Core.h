@@ -122,6 +122,14 @@ public:
     static juce::String outputOwner(const juce::String& name) { return "out:" + name; }
     static bool isOutputOwner(const juce::String& owner) { return owner.startsWith("out:"); }
 
+    // ---- scenes: the routing and every chain (endpoints, app chains, plug-in states), saved under a name and recalled
+    // in one go (docs/DESIGN.md §2). The output device itself is not part of a scene.
+    juce::StringArray sceneNames() const;   // alphabetical
+    juce::String currentScene() const { return currentScene_; }   // empty: none recalled or saved yet
+    bool saveScene(const juce::String& name);
+    bool recallScene(const juce::String& name);   // message thread
+    void deleteScene(const juce::String& name);
+
     // ---- input paths: hardware inputs, each with its own chain, optionally joining the mix. Owner key inputOwner(name).
     struct InputView { juce::String name, deviceUID; int channel = 0; float gainDb = 0.f; bool muted = false, toMix = false, live = false; int latency = 0; bool toMic = false; };
     std::vector<InputView> inputPaths() const;
@@ -340,6 +348,10 @@ private:
     void applyChain(const juce::String& name, std::vector<engine::SlotPtr> slots);
     void ensurePrepared(const engine::SlotPtr& slot);
     void loadState();
+    void writeEndpoints(juce::DynamicObject& root);
+    juce::File scenesDir() const { return dataDir().getChildFile("Scenes"); }
+    juce::String currentScene_;
+    void readEndpoints(const juce::DynamicObject& o);
     void instantiateSaved();
     void changed();   // any thread: notifies listeners on the message thread
     void pushAppGains();
