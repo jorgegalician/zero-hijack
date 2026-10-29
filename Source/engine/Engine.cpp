@@ -1220,6 +1220,10 @@ void Engine::process(AudioBufferList* out, const AudioTimeStamp* outTime) {
             in.source->pull(pathL_.data(), pathR_.data(), frames);
             runSlots(in.slots, pathL_.data(), pathR_.data(), frames, bypass || in.bypass);
             if (in.muted) continue;
+            if (in.meter) {
+                raise(in.meter->l, peakOf(pathL_.data(), frames) * in.gain);
+                raise(in.meter->r, peakOf(pathR_.data(), frames) * in.gain);
+            }
             if (in.toMix)
                 for (int f = 0; f < frames; ++f) {
                     mainL_[size_t(f)] += pathL_[size_t(f)] * in.gain;
@@ -1290,6 +1294,10 @@ void Engine::process(AudioBufferList* out, const AudioTimeStamp* outTime) {
             runSlots(o.slots, pathL_.data(), pathR_.data(), frames, bypass || o.bypass);
             if (o.gain != 1.f)
                 for (int f = 0; f < frames; ++f) { pathL_[size_t(f)] *= o.gain; pathR_[size_t(f)] *= o.gain; }
+            if (o.meter) {
+                raise(o.meter->l, peakOf(pathL_.data(), frames));
+                raise(o.meter->r, peakOf(pathR_.data(), frames));
+            }
             if (o.side) o.side->push(pathL_.data(), pathR_.data(), frames);
             else writePair(o.pair, pathL_.data(), pathR_.data());
         }

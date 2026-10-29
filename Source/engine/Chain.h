@@ -91,6 +91,10 @@ using SlotPtr = std::shared_ptr<Slot>;
 // `outputs` are further output pairs on the same interface, each with its own chain: they take the mix after the apps'
 // chains and before `slots`, so two pairs of monitors can carry different corrections (docs/DESIGN.md §3). A pair equal
 // to the main one is ignored.
+// Peak of one endpoint since the UI last took it (linear, after its chain and gain). Raised by the audio thread.
+struct PathMeter { std::atomic<float> l{0.f}, r{0.f}; };
+using PathMeterPtr = std::shared_ptr<PathMeter>;
+
 struct OutputPath {
     int pair = 0;                  // first channel (0-based) of the pair on the interface
     std::vector<SlotPtr> slots;
@@ -100,6 +104,7 @@ struct OutputPath {
     // Set when the pair is on another device: the path goes out through it (resampled, its own clock) instead of a pair
     // of the interface. Opened on the message thread by Engine::openSideOutput.
     std::shared_ptr<SideOutput> side;
+    PathMeterPtr meter;
 };
 
 // A hardware input with its own chain (docs/DESIGN.md §3). After its chain it joins the mix at `gain` when `toMix`, so
@@ -112,6 +117,7 @@ struct InputPath {
     bool toMic = false;   // also plays into the virtual mic (the driver's input stream)
     bool muted = false;
     bool bypass = false;
+    PathMeterPtr meter;
 };
 
 struct Chain {

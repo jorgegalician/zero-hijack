@@ -634,9 +634,9 @@ void Core::rebuildChainFrom(std::vector<SlotPtr> slots) {
         juce::ScopedLock sl(lock_);
         fresh->lanes = laneChains();
         for (auto& o : outputs_)
-            fresh->outputs.push_back({o.pair, o.slots, juce::Decibels::decibelsToGain(o.gainDb), o.muted, o.bypass, o.side});
+            fresh->outputs.push_back({o.pair, o.slots, juce::Decibels::decibelsToGain(o.gainDb), o.muted, o.bypass, o.side, o.meter});
         for (auto& i : inputs_)
-            fresh->inputs.push_back({i.source, i.slots, juce::Decibels::decibelsToGain(i.gainDb), i.toMix, i.toMic, i.muted, i.bypass});
+            fresh->inputs.push_back({i.source, i.slots, juce::Decibels::decibelsToGain(i.gainDb), i.toMix, i.toMic, i.muted, i.bypass, i.meter});
         fresh->mainBypass = mainBypass_;
         fresh->appsBypass = appsBypass_;
         chain_ = fresh;
@@ -955,6 +955,17 @@ bool Core::addOutputPath(const juce::String& name, int pair, const juce::String&
     }
     reopenOutputSides();
     return true;
+}
+
+std::pair<float, float> Core::takePathPeak(const juce::String& owner) {
+    engine::PathMeterPtr m;
+    {
+        juce::ScopedLock sl(lock_);
+        if (auto* o = findOutput(owner)) m = o->meter;
+        else if (auto* i = findInput(owner)) m = i->meter;
+    }
+    if (!m) return {0.f, 0.f};
+    return {m->l.exchange(0.f), m->r.exchange(0.f)};
 }
 
 bool Core::endpointBypassed(const juce::String& owner) const {

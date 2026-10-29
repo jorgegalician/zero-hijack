@@ -6,6 +6,7 @@
 
 #include <cmath>
 #include <set>
+#include <tuple>
 
 namespace zh::ui {
 
@@ -172,6 +173,8 @@ void ConsoleView::timerCallback() {
             l = m.inL.exchange(0.f); r = m.inR.exchange(0.f); lufs = m.lufsIn.load();
         } else if (s.kind == Strip::Main) {
             l = m.outL.exchange(0.f); r = m.outR.exchange(0.f); lufs = m.lufsOut.load();
+        } else {
+            std::tie(l, r) = core.takePathPeak(s.key);
         }
         if (s.kind == Strip::System) { inPeakDb = toDb(std::max(l, r)) > inPeakDb ? toDb(std::max(l, r)) : inPeakDb - 0.5f; inLufs = lufs; }
         decay(s.peakL, l);

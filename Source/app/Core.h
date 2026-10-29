@@ -141,6 +141,8 @@ public:
     // Bypass of one endpoint's chain: "" the main output, "system" every app chain, or an output/input owner key.
     bool endpointBypassed(const juce::String& owner) const;
     void setEndpointBypassed(const juce::String& owner, bool on);
+    // Peak (linear) of an output or input path since the last call; {0, 0} for anything else.
+    std::pair<float, float> takePathPeak(const juce::String& owner);
     static bool isInputOwner(const juce::String& owner) { return owner.startsWith("in:"); }
 
     // ---- plugin browser
@@ -382,10 +384,12 @@ private:
         juce::String deviceUID;                         // empty: the main interface
         bool bypass = false;
         std::shared_ptr<engine::SideOutput> side;       // open while the engine runs, for another device
+        engine::PathMeterPtr meter = std::make_shared<engine::PathMeter>();
     };
     void reopenOutputSides();   // message thread: after the engine (re)starts
     struct InputPathState {
         juce::String name, deviceUID; int channel = 0; float gainDb = 0.f; bool muted = false, toMix = false, toMic = true, bypass = false, mono = false;
+        engine::PathMeterPtr meter = std::make_shared<engine::PathMeter>();
         std::vector<engine::SlotPtr> slots;
         std::shared_ptr<engine::SideInput> source;   // open while the engine runs
     };
