@@ -29,7 +29,6 @@
 {"advanced_729b", "Advanced"},
 {"all_0219", "All"},
 {"altered_44f0", "Altered"},
-{"altered_monitoring_c22b", "ALTERED MONITORING"},
 {"and_e44f", " and "},
 {"animated_icon_bars_2bfd", "Animated icon bars"},
 {"another_user_is_using_zero_b793", "Another user is using Zero Hijack"},

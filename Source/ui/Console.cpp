@@ -5,6 +5,7 @@
 #include "Views.h"
 
 #include <cmath>
+#include <set>
 
 namespace zh::ui {
 
@@ -182,7 +183,7 @@ void ConsoleView::timerCallback() {
 // ------------------------------------------------------------------ layout
 
 juce::Rectangle<int> ConsoleView::stripsArea() const {
-    return getLocalBounds().withTrimmedTop(kHeaderH).withTrimmedBottom(kFooterH);
+    return getLocalBounds().withTrimmedTop(kHeaderH + bannerSpace).withTrimmedBottom(kFooterH);
 }
 
 void ConsoleView::resized() { rebuild(); }
@@ -239,7 +240,7 @@ void ConsoleView::paintHeader(Graphics& g, juce::Rectangle<int> r) {
     g.fillRect(r);
     g.setColour(panelLine);
     g.fillRect(r.removeFromBottom(1));
-    r = r.reduced(16, 0);
+    r = r.withTrimmedLeft(headerInset).withTrimmedRight(16);
     // Scene picker with the state lamp in front.
     const bool bypassed = core.bypass();
     lamp(g, juce::Rectangle<float>(float(r.getX()), float(r.getCentreY() - 4), 8.f, 8.f), bypassed ? bypass : green, !bypassed);
@@ -682,6 +683,8 @@ void ConsoleView::mouseDown(const juce::MouseEvent& e) {
     if (bypassButton.contains(p)) { core.setBypass(!core.bypass()); repaint(); return; }
     if (settingsButton.contains(p)) { if (onSettings) onSettings(); return; }
     if (scenePicker.contains(p)) { showSceneMenu(); return; }
+    if (addOutput.contains(p) && open < 0) { showAddOutputMenu(); return; }
+    if (p.y < kHeaderH) { if (onDragWindow) onDragWindow(e.getNumberOfClicks() == 2); return; }
     if (open >= 0 && size_t(open) < strips.size()) {
         auto& s = strips[size_t(open)];
         if (drawerClose.contains(p)) { openDrawer(-1); return; }
@@ -758,6 +761,23 @@ void ConsoleView::toggleMute(Strip& s) {
             if (in.name == s.name) core.setInputPath(in.name, in.gainDb, !in.muted, in.toMix, in.toMic);
     }
     rebuild();
+}
+
+// Pairs of the main interface; the ones in use are greyed out.
+void ConsoleView::showAddOutputMenu() {
+    const auto info = core.deviceInfo();
+    std::set<int> used{core.engineConfig().mainOut};
+    for (auto& o : core.outputPaths()) if (o.deviceUID.isEmpty()) used.insert(o.pair);
+    juce::PopupMenu m;
+    for (int pair = 0; pair + 1 < int(info.outChannels); pair += 2)
+        m.addItem(pair + 1, u8(info.name) + u8(" · ") + String(pair + 1) + "/" + String(pair + 2), !used.count(pair));
+    m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this).withTargetScreenArea(localAreaToGlobal(addOutput.withHeight(40))),
+                    [this](int r) {
+                        if (r <= 0) return;
+                        const int pair = r - 1;
+                        core.addOutputPath(tr("output_2f6b") + " " + String(pair + 1) + "/" + String(pair + 2), pair);
+                        rebuild();
+                    });
 }
 
 void ConsoleView::showSceneMenu() {

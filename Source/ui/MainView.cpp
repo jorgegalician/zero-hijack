@@ -1966,11 +1966,15 @@ private:
 
 class MainComponent : public juce::Component, private juce::ChangeListener {
 public:
-    explicit MainComponent(app::Core& c) : core(c), header(c), signal(c), levels(c), listen(c) {
-        for (auto* comp : std::initializer_list<juce::Component*>{&header, &signal, &levels, &listen}) addAndMakeVisible(comp);
-        header.onSettings = [this] { if (onSettings) onSettings(-1); };
-        header.settings.onClick = [this] { if (onSettings) onSettings(-1); };
-        signal.onAdd = [this](int after, const String& key, const String& name) { openBrowser(after, key, name); };
+    explicit MainComponent(app::Core& c) : core(c), console(c) {
+        addAndMakeVisible(console);
+        console.headerInset = 84;   // the window's own buttons sit in the console's header
+        console.onSettings = [this] { if (onSettings) onSettings(-1); };
+        console.onAddPlugin = [this](const String& owner) {
+            // Into that endpoint's chain, at the end; the main output's chain has no owner key.
+            openBrowser(-1, owner == "system" ? String() : owner, {});
+        };
+        console.onDragWindow = [this](bool twice) { if (getPeer()) platform::dragWindow(getPeer()->getNativeHandle(), twice); };
         core.addChangeListener(this);
         setWantsKeyboardFocus(true);
         setSize(1240, 900);
@@ -1988,47 +1992,22 @@ public:
         browser->setBounds(getLocalBounds());
     }
 
-    void paint(Graphics& g) override {
-        g.fillAll(bg);
-        // Title strip under the (transparent) native title bar.
-        auto t = getLocalBounds().removeFromTop(kTitle);
-        g.setColour(edge);
-        g.fillRect(t.removeFromBottom(1));
-        g.setColour(dim);
-        g.setFont(fonts::sans(13.f, 600));
-        g.drawText("Zero Hijack", t, juce::Justification::centred);
-        if (alteredBadge.isNotEmpty()) {
-            const auto f = fonts::sans(11.f, 700).withExtraKerningFactor(0.06f);
-            const int w = textWidth(f, alteredBadge) + 18;
-            auto b = t.removeFromRight(14 + w).withTrimmedRight(14).withSizeKeepingCentre(w, 22);
-            g.setColour(pal::altered);
-            g.fillRoundedRectangle(b.toFloat(), 5.f);
-            g.setColour(onAltered);
-            g.setFont(f);
-            g.drawText(alteredBadge, b, juce::Justification::centred);
-        }
-    }
+    void paint(Graphics& g) override { g.fillAll(bg); }
 
     void resized() override {
-        auto r = getLocalBounds();
-        r.removeFromTop(kTitle);
-        header.setBounds(r.removeFromTop(76));
-        listen.setBounds(r.removeFromBottom(prefs.latencyBreakdown ? 62 : 60));
+        // Banners sit under the console's header; the console makes room for them.
+        int y = 44 + 8;
         for (auto& b : banners) {
-            r.removeFromTop(12);
-            b->setBounds(r.removeFromTop(40).reduced(20, 0));
+            b->setBounds(16, y, getWidth() - 32, 40);
+            y += 48;
         }
-        r = r.reduced(20, banners.empty() ? 14 : 12);
-        levels.setBounds(r.removeFromRight(300));
-        r.removeFromRight(16);
-        signal.setBounds(r);
+        console.bannerSpace = banners.empty() ? 0 : y - 44;
+        console.setBounds(getLocalBounds());
+        for (auto& b : banners) b->toFront(false);
         if (browser) browser->setBounds(getLocalBounds());
         if (setup) setup->setBounds(getLocalBounds());
     }
 
-    void mouseDown(const juce::MouseEvent& e) override {
-        if (e.y < kTitle && getPeer()) platform::dragWindow(getPeer()->getNativeHandle(), e.getNumberOfClicks() == 2);
-    }
     bool keyPressed(const juce::KeyPress& k) override {
         if (k == juce::KeyPress(',', juce::ModifierKeys::commandModifier, 0)) { if (onSettings) onSettings(-1); return true; }
         if (k == juce::KeyPress('w', juce::ModifierKeys::commandModifier, 0)) {
@@ -2040,19 +2019,7 @@ public:
 
     void refresh() {
         prefs = core.uiPrefs();
-        signal.wake();
-        levels.wake();
-        header.update();
-        signal.update();
-        levels.update();
-        listen.update();
-        const auto ch = core.monitorChannel(), band = core.monitorBand();
-        alteredBadge = {};
-        if (ch.isNotEmpty() || band.isNotEmpty()) {
-            alteredBadge = tr("altered_monitoring_c22b");
-            for (auto& k : {ch, band})
-                if (k.isNotEmpty()) alteredBadge += u8(" · ") + tr("monitor_badge_" + k.toStdString());
-        }
+        console.rebuild();
         rebuildBanners();
         nameButtons(*this);
         if (core.firstRun() && !setup) {
@@ -2067,13 +2034,10 @@ public:
         repaint();
     }
 
-    Levels& levelsView() { return levels; }
-    SignalSection& signalView() { return signal; }
+    ConsoleView& consoleView() { return console; }
     std::unique_ptr<PluginBrowser> browser;
 
 private:
-    static constexpr int kTitle = 38;
-
     // A hidden window skips the once-a-second broadcast; MainWindow::visibilityChanged refreshes when it shows again.
     void changeListenerCallback(juce::ChangeBroadcaster*) override { if (isShowing() || core.isPreview()) refresh(); }
 
@@ -2140,13 +2104,9 @@ private:
 
     app::Core& core;
     app::UiPrefs prefs;
-    Header header;
-    SignalSection signal;
-    Levels levels;
-    ListenFooter listen;
+    ConsoleView console;
     std::vector<std::unique_ptr<BannerView>> banners;
     juce::StringArray dismissed;
-    String alteredBadge;
 };
 
 // ================================================================== window
@@ -2199,12 +2159,10 @@ void MainWindow::snapshot(const juce::File& dir) {
     };
     auto* m = dynamic_cast<MainComponent*>(getContentComponent());
     if (!m) return;
-    m->setSize(1280, 960);
-    m->levelsView().preview = true;
+    m->setSize(1100, 800);
+    m->consoleView().preview = true;
     m->refresh();
-    m->signalView().previewMeters = true;
-    m->signalView().openApp("com.spotify.client");
-    for (int i = 0; i < 5; ++i) { m->levelsView().tick(); m->signalView().tick(); }
+    for (int i = 0; i < 12; ++i) m->consoleView().timerTick();
     if (core.firstRun()) {
         write(*m, "0-setup");
         return;

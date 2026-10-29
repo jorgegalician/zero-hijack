@@ -90,6 +90,9 @@ public:
     std::function<void(int strip)> onOpen;                          // a strip's header was clicked: open its drawer
     std::function<void(const juce::String& owner)> onAddPlugin;    // the strip's + : add to that chain
     bool preview = false;                                           // offline render: demo levels
+    int headerInset = 16;                                           // left padding of the header (the window's buttons)
+    int bannerSpace = 0;                                            // room under the header for the window's banners
+    std::function<void(bool twice)> onDragWindow;                   // a press on the header's empty part
     void rebuild();                                                 // re-read the endpoints from Core
     void timerTick() { timerCallback(); }                           // offline render: advance the meters
     void openDrawer(int strip);                                     // -1 closes it (×, Esc)
@@ -113,6 +116,7 @@ private:
     int problemCount() const;
     void toggleMute(Strip&);
     void showSceneMenu();
+    void showAddOutputMenu();
 
     app::Core& core;
     std::vector<Strip> strips;

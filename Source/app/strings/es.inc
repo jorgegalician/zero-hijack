@@ -29,7 +29,6 @@
 {"advanced_729b", "Avanzado"},
 {"all_0219", "Todos"},
 {"altered_44f0", "Alterado"},
-{"altered_monitoring_c22b", "ESCUCHA ALTERADA"},
 {"and_e44f", " y "},
 {"animated_icon_bars_2bfd", "Barras animadas en el icono"},
 {"another_user_is_using_zero_b793", "Zero Hijack lo está usando otro usuario"},
