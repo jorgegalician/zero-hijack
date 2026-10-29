@@ -32,7 +32,7 @@ juce::Colour themed(juce::Colour dark);
 namespace fonts {
 juce::Font sans(float px, int weight = 400);
 juce::Font mono(float px, int weight = 400);
-inline juce::Font label() { return sans(11.f, 600).withExtraKerningFactor(0.08f); }   // the uppercase captions
+inline juce::Font label() { return sans(12.f, 500); }   // section labels, sentence case
 }  // namespace fonts
 
 int textWidth(const juce::Font& f, const juce::String& t);

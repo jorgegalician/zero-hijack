@@ -50,13 +50,10 @@ int textWidth(const juce::Font& f, const juce::String& t) {
 }
 
 void drawLabel(juce::Graphics& g, const juce::String& t, juce::Rectangle<int> r, juce::Colour c, juce::Justification j, float px) {
-    // toUpperCase leaves accented letters alone.
-    auto up = t.toUpperCase();
-    for (auto [lo, hi] : {std::pair{"á", "Á"}, {"é", "É"}, {"í", "Í"}, {"ó", "Ó"}, {"ú", "Ú"}, {"ñ", "Ñ"}, {"ü", "Ü"}})
-        up = up.replace(juce::String::fromUTF8(lo), juce::String::fromUTF8(hi));
+    // Section labels are sentence case, 12 px, medium (docs/DESIGN.md §7).
     g.setColour(c);
-    g.setFont(fonts::sans(px, 600).withExtraKerningFactor(0.08f));
-    g.drawText(up, r, j, true);
+    g.setFont(fonts::sans(std::max(px, 12.f), 500));
+    g.drawText(t, r, j, true);
 }
 
 namespace {
