@@ -85,9 +85,21 @@ using SlotPtr = std::shared_ptr<Slot>;
 
 // Immutable once published to the engine. `slots` is the monitor chain; `lanes[i]` is the chain of the app the driver
 // plays into lane i, run before its audio joins the mix (empty: nothing routed there).
+//
+// `outputs` are further output pairs on the same interface, each with its own chain: they take the mix after the apps'
+// chains and before `slots`, so two pairs of monitors can carry different corrections (docs/DESIGN.md §3). A pair equal
+// to the main one is ignored.
+struct OutputPath {
+    int pair = 0;                  // first channel (0-based) of the pair on the interface
+    std::vector<SlotPtr> slots;
+    float gain = 1.f;              // linear, after the chain
+    bool muted = false;
+};
+
 struct Chain {
     std::vector<SlotPtr> slots;
     std::vector<std::vector<SlotPtr>> lanes;
+    std::vector<OutputPath> outputs;
 };
 
 }  // namespace zh::engine

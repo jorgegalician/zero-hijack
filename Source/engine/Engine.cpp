@@ -116,6 +116,8 @@ Engine::Engine() {
     rawL_.assign(kMaxBlock, 0.f);
     rawR_.assign(kMaxBlock, 0.f);
     laneL_.assign(kMaxBlock, 0.f);
+    pathL_.assign(kMaxBlock, 0.f);
+    pathR_.assign(kMaxBlock, 0.f);
     laneR_.assign(kMaxBlock, 0.f);
 }
 
@@ -1157,6 +1159,19 @@ void Engine::process(AudioBufferList* out, const AudioTimeStamp* outTime) {
     if (sideOn_.load(std::memory_order_relaxed)) side_.push(rawL_.data(), rawR_.data(), frames);
     else if (analyzerOn_.load(std::memory_order_relaxed) && copyHere_.load(std::memory_order_relaxed) && rawPair != mainPair)
         writePair(rawPair, rawL_.data(), rawR_.data());
+
+    // Further output pairs, each through its own chain, from the mix as the apps' chains left it. Muted ones stay silent
+    // (the buffers were zeroed above).
+    if (chain)
+        for (const OutputPath& o : chain->outputs) {
+            if (o.muted || o.pair == mainPair || o.pair == rawPair) continue;
+            std::memcpy(pathL_.data(), mainL_.data(), size_t(frames) * sizeof(float));
+            std::memcpy(pathR_.data(), mainR_.data(), size_t(frames) * sizeof(float));
+            runSlots(o.slots, pathL_.data(), pathR_.data(), frames, bypass);
+            if (o.gain != 1.f)
+                for (int f = 0; f < frames; ++f) { pathL_[size_t(f)] *= o.gain; pathR_[size_t(f)] *= o.gain; }
+            writePair(o.pair, pathL_.data(), pathR_.data());
+        }
 
     // The monitor chain, over everything.
     int match = chainMatchState_.load(std::memory_order_relaxed);

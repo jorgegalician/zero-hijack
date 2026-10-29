@@ -282,7 +282,7 @@ private:
     std::mutex chainMutex_;
 
     // Audio-thread scratch.
-    std::vector<float> mainL_, mainR_, rawL_, rawR_, laneL_, laneR_;
+    std::vector<float> mainL_, mainR_, rawL_, rawR_, laneL_, laneR_, pathL_, pathR_;
     bool wasRunning_ = false;          // margin readings are meaningless right after the driver (re)starts
     int64_t prevWriteEnd_ = 0, settleFrames_ = 0;
     double rate_ = 48000;
