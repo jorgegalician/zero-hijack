@@ -130,6 +130,7 @@ private:
     void toggleMute(Strip&);
     void showSceneMenu();
     void showAddOutputMenu();
+    void showAddInputMenu();
 
     app::Core& core;
     std::vector<Strip> strips;

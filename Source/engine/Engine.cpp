@@ -183,6 +183,20 @@ std::vector<OutputDevice> Engine::outputDevices() {
     return out;
 }
 
+std::vector<OutputDevice> Engine::inputDevices() {
+    std::vector<OutputDevice> in;
+    for (AudioObjectID id : allDevices()) {
+        if (deviceString(id, kAudioDevicePropertyDeviceUID) == kDriverUID) continue;
+        const auto bufs = inputBuffers(id);
+        if (bufs.empty()) continue;
+        OutputDevice d = describe(id);
+        d.channels = 0;
+        for (auto c : bufs) d.channels += c;
+        in.push_back(std::move(d));
+    }
+    return in;
+}
+
 // The AirPods do run at what they are asked (16 to 960 samples), but the radio link adds well over 100 ms whatever the
 // buffer: a small one would only cost wakeups. Bluetooth and AirPlay are left at their own size and never asked.
 bool Engine::choosesOwnBuffer(uint32_t transport) { return isBluetooth(transport) || transport == kAudioDeviceTransportTypeAirPlay; }

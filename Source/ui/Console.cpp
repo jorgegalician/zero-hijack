@@ -994,6 +994,7 @@ void ConsoleView::mouseDown(const juce::MouseEvent& e) {
         return;
     }
     if (!mini && addOutput.contains(p) && open < 0) { showAddOutputMenu(); return; }
+    if (!mini && addInput.contains(p) && open < 0) { showAddInputMenu(); return; }
     if (p.y < kHeaderH) { if (onDragWindow) onDragWindow(e.getNumberOfClicks() == 2); return; }
     if (open >= 0 && size_t(open) < strips.size()) {
         auto& s = strips[size_t(open)];
@@ -1110,6 +1111,39 @@ void ConsoleView::showAddOutputMenu() {
                         if (r <= 0) return;
                         const int pair = r - 1;
                         core.addOutputPath(tr("output_2f6b") + " " + String(pair + 1) + "/" + String(pair + 2), pair);
+                        rebuild();
+                    });
+}
+
+// Each input device with its channels: one at a time (mono, to both sides) and the stereo pairs.
+void ConsoleView::showAddInputMenu() {
+    struct Pick { String uid, name; int channel; String label; };
+    auto picks = std::make_shared<std::vector<Pick>>();
+    juce::PopupMenu m;
+    std::vector<engine::OutputDevice> devices;
+    if (preview) devices.push_back({"demo", "USB Audio Interface", 4, 0, false});
+    else devices = engine::Engine::inputDevices();
+    for (auto& d : devices) {
+        juce::PopupMenu sub;
+        for (int c = 0; c < int(d.channels); ++c) {
+            picks->push_back({u8(d.uid), u8(d.name), c, "In " + String(c + 1)});
+            sub.addItem(int(picks->size()), picks->back().label);
+        }
+        for (int c = 0; c + 1 < int(d.channels); c += 2) {
+            picks->push_back({u8(d.uid), u8(d.name), c, "In " + String(c + 1) + "+" + String(c + 2)});
+            sub.addItem(int(picks->size()), picks->back().label);
+        }
+        m.addSubMenu(u8(d.name), sub);
+    }
+    m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this).withTargetScreenArea(localAreaToGlobal(addInput.withHeight(40))),
+                    [this, picks](int r) {
+                        if (r <= 0 || size_t(r) > picks->size()) return;
+                        const auto& p = (*picks)[size_t(r - 1)];
+                        String name = p.name + " " + p.label;
+                        const auto existing = core.inputPaths();
+                        auto taken = [&](const String& n) { return std::any_of(existing.begin(), existing.end(), [&](auto& i) { return i.name == n; }); };
+                        for (int n = 2; taken(name); ++n) name = p.name + " " + p.label + " " + String(n);
+                        core.addInputPath(name, p.uid, p.channel);
                         rebuild();
                     });
 }

@@ -203,6 +203,8 @@ public:
 
     // Every output device the system has right now, except Zero Hijack's own.
     static std::vector<OutputDevice> outputDevices();
+    // Every device with input channels, except Zero Hijack's own; `channels` counts inputs.
+    static std::vector<OutputDevice> inputDevices();
     static bool deviceAvailable(const std::string& uid);
     static OutputDevice deviceForUID(const std::string& uid);   // empty when absent
     static std::string uidForName(const std::string& name);     // migration of old states: exact name, then a part of it
