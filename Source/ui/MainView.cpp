@@ -2244,6 +2244,10 @@ void MainWindow::snapshot(const juce::File& dir) {
         write(console, "1g-states");
         core.setBypass(false);
         core.toggleMonitor("off");
+        core.setEndpointBypassed(app::Core::outputOwner("Headphones"), true);
+        console.rebuild();
+        write(console, "1h-strip-bypassed");
+        core.setEndpointBypassed(app::Core::outputOwner("Headphones"), false);
     }
     {   // the total latency's hover card, with demo figures
         LatencyDetail card;

@@ -96,6 +96,7 @@ struct OutputPath {
     std::vector<SlotPtr> slots;
     float gain = 1.f;              // linear, after the chain
     bool muted = false;
+    bool bypass = false;           // this path's chain skipped (with its latency)
     // Set when the pair is on another device: the path goes out through it (resampled, its own clock) instead of a pair
     // of the interface. Opened on the message thread by Engine::openSideOutput.
     std::shared_ptr<SideOutput> side;
@@ -110,9 +111,11 @@ struct InputPath {
     bool toMix = false;
     bool toMic = false;   // also plays into the virtual mic (the driver's input stream)
     bool muted = false;
+    bool bypass = false;
 };
 
 struct Chain {
+    bool mainBypass = false, appsBypass = false;   // the main output's chain / every app chain skipped
     std::vector<SlotPtr> slots;
     std::vector<std::vector<SlotPtr>> lanes;
     std::vector<OutputPath> outputs;

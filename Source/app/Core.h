@@ -138,6 +138,9 @@ public:
     void removeInputPath(const juce::String& name);
     void setInputPath(const juce::String& name, float gainDb, bool muted, bool toMix, bool toMic);
     static juce::String inputOwner(const juce::String& name) { return "in:" + name; }
+    // Bypass of one endpoint's chain: "" the main output, "system" every app chain, or an output/input owner key.
+    bool endpointBypassed(const juce::String& owner) const;
+    void setEndpointBypassed(const juce::String& owner, bool on);
     static bool isInputOwner(const juce::String& owner) { return owner.startsWith("in:"); }
 
     // ---- plugin browser
@@ -351,6 +354,7 @@ private:
     void writeEndpoints(juce::DynamicObject& root);
     juce::File scenesDir() const { return dataDir().getChildFile("Scenes"); }
     juce::String currentScene_;
+    bool mainBypass_ = false, appsBypass_ = false;   // under lock_
     void readEndpoints(const juce::DynamicObject& o);
     void instantiateSaved();
     void changed();   // any thread: notifies listeners on the message thread
@@ -376,11 +380,12 @@ private:
     struct OutputPathState {
         juce::String name; int pair = 2; float gainDb = 0.f; bool muted = false; std::vector<engine::SlotPtr> slots;
         juce::String deviceUID;                         // empty: the main interface
+        bool bypass = false;
         std::shared_ptr<engine::SideOutput> side;       // open while the engine runs, for another device
     };
     void reopenOutputSides();   // message thread: after the engine (re)starts
     struct InputPathState {
-        juce::String name, deviceUID; int channel = 0; float gainDb = 0.f; bool muted = false, toMix = false, toMic = true;
+        juce::String name, deviceUID; int channel = 0; float gainDb = 0.f; bool muted = false, toMix = false, toMic = true, bypass = false;
         std::vector<engine::SlotPtr> slots;
         std::shared_ptr<engine::SideInput> source;   // open while the engine runs
     };

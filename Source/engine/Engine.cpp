@@ -1193,7 +1193,7 @@ void Engine::process(AudioBufferList* out, const AudioTimeStamp* outTime) {
         if (!sound && !hasChain) continue;
         if (sound)
             for (int f = 0; f < frames; ++f) { rawL_[size_t(f)] += laneL_[size_t(f)]; rawR_[size_t(f)] += laneR_[size_t(f)]; }
-        if (hasChain) runSlots(chain->lanes[lane], laneL_.data(), laneR_.data(), frames, bypass);   // also while silent: tails ring out
+        if (hasChain) runSlots(chain->lanes[lane], laneL_.data(), laneR_.data(), frames, bypass || chain->appsBypass);   // also while silent: tails ring out
         for (int f = 0; f < frames; ++f) { mainL_[size_t(f)] += laneL_[size_t(f)]; mainR_[size_t(f)] += laneR_[size_t(f)]; }
     }
 
@@ -1204,7 +1204,7 @@ void Engine::process(AudioBufferList* out, const AudioTimeStamp* outTime) {
         for (const InputPath& in : chain->inputs) {
             if (!in.source) continue;
             in.source->pull(pathL_.data(), pathR_.data(), frames);
-            runSlots(in.slots, pathL_.data(), pathR_.data(), frames, bypass);
+            runSlots(in.slots, pathL_.data(), pathR_.data(), frames, bypass || in.bypass);
             if (in.muted) continue;
             if (in.toMix)
                 for (int f = 0; f < frames; ++f) {
@@ -1273,7 +1273,7 @@ void Engine::process(AudioBufferList* out, const AudioTimeStamp* outTime) {
             if (o.muted || (!o.side && (o.pair == mainPair || o.pair == rawPair))) continue;
             std::memcpy(pathL_.data(), mainL_.data(), size_t(frames) * sizeof(float));
             std::memcpy(pathR_.data(), mainR_.data(), size_t(frames) * sizeof(float));
-            runSlots(o.slots, pathL_.data(), pathR_.data(), frames, bypass);
+            runSlots(o.slots, pathL_.data(), pathR_.data(), frames, bypass || o.bypass);
             if (o.gain != 1.f)
                 for (int f = 0; f < frames; ++f) { pathL_[size_t(f)] *= o.gain; pathR_[size_t(f)] *= o.gain; }
             if (o.side) o.side->push(pathL_.data(), pathR_.data(), frames);
@@ -1292,7 +1292,7 @@ void Engine::process(AudioBufferList* out, const AudioTimeStamp* outTime) {
         match = 2;
     }
     const float matchLufsIn = match == 2 ? matchIn_.process(mainL_.data(), mainR_.data(), frames) : 0.f;
-    if (chain) runSlots(chain->slots, mainL_.data(), mainR_.data(), frames, bypass);
+    if (chain) runSlots(chain->slots, mainL_.data(), mainR_.data(), frames, bypass || chain->mainBypass);
     if (match == 2) {
         chainMatchOut_.store(matchOut_.process(mainL_.data(), mainR_.data(), frames), std::memory_order_relaxed);
         chainMatchIn_.store(matchLufsIn, std::memory_order_relaxed);

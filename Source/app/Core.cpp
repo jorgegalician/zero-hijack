@@ -634,9 +634,11 @@ void Core::rebuildChainFrom(std::vector<SlotPtr> slots) {
         juce::ScopedLock sl(lock_);
         fresh->lanes = laneChains();
         for (auto& o : outputs_)
-            fresh->outputs.push_back({o.pair, o.slots, juce::Decibels::decibelsToGain(o.gainDb), o.muted, o.side});
+            fresh->outputs.push_back({o.pair, o.slots, juce::Decibels::decibelsToGain(o.gainDb), o.muted, o.bypass, o.side});
         for (auto& i : inputs_)
-            fresh->inputs.push_back({i.source, i.slots, juce::Decibels::decibelsToGain(i.gainDb), i.toMix, i.toMic, i.muted});
+            fresh->inputs.push_back({i.source, i.slots, juce::Decibels::decibelsToGain(i.gainDb), i.toMix, i.toMic, i.muted, i.bypass});
+        fresh->mainBypass = mainBypass_;
+        fresh->appsBypass = appsBypass_;
         chain_ = fresh;
     }
     engine_.publishChain(fresh);
@@ -953,6 +955,28 @@ bool Core::addOutputPath(const juce::String& name, int pair, const juce::String&
     }
     reopenOutputSides();
     return true;
+}
+
+bool Core::endpointBypassed(const juce::String& owner) const {
+    juce::ScopedLock sl(lock_);
+    if (owner.isEmpty()) return mainBypass_;
+    if (owner == "system") return appsBypass_;
+    for (auto& o : outputs_) if (outputOwner(o.name) == owner) return o.bypass;
+    for (auto& i : inputs_) if (inputOwner(i.name) == owner) return i.bypass;
+    return false;
+}
+
+void Core::setEndpointBypassed(const juce::String& owner, bool on) {
+    std::vector<SlotPtr> master;
+    {
+        juce::ScopedLock sl(lock_);
+        if (owner.isEmpty()) mainBypass_ = on;
+        else if (owner == "system") appsBypass_ = on;
+        else if (auto* o = findOutput(owner)) o->bypass = on;
+        else if (auto* i = findInput(owner)) i->bypass = on;
+        master = chain_->slots;
+    }
+    rebuildChainFrom(std::move(master));
 }
 
 Core::InputPathState* Core::findInput(const juce::String& owner) {

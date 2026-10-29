@@ -59,7 +59,7 @@ struct ConsoleView::Strip {
     double latencyMs = 0;
     float peakL = 0, peakR = 0, volumeDb = 0;
     float maxPeakDb = -100.f, lufs = -200.f;
-    bool muted = false, altered = false, hasFader = true, showLufs = true, listenKey = false;
+    bool muted = false, altered = false, hasFader = true, showLufs = true, listenKey = false, bypassed = false;
     // Hit areas from the last paint.
     juce::Rectangle<int> header, fader, keyM, keyB, keyL, latency;
     std::vector<std::pair<int, juce::Rectangle<int>>> checks;   // slot id → its check mark
@@ -151,6 +151,7 @@ void ConsoleView::rebuild() {
             next[i].maxPeakDb = strips[i].maxPeakDb;
             next[i].lufs = strips[i].lufs;
         }
+    for (auto& s : next) s.bypassed = core.bypass() || core.endpointBypassed(s.key);
     strips = std::move(next);
     repaint();
 }
@@ -287,7 +288,7 @@ void ConsoleView::paintHeader(Graphics& g, juce::Rectangle<int> r) {
 }
 
 void ConsoleView::paintStrip(Graphics& g, Strip& s, juce::Rectangle<int> r) {
-    const bool bypassed = core.bypass();
+    const bool bypassed = s.bypassed;
     auto col = r.reduced(12, 0);
     // 1. Header: lamp, name, device line. Clicking it opens the drawer.
     s.header = r.withHeight(56);
@@ -302,9 +303,10 @@ void ConsoleView::paintStrip(Graphics& g, Strip& s, juce::Rectangle<int> r) {
         g.setColour(s.muted ? faint : text);
         g.drawFittedText(s.name, top.withTrimmedLeft(16), juce::Justification::centredLeft, 1, 0.9f);
         g.setFont(fonts::sans(12.f));
-        g.setColour(s.altered ? altered : faint);
+        g.setColour(s.altered ? altered : (s.bypassed && !core.bypass()) ? bypass : faint);
         String line2 = s.device;
         if (s.muted) line2 = tr("muted_8b3e") + u8(" · ") + line2;
+        if (s.bypassed && !core.bypass()) line2 = tr("bypassed_4d19") + u8(" · ") + line2;
         if (s.altered) line2 = core.monitorChannel().isNotEmpty() || core.monitorBand().isNotEmpty() ? tr("altered_44f0") : line2;
         g.drawFittedText(line2, h.withTrimmedTop(34).withHeight(16), juce::Justification::centredLeft, 1, 0.9f);
     }
@@ -489,7 +491,7 @@ void ConsoleView::paintCompact(Graphics& g, Strip& s, juce::Rectangle<int> r, bo
         g.drawText(t, k, juce::Justification::centred);
     };
     s.keyM = keys.removeFromLeft(26); key(s.keyM, "M", s.muted, text, bg);
-    s.keyB = keys.removeFromLeft(26); key(s.keyB, "B", core.bypass(), bypass, onBypass);
+    s.keyB = keys.removeFromLeft(26); key(s.keyB, "B", s.bypassed, bypass, onBypass);
     s.keyL = {};
     if (s.listenKey) { s.keyL = keys.removeFromLeft(26); key(s.keyL, "L", s.altered, altered, onAltered); }
     auto meter = bottom.withSizeKeepingCentre(bottom.getWidth() - 8, 6).withX(bottom.getX());
@@ -515,7 +517,7 @@ int ConsoleView::section(Graphics& g, juce::Rectangle<int>& area, const String& 
 }
 
 void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) {
-    const bool bypassed = core.bypass();
+    const bool bypassed = s.bypassed;
     const int top = area.getY();
     area = area.reduced(40, 24);
     drawerChecks.clear();
@@ -927,7 +929,7 @@ void ConsoleView::paintMiniStrip(Graphics& g, Strip& s, juce::Rectangle<int> r, 
     g.setColour(s.muted ? faint : text);
     g.drawFittedText(s.name, c.removeFromTop(18), juce::Justification::centredLeft, 1, 0.8f);
     g.setFont(fonts::mono(11.f));
-    g.setColour(core.bypass() ? bypass : faint);
+    g.setColour(s.bypassed ? bypass : faint);
     g.drawText(s.kind == Strip::System ? String() : num(s.latencyMs, s.latencyMs < 10 ? 2 : 1), c.removeFromTop(16), juce::Justification::centredLeft);
     // M key at the bottom, the volume number above it.
     s.keyM = c.removeFromBottom(22).withSizeKeepingCentre(28, 22);
@@ -997,7 +999,7 @@ void ConsoleView::mouseDown(const juce::MouseEvent& e) {
         auto& s = strips[size_t(open)];
         if (drawerClose.contains(p)) { openDrawer(-1); return; }
         if (!mini && drawerMute.contains(p)) { toggleMute(s); return; }
-        if (!mini && drawerBypass.contains(p)) { core.setBypass(!core.bypass()); repaint(); return; }
+        if (!mini && drawerBypass.contains(p)) { core.setEndpointBypassed(s.key, !core.endpointBypassed(s.key)); rebuild(); return; }
         if (drawerAdd.contains(p)) { if (onAddPlugin) onAddPlugin(s.key); return; }
         if (!mini && drawerFader.contains(p)) { dragStrip = open; dragDrawerFader = true; mouseDrag(e); return; }
         for (auto& [id, r] : drawerChecks)
@@ -1032,7 +1034,7 @@ void ConsoleView::mouseDown(const juce::MouseEvent& e) {
             }
         if (s.add.contains(p)) { if (onAddPlugin) onAddPlugin(s.key); return; }
         if (s.keyM.contains(p)) { toggleMute(s); return; }
-        if (s.keyB.contains(p)) { core.setBypass(!core.bypass()); repaint(); return; }
+        if (s.keyB.contains(p)) { core.setEndpointBypassed(s.key, !core.endpointBypassed(s.key)); rebuild(); return; }
         if (s.keyL.contains(p)) { if (s.altered) core.toggleMonitor("off"); else openDrawer(int(i)); return; }
         if (s.header.contains(p)) { openDrawer(open == int(i) ? -1 : int(i)); if (onOpen) onOpen(int(i)); return; }
         if (s.fader.contains(p) && s.hasFader) { dragStrip = int(i); mouseDrag(e); return; }
