@@ -109,7 +109,7 @@ void ConsoleView::meterScale(int& floorDb, int& topDb) const {
 }
 
 // Hairline marks at the meter's own steps (6, 12 or 18 dB, by its range), 0 dB a little longer. `x` is where the marks start.
-void ConsoleView::meterMarks(Graphics& g, juce::Rectangle<int> box, int x) const {
+void ConsoleView::meterMarks(Graphics& g, juce::Rectangle<int> box, int x, int labelsFrom) const {
     int floorDb, topDb;
     meterScale(floorDb, topDb);
     const int span = std::max(1, topDb - floorDb);
@@ -119,6 +119,11 @@ void ConsoleView::meterMarks(Graphics& g, juce::Rectangle<int> box, int x) const
         const int y = box.getBottom() - int(float(box.getHeight()) * float(db - floorDb) / float(span));
         g.setColour(db == 0 ? faint.withAlpha(0.7f) : fainter.withAlpha(0.7f));
         g.fillRect(x, y, db == 0 ? 6 : 3, 1);
+        if (labelsFrom >= 0 && x - 3 - labelsFrom >= 20) {   // the dB number, right-aligned against the mark, when the strip is wide enough
+            g.setFont(fonts::mono(9.f));
+            g.setColour(faint);
+            g.drawText(String(db).replace("-", u8("−")), x - 3 - 24, y - 6, 24, 12, juce::Justification::centredRight);
+        }
     }
 }
 
@@ -1230,7 +1235,7 @@ void ConsoleView::paintStrip(Graphics& g, Strip& s, juce::Rectangle<int> r) {
         const int nCh = std::max(1, s.meters);
         const int mw = nCh * 5 + (nCh - 1) * 3;
         auto meters = mf.withTrimmedLeft(std::max(0, mf.getWidth() - mw));
-        meterMarks(g, meters, meters.getX() - 9);
+        meterMarks(g, meters, meters.getX() - 9, mf.getX());
         const juce::Colour ink = s.muted ? dim : text;
         for (int ch = 0; ch < nCh; ++ch) {
             auto m = meters.removeFromLeft(5);
@@ -1249,12 +1254,6 @@ void ConsoleView::paintStrip(Graphics& g, Strip& s, juce::Rectangle<int> r) {
             }
         }
         auto track = faderCol.withTrimmedLeft(9).withWidth(1);
-        faderMarks(g, -60.f, 6.f, [&](float db, bool unity) {   // to the right of the track; the handle covers them where it sits
-            const int my = track.getBottom() - int(float(track.getHeight()) * faderPos(db));
-            g.setColour(unity ? faint.withAlpha(0.7f) : fainter.withAlpha(0.7f));
-            const int w = unity ? 6 : 3;
-            g.fillRect(track.getX() + 5, my, w, 1);
-        });
         g.setColour(line);
         g.fillRect(track);
         const float pos = faderPos(s.hasFader ? s.volumeDb : 0.f);
@@ -2333,11 +2332,6 @@ void ConsoleView::paintMiniStrip(Graphics& g, Strip& s, juce::Rectangle<int> r, 
     if (s.hasFader) {
         s.fader = mf.withTrimmedLeft(4).withWidth(std::min(24, mf.getWidth() - 4));
         auto track = s.fader.withSizeKeepingCentre(2, s.fader.getHeight());
-        faderMarks(g, -60.f, 6.f, [&](float db, bool unity) {
-            const int my = track.getBottom() - int(float(track.getHeight()) * faderPos(db));
-            g.setColour(unity ? faint.withAlpha(0.7f) : fainter.withAlpha(0.7f));
-            g.fillRect(track.getRight() + 3, my, unity ? 6 : 3, 1);
-        });
         g.setColour(line);
         g.fillRect(track);
         const int y = track.getBottom() - int(float(track.getHeight()) * faderPos(s.volumeDb));
