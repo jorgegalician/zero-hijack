@@ -124,7 +124,183 @@ struct ConsoleView::Strip {
     juce::Rectangle<int> add;
 };
 
+namespace {
+// A transparent twin of a painted control. It takes no mouse clicks (the console view still gets them), but VoiceOver sees it
+// and the keyboard can reach it: Tab moves between them, Space or Return acts, arrows move a slider.
+class A11yItem : public juce::Component {
+public:
+    A11yItem() { setInterceptsMouseClicks(false, false); setWantsKeyboardFocus(true); }
+    int kind = 0;
+    bool on = false;
+    std::function<void()> press;
+    std::function<double()> get;
+    std::function<void(double)> set;
+    double lo = 0, hi = 1;
+
+    void paint(Graphics& g) override {
+        if (!hasKeyboardFocus(false)) return;
+        g.setColour(pal::accent);
+        g.drawRoundedRectangle(getLocalBounds().toFloat().reduced(1.f), 4.f, 2.f);
+    }
+    void focusGained(FocusChangeType) override { repaint(); }
+    void focusLost(FocusChangeType) override { repaint(); }
+    bool keyPressed(const juce::KeyPress& k) override {
+        if (kind == 2 && get && set) {
+            const double step = k.getModifiers().isShiftDown() ? 0.1 : 1.0;
+            if (k.isKeyCode(juce::KeyPress::leftKey) || k.isKeyCode(juce::KeyPress::downKey)) { set(juce::jlimit(lo, hi, get() - step)); return true; }
+            if (k.isKeyCode(juce::KeyPress::rightKey) || k.isKeyCode(juce::KeyPress::upKey)) { set(juce::jlimit(lo, hi, get() + step)); return true; }
+            return false;
+        }
+        if (k.isKeyCode(juce::KeyPress::returnKey) || k.isKeyCode(juce::KeyPress::spaceKey)) { if (press) press(); return true; }
+        return false;
+    }
+    std::unique_ptr<juce::AccessibilityHandler> createAccessibilityHandler() override {
+        struct H : juce::AccessibilityHandler {
+            H(A11yItem& i, juce::AccessibilityRole r, juce::AccessibilityActions a, Interfaces in) : AccessibilityHandler(i, r, std::move(a), std::move(in)), item(i) {}
+            juce::AccessibleState getCurrentState() const override {
+                auto s = AccessibilityHandler::getCurrentState();
+                if (item.kind == 1) { s = s.withCheckable(); if (item.on) s = s.withChecked(); }
+                return s;
+            }
+            A11yItem& item;
+        };
+        if (kind == 2)
+            return std::make_unique<H>(*this, juce::AccessibilityRole::slider, juce::AccessibilityActions{},
+                                       juce::AccessibilityHandler::Interfaces{std::make_unique<a11y::NumericValue>(juce::Range<double>(lo, hi), get, set,
+                                                                                                                   [](double v) { return v <= -99.0 ? juce::String(juce::CharPointer_UTF8("−∞")) : juce::String(v, 1) + " dB"; })});
+        juce::AccessibilityActions actions;
+        actions.addAction(juce::AccessibilityActionType::press, [this] { if (press) press(); });
+        if (kind == 1) actions.addAction(juce::AccessibilityActionType::toggle, [this] { if (press) press(); });
+        return std::make_unique<H>(*this, kind == 1 ? juce::AccessibilityRole::toggleButton : juce::AccessibilityRole::button, std::move(actions), juce::AccessibilityHandler::Interfaces{});
+    }
+};
+}  // namespace
+
+// A click at `p`, as if the mouse had done it: the keyboard and VoiceOver use the same code paths as the pointer.
+void ConsoleView::pressAt(juce::Point<int> p) {
+    const auto now = juce::Time::getCurrentTime();
+    juce::MouseEvent e(juce::Desktop::getInstance().getMainMouseSource(), p.toFloat(), juce::ModifierKeys(), 0.f, 0.f, 0.f, 0.f, 0.f, this, this, now,
+                       p.toFloat(), now, 1, false);
+    mouseDown(e);
+    mouseUp(e);
+}
+
+void ConsoleView::applyVolume(Strip& s, float db) {
+    s.volumeDb = db;
+    if (keysOn(s)) pushMaster(core, s.volumeDb);
+    else if (s.kind == Strip::Main) core.setMainGainDb(s.volumeDb);
+    else if (s.kind == Strip::Output && s.key != "zh-mic") core.setOutputGainDb(s.name, s.volumeDb);
+    else if (s.kind == Strip::Input) core.setInputGainDb(s.name, s.volumeDb);
+    repaint();
+}
+
+void ConsoleView::collectA11y(std::vector<A11ySpec>& out) {
+    out.clear();
+    auto press = [this](juce::Rectangle<int> r) { return [this, r] { pressAt(r.getCentre()); }; };
+    auto add = [&](const String& name, int kind, juce::Rectangle<int> r, bool on = false) {
+        if (r.isEmpty() || name.isEmpty()) return;
+        A11ySpec sp;
+        sp.name = name;
+        sp.kind = kind;
+        sp.r = r;
+        sp.on = on;
+        sp.press = press(r);
+        out.push_back(std::move(sp));
+    };
+    if (mini) return;   // the menu-bar window's own controls are native buttons
+    add(tr("a11y_scene") + ": " + (core.currentScene().isNotEmpty() ? core.currentScene() : tr("no_scene_6b0f")), 0, scenePicker);
+    add(tr("bypass_0a5c"), 1, bypassButton, core.bypass());
+    add(tr("settings_257f"), 0, settingsButton);
+    for (auto& s : strips) {
+        const String who = s.name;
+        add(tr("a11y_open") + " " + who, 0, s.header);
+        add(tr("mute_3d6a") + " " + who, 1, s.keyM, s.muted);
+        add(tr("bypass_0a5c") + " " + who, 1, s.keyB, s.bypassed);
+        if (open < 0) {
+            add(who + ": " + s.route, 0, s.routeHit);
+            add(who + ": " + s.chain, 0, s.chainHit);
+        }
+        for (auto& [id, r] : s.checks) {
+            String nm = tr("plug_in_lc_3f2e");
+            bool active = false;
+            for (auto& v : s.slots) if (v.id == id) { nm = u8(v.name); active = v.active; }
+            add(who + ": " + nm, 1, r, active);
+        }
+        add(tr("add_plug_in_a669") + ": " + who, 0, s.add);
+        if (s.hasFader && !s.fader.isEmpty()) {
+            A11ySpec sp;
+            sp.name = tr("a11y_volume") + " " + who;
+            sp.kind = 2;
+            sp.r = s.fader;
+            sp.lo = faderDb(0.f);
+            sp.hi = faderDb(1.f);
+            const auto kind = s.kind;
+            const String name = s.name;
+            sp.get = [this, kind, name]() -> double {
+                for (auto& st : strips) if (st.kind == kind && st.name == name) return st.volumeDb;
+                return 0.0;
+            };
+            sp.set = [this, kind, name](double db) {
+                for (auto& st : strips) if (st.kind == kind && st.name == name) { applyVolume(st, float(db)); break; }
+            };
+            out.push_back(std::move(sp));
+        }
+    }
+    add(tr("a11y_add_input"), 0, addInput);
+    add(tr("a11y_add_output"), 0, addOutput);
+    if (open >= 0 && size_t(open) < strips.size()) {
+        const String who = strips[size_t(open)].name;
+        add(tr("close_3c98") + " " + who, 0, drawerClose);
+        add(tr("mute_3d6a"), 1, drawerMute, strips[size_t(open)].muted);
+        add(tr("bypass_0a5c"), 1, drawerBypass, strips[size_t(open)].bypassed);
+        add(strips[size_t(open)].kind == Strip::Output ? tr("remove_output_4c8e") : tr("remove_input_2b5d"), 0, drawerRemove);
+        add(tr("add_plug_in_a669"), 0, drawerAdd);
+        add(tr("source_8e57"), 0, sourceHit);
+        for (auto& [id, r] : drawerChecks) {
+            String nm = tr("plug_in_lc_3f2e");
+            bool active = false;
+            for (auto& v : strips[size_t(open)].slots) if (v.id == id) { nm = u8(v.name); active = v.active; }
+            add(nm, 1, r, active);
+        }
+        for (auto& [k, r] : appMutes) add(tr("mute_3d6a") + " " + k, 1, r);
+        for (auto& [k, r] : appAdds) add(tr("add_plug_in_a669") + ": " + k, 0, r);
+        for (auto& [k, r] : routeConnects) add(k, 1, r);
+    }
+    add(tr("buffer_size_7b3e"), 0, footerHit);
+    add(tr("a11y_reset_dropouts"), 0, dropoutsHit);
+}
+
+void ConsoleView::syncA11y() {
+    std::vector<A11ySpec> wanted;
+    collectA11y(wanted);
+    auto same = [](const A11ySpec& a, const A11ySpec& b) { return a.name == b.name && a.kind == b.kind && a.r == b.r && a.on == b.on; };
+    if (wanted.size() == a11yShown.size() && std::equal(wanted.begin(), wanted.end(), a11yShown.begin(), same)) return;
+    while (a11yItems.size() > wanted.size()) a11yItems.pop_back();
+    while (a11yItems.size() < wanted.size()) {
+        a11yItems.push_back(std::make_unique<A11yItem>());
+        addAndMakeVisible(*a11yItems.back());
+    }
+    for (size_t i = 0; i < wanted.size(); ++i) {
+        auto& item = static_cast<A11yItem&>(*a11yItems[i]);
+        const auto& w = wanted[i];
+        const bool rebuildHandler = item.kind != w.kind || item.getTitle() != w.name;
+        item.kind = w.kind;
+        item.on = w.on;
+        item.press = w.press;
+        item.get = w.get;
+        item.set = w.set;
+        item.lo = w.lo;
+        item.hi = w.hi;
+        item.setTitle(w.name);
+        item.setBounds(w.r);
+        if (rebuildHandler) item.invalidateAccessibilityHandler();
+    }
+    a11yShown = std::move(wanted);
+}
+
 ConsoleView::ConsoleView(app::Core& c) : core(c) {
+    setTitle(tr("a11y_console"));
+    setFocusContainerType(juce::Component::FocusContainerType::focusContainer);
     setOpaque(true);
     setWantsKeyboardFocus(true);
     startTimerHz(30);
@@ -407,6 +583,8 @@ void ConsoleView::rebuild() {
 
 void ConsoleView::timerCallback() {
     pollMatch();
+    if (a11yDirty) { a11yDirty = false; syncA11y(); }
+    if (ticks % 30 == 0) reduceMotion = platform::reduceMotion();   // follows System Settings while the app runs
     constexpr float kRelease = 0.955f;   // 10^(-12/20/30): about 12 dB/s at this 30 Hz timer
     if (preview) {
         appLevels["com.spotify.client"] = {0.20f, 0.16f};
@@ -498,6 +676,7 @@ void ConsoleView::resized() { if (!dragging()) rebuild(); }
 
 void ConsoleView::paint(Graphics& g) {
     paintContent(g);
+    a11yDirty = true;
     // Closing the drawer: the picture of the view as it was fades out over the console that replaced it.
     const double since = juce::Time::getMillisecondCounterHiRes() - closeStartMs;
     if (closeShot.isValid() && since < 150.0) {
@@ -2352,14 +2531,10 @@ void ConsoleView::mouseDrag(const juce::MouseEvent& e) {
         // The device's volume control is slow. Paint every move and push it a few times a second.
         const auto now = juce::Time::getMillisecondCounter();
         if (now - lastMasterMs >= 16) { lastMasterMs = now; pushMaster(core, s.volumeDb); }
-    } else if (s.kind == Strip::Main) {
-        core.setMainGainDb(s.volumeDb);
-    } else if (s.kind == Strip::Output && s.key != "zh-mic") {
-        core.setOutputGainDb(s.name, s.volumeDb);
-    } else if (s.kind == Strip::Input) {
-        core.setInputGainDb(s.name, s.volumeDb);
+        repaint();
+    } else {
+        applyVolume(s, s.volumeDb);
     }
-    repaint();
 }
 
 void ConsoleView::mouseUp(const juce::MouseEvent& e) {
@@ -2460,6 +2635,14 @@ void ConsoleView::commitRename() {
     wantRename = pending >= 0 && pending != idx ? pending : -1;
     if (idx >= 0 && size_t(idx) < strips.size()) {
         auto& s = strips[size_t(idx)];
+        if (typed.isNotEmpty() && typed != s.name) {   // a strip's saved width follows it to its new name
+            auto prefs = core.uiPrefs();
+            if (auto it = prefs.stripWidths.find(s.name); it != prefs.stripWidths.end()) {
+                prefs.stripWidths[typed] = it->second;
+                prefs.stripWidths.erase(s.name);
+                core.setUiPrefs(prefs);
+            }
+        }
         if (s.kind == Strip::Main) {
             if (typed != s.name) core.setMainName(typed);
         } else if (s.kind == Strip::Output) {

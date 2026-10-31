@@ -217,6 +217,24 @@ private:
     void paintContent(juce::Graphics&);
     std::map<juce::String, double> pulseStart;   // strip key → when a state began (altered, bypassed): one ring, 400 ms
     bool reduceMotion = false;
+    // VoiceOver and keyboard: every painted control gets a transparent, focusable twin placed over it (rebuilt after paints).
+    struct A11ySpec {
+        juce::String name;
+        int kind = 0;   // 0 button, 1 toggle, 2 slider
+        juce::Rectangle<int> r;
+        bool on = false;
+        std::function<void()> press;
+        std::function<double()> get;
+        std::function<void(double)> set;
+        double lo = 0, hi = 1;
+    };
+    std::vector<A11ySpec> a11yShown;
+    std::vector<std::unique_ptr<juce::Component>> a11yItems;
+    bool a11yDirty = false;
+    void collectA11y(std::vector<A11ySpec>& out);
+    void syncA11y();
+    void pressAt(juce::Point<int> p);
+    void applyVolume(Strip& s, float db);
     bool dragFader = false;                 // the line above the meters is dragged: the fader section's height
     int faderHeight = 0, faderDragOrigin = 0, faderLive = 0, faderMaxLive = 0;   // live value, where the drag began, the current height, the most that fits
     juce::Rectangle<int> faderHandleHit;

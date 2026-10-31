@@ -2,6 +2,13 @@
 // Keep the keys identical in every language file (Tools/l10n/check.py).
 {"a11y_buffer", "Buffer"},
 {"a11y_language", "Language"},
+{"a11y_open", "Open"},
+{"a11y_scene", "Scene"},
+{"a11y_console", "Console"},
+{"a11y_add_input", "Add input"},
+{"a11y_add_output", "Add output"},
+{"a11y_reset_dropouts", "Reset dropout count"},
+{"a11y_volume", "Volume"},
 {"a11y_read_margin", "Extra read margin"},
 {"a_new_version_is_available_523b", "A new version is available: "},
 {"a_new_version_of_zero_01af", "A new version of Zero Hijack is available: "},
