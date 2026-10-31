@@ -85,17 +85,25 @@ void faderMarks(Graphics& g, float minDb, float maxDb, const std::function<void(
 
 void hFader(Graphics& g, juce::Rectangle<int> r, float pos, juce::Colour ink, float minDb = -60.f, float maxDb = 6.f, bool labels = false) {
     auto track = r.withSizeKeepingCentre(r.getWidth(), 1);
+    std::vector<std::pair<int, int>> marked;   // x of each mark, and its dB
     faderMarks(g, minDb, maxDb, [&](float db, bool unity) {   // above the track, so a meter under the fader keeps its room
         const int mx = track.getX() + int(float(track.getWidth()) * curvePos(db, minDb, maxDb, -minDb / (maxDb - minDb)));
         g.setColour(unity ? faint.withAlpha(0.7f) : fainter.withAlpha(0.7f));
         const int h = unity ? 5 : 3;
         g.fillRect(mx, track.getY() - 8 - h, 1, h);
-        if (labels) {   // the dB number above its mark
-            g.setFont(fonts::mono(9.f));
-            g.setColour(faint);
-            g.drawText(String(int(std::lround(db))).replace("-", u8("−")), mx - 14, track.getY() - 8 - h - 11, 28, 10, juce::Justification::centred);
-        }
+        marked.push_back({mx, int(std::lround(db))});
     });
+    if (labels) {   // the dB numbers, from the top down; one that would touch the number to its right is left out
+        g.setFont(fonts::mono(9.f));
+        g.setColour(faint);
+        int rightEdge = 1 << 30;
+        for (auto it = marked.rbegin(); it != marked.rend(); ++it) {
+            if (it->first + 14 > rightEdge - 2) continue;
+            const int h = it->second == 0 ? 5 : 3;
+            g.drawText(String(it->second).replace("-", u8("−")), it->first - 14, track.getY() - 8 - h - 11, 28, 10, juce::Justification::centred);
+            rightEdge = it->first - 14;
+        }
+    }
     g.setColour(line);
     g.fillRect(track);
     const int x = track.getX() + int(float(track.getWidth()) * juce::jlimit(0.f, 1.f, pos));
@@ -658,7 +666,7 @@ void ConsoleView::rebuild() {
         s.route = s.routeLabel + " " + s.routeValue;
         s.key = app::Core::inputOwner(in.name);
         s.slots = core.inputSlots(in.name);
-        s.chain = s.slots.empty() ? tr("no_chain_41c2") : (core.isPreview() ? String("Voice") : in.name);
+        s.chain = s.slots.empty() ? tr("no_chain_41c2") : (core.endpointChain(s.key).isNotEmpty() ? core.endpointChain(s.key) : tr("unsaved_chain_5a90"));
         int pluginLat = 0;
         for (auto& v : s.slots) if (v.active) pluginLat += v.latency;
         s.latencyMs = ms(core.isPreview() ? pluginLat : in.latency);
@@ -674,7 +682,7 @@ void ConsoleView::rebuild() {
         s.kind = Strip::Main;
         const String pair = String(core.engineConfig().mainOut + 1) + "/" + String(core.engineConfig().mainOut + 2);
         s.name = core.isPreview() ? String("Monitors A") : core.mainStripName();
-        const bool keys = keysWho.isEmpty();
+        const bool keys = app::Core::kVolumeKeysEnabled && keysWho.isEmpty();
         s.routeLabel = tr("from_5a3c");
         s.routeValue = tr("system_5f1a");
         s.route = s.routeLabel + " " + s.routeValue;
@@ -707,15 +715,11 @@ void ConsoleView::rebuild() {
         s.route = s.routeLabel + " " + s.routeValue;
         s.key = app::Core::outputOwner(o.name);
         s.slots = core.outputSlots(o.name);
-        s.chain = s.slots.empty() ? tr("no_chain_41c2") : o.name;
+        s.chain = s.slots.empty() ? tr("no_chain_41c2") : (core.endpointChain(s.key).isNotEmpty() ? core.endpointChain(s.key) : tr("unsaved_chain_5a90"));
         int pluginLat = o.latency;
         if (core.isPreview()) {
             pluginLat = 0;
             for (auto& v : s.slots) if (v.active) pluginLat += v.latency;
-        }
-        if (core.isPreview() && !s.slots.empty()) {
-            if (o.name == "Headphones") s.chain = "HD 650";
-            else if (o.name == "Monitors B") s.chain = "Room B";
         }
         s.latencyMs = ms(base + pluginLat);
         s.volumeDb = keys ? app::Core::volumeDb(core.masterVolume()) : o.gainDb;
@@ -2070,7 +2074,7 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
         g.setFont(fonts::mono(13.f));
         g.setColour(text);
         g.drawText(dbText(s.volumeDb), volCol.getRight() - 44, volCol.getY(), 44, 16, juce::Justification::centredRight);
-        if (s.key != "zh-mic") {
+        if (app::Core::kVolumeKeysEnabled && s.key != "zh-mic") {
             const bool on = keysOn(s);
             auto pill = juce::Rectangle<int>(volCol.getX(), volCol.getY() + 30, 28, 16);
             g.setColour(on ? accent : line);
@@ -2791,6 +2795,7 @@ bool ConsoleView::renamable(const Strip& s) const {
 }
 
 bool ConsoleView::keysOn(const Strip& s) const {
+    if (!app::Core::kVolumeKeysEnabled) return false;
     const auto who = core.volumeKeysTarget();
     if (s.kind == Strip::Main) return who.isEmpty();
     if (s.kind == Strip::Output && s.key != "zh-mic") return who == s.name;
@@ -3206,6 +3211,19 @@ void ConsoleView::showRouteMenu(int strip, juce::Rectangle<int> at) {
 }
 
 // The main output switches between saved chains; an added endpoint can clear its chain or be removed.
+// A small modal asking for a name. `done` gets the trimmed text (never empty).
+static void askName(const String& title, const String& message, const String& initial, std::function<void(const String&)> done) {
+    auto* w = new juce::AlertWindow(title, message, juce::MessageBoxIconType::NoIcon);
+    w->addTextEditor("v", initial, {});
+    w->addButton(tr("save_ad0f"), 1, juce::KeyPress(juce::KeyPress::returnKey));
+    w->addButton(tr("cancel_463a"), 0, juce::KeyPress(juce::KeyPress::escapeKey));
+    w->enterModalState(true, juce::ModalCallbackFunction::create([w, done = std::move(done)](int res) {
+        if (res != 1) return;
+        const auto n = w->getTextEditorContents("v").trim();
+        if (n.isNotEmpty()) done(n);
+    }), true);
+}
+
 void ConsoleView::showChainMenu(int strip, juce::Rectangle<int> at) {
     if (size_t(strip) >= strips.size()) return;
     const auto& s = strips[size_t(strip)];
@@ -3226,7 +3244,15 @@ void ConsoleView::showChainMenu(int strip, juce::Rectangle<int> at) {
         m.addSeparator();
         m.addItem(2001, tr("match_chain_menu"), canMatch);
     } else if (s.kind == Strip::Output || s.kind == Strip::Input) {
+        // The saved chains (the same ones the listening pair uses), then an empty chain, and saving what is on the strip.
+        const String current = core.endpointChain(s.key);
+        for (int i = 0; i < int(chains.size()); ++i) m.addItem(i + 1, chains[size_t(i)].name, true, chains[size_t(i)].name == current);
+        if (chains.empty()) m.addItem(-1, tr("no_saved_chains_yet_2234"), false);
+        m.addSeparator();
         m.addItem(1001, tr("no_chain_41c2"), !s.slots.empty(), s.slots.empty());
+        m.addItem(3001, tr("save_ad0f"), current.isNotEmpty() && core.endpointChainModified(s.key));
+        m.addItem(3002, tr("save_as_new_chain_4b9a"), !s.slots.empty());
+        m.addSeparator();
         m.addItem(2001, tr("match_chain_menu"), canMatch);
         if (removable(s)) {
             m.addSeparator();
@@ -3239,24 +3265,24 @@ void ConsoleView::showChainMenu(int strip, juce::Rectangle<int> at) {
     const String name = s.name;
     const auto slots = s.slots;
     const bool mainChain = s.kind == Strip::Main;
+    const String owner = s.key;
     m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this).withTargetScreenArea(localAreaToGlobal(at)),
-                    [this, kind, name, slots, chains, mainChain, ids](int r) {
+                    [this, kind, name, slots, chains, mainChain, ids, owner](int r) {
                         if (r == 2001) startChainMatch(mainChain, ids);
                         else if (r == 3000) core.newChain();
-                        else if (r == 3001) core.saveChain(core.currentChain());
+                        else if (r == 3001) { if (mainChain) core.saveChain(core.currentChain()); else core.saveEndpointChain(owner, core.endpointChain(owner)); }
                         else if (r == 3002) {
-                            auto* w = new juce::AlertWindow(tr("new_chain_5e1c"), tr("name_for_the_chain_7a03"), juce::MessageBoxIconType::NoIcon);
-                            w->addTextEditor("v", {}, {});
-                            w->addButton(tr("save_ad0f"), 1, juce::KeyPress(juce::KeyPress::returnKey));
-                            w->addButton(tr("cancel_463a"), 0, juce::KeyPress(juce::KeyPress::escapeKey));
                             juce::Component::SafePointer<ConsoleView> safe(this);
-                            w->enterModalState(true, juce::ModalCallbackFunction::create([w, safe](int res) {
-                                if (res != 1 || !safe) return;
-                                const auto n = w->getTextEditorContents("v").trim();
-                                if (n.isNotEmpty()) { safe->core.saveChain(n); safe->rebuild(); }
-                            }), true);
+                            askName(tr("new_chain_5e1c"), tr("name_for_the_chain_7a03"), {}, [safe, mainChain, owner](const String& n) {
+                                if (!safe) return;
+                                if (mainChain) safe->core.saveChain(n); else safe->core.saveEndpointChain(owner, n);
+                                safe->rebuild();
+                            });
                         }
-                        else if (r > 0 && r <= int(chains.size())) core.loadChain(chains[size_t(r - 1)].name);
+                        else if (r > 0 && r <= int(chains.size())) {
+                            if (mainChain) core.loadChain(chains[size_t(r - 1)].name);
+                            else core.loadEndpointChain(owner, chains[size_t(r - 1)].name);
+                        }
                         else if (r == 1001) for (auto& v : slots) core.removeSlot(v.id);
                         else if (r == 1002) {
                             if (kind == Strip::Output) core.removeOutputPath(name);
@@ -3266,16 +3292,50 @@ void ConsoleView::showChainMenu(int strip, juce::Rectangle<int> at) {
                     });
 }
 
+// The scene menu: the saved scenes to load, then what can be done with the current one, and saving a new one.
 void ConsoleView::showSceneMenu() {
     juce::PopupMenu m;
     const auto names = core.sceneNames();
-    for (int i = 0; i < names.size(); ++i) m.addItem(i + 1, names[i], true, names[i] == core.currentScene());
-    if (!names.isEmpty()) m.addSeparator();
-    m.addItem(1000, tr("save_scene_7c3d"));
+    const String current = core.currentScene();
+    const bool hasCurrent = current.isNotEmpty() && names.contains(current);
+    for (int i = 0; i < names.size(); ++i) m.addItem(i + 1, names[i], true, names[i] == current);
+    if (names.isEmpty()) m.addItem(-1, tr("scene_none_yet"), false);
+    m.addSeparator();
+    m.addItem(1000, tr("save_ad0f"), hasCurrent);                        // overwrite the current scene
+    m.addItem(1001, tr("scene_save_as_new"));                            // always possible, also with nothing saved yet
+    m.addItem(1002, tr("scene_rename_menu"), hasCurrent);
+    m.addItem(1003, tr("scene_delete_menu"), hasCurrent);
+    juce::Component::SafePointer<ConsoleView> safe(this);
     m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this).withTargetScreenArea(localAreaToGlobal(scenePicker)),
-                    [this, names](int r) {
+                    [this, safe, names, current](int r) {
                         if (r > 0 && r <= names.size()) core.recallScene(names[r - 1]);
-                        else if (r == 1000) core.saveScene(core.currentScene().isNotEmpty() ? core.currentScene() : tr("scene_default_1a7e"));
+                        else if (r == 1000) core.saveScene(current);
+                        else if (r == 1001) {
+                            const String suggestion = tr("scene_default_1a7e") + (names.contains(tr("scene_default_1a7e")) ? " " + String(names.size() + 1) : String());
+                            askName(tr("scene_new_title"), tr("scene_name_prompt"), suggestion, [safe](const String& n) {
+                                if (!safe) return;
+                                if (safe->core.sceneNames().contains(juce::File::createLegalFileName(n))) {
+                                    juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::NoIcon, tr("scene_new_title"), tr("scene_exists"));
+                                    return;
+                                }
+                                safe->core.saveScene(n);
+                                safe->rebuild();
+                            });
+                        } else if (r == 1002) {
+                            askName(tr("scene_rename_title"), tr("scene_name_prompt"), current, [safe, current](const String& n) {
+                                if (!safe) return;
+                                if (!safe->core.renameScene(current, n))
+                                    juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::NoIcon, tr("scene_rename_title"), tr("scene_exists"));
+                                safe->rebuild();
+                            });
+                        } else if (r == 1003) {
+                            auto* w = new juce::AlertWindow(tr("scene_delete_title"), current, juce::MessageBoxIconType::NoIcon);
+                            w->addButton(tr("delete_btn"), 1, juce::KeyPress(juce::KeyPress::returnKey));
+                            w->addButton(tr("cancel_463a"), 0, juce::KeyPress(juce::KeyPress::escapeKey));
+                            w->enterModalState(true, juce::ModalCallbackFunction::create([w, safe, current](int res) {
+                                if (res == 1 && safe) { safe->core.deleteScene(current); safe->rebuild(); }
+                            }), true);
+                        }
                         rebuild();
                     });
 }

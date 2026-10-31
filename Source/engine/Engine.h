@@ -152,6 +152,7 @@ public:
     // The value lives in the driver; reading comes from the shared block, writing goes through the HAL so every
     // client (and the volume keys' on-screen display) sees the same thing. Message thread for the setters.
     float masterVolume() const;   // 0..1 scalar, as the slider shows it
+    bool driverLinked() const { return link_.block() != nullptr; }   // the driver's shared block is there
     bool masterMuted() const;
     void setMasterVolume(float scalar);
     void setMasterMuted(bool muted);

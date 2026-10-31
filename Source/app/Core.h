@@ -138,6 +138,7 @@ public:
     bool saveScene(const juce::String& name);
     bool recallScene(const juce::String& name);   // message thread
     void deleteScene(const juce::String& name);
+    bool renameScene(const juce::String& from, const juce::String& to);   // false when the new name is taken or empty
 
     // ---- input paths: hardware inputs, each with its own chain, optionally joining the mix. Owner key inputOwner(name).
     struct InputView { juce::String name, deviceUID; int channel = 0; float gainDb = 0.f; bool muted = false, toMix = false, live = false; int latency = 0; bool toMic = false; bool mono = false; };
@@ -197,6 +198,12 @@ public:
     juce::String monitorChannel() const;            // "" when stereo
     juce::String monitorBand() const;               // "" when full range
 
+    // The Mac volume keys (the driver's volume control) used to drive the listening pair, or one chosen output. Switched off for
+    // now: every strip has only its own fader, the system volume controls nothing, and the device's own level is left alone.
+    // Turning this on brings back the old behaviour (the keys target, the drawer toggle, the device-volume option).
+    static constexpr bool kVolumeKeysEnabled = false;
+    void retireVolumeKeys();   // once: the volume the keys had set becomes the strip's own level, and the system volume goes back to unity
+
     // ---- master volume: the driver's volume control (the volume keys), applied after the chain. Message thread.
     float masterVolume() const { return preview_ ? 0.72f : engine_.masterVolume(); }   // 0..1
     bool masterMuted() const { return !preview_ && engine_.masterMuted(); }
@@ -207,7 +214,11 @@ public:
     // Linear gain the app itself applies for the master volume (the device does its own when it is hardware).
     float masterDigitalGain() const { return masterMuted() ? 0.f : masterIsHardware() ? 1.f : juce::Decibels::decibelsToGain(volumeDb(masterVolume()), -1000.f); }
     // How the master volume works per output device (by UID): 0 automatic, 1 the device's own volume, 2 digital only.
-    int volumeMode() const { auto it = volumeModes_.find(juce::String(engine_.deviceInfo().uid)); return it == volumeModes_.end() ? 0 : it->second; }
+    int volumeMode() const {
+        if (!kVolumeKeysEnabled) return 2;   // digital only: the device's own volume is not touched
+        auto it = volumeModes_.find(juce::String(engine_.deviceInfo().uid));
+        return it == volumeModes_.end() ? 0 : it->second;
+    }
     void setVolumeMode(int mode) {
         const juce::String uid(engine_.deviceInfo().uid);
         if (uid.isEmpty()) return;
@@ -242,6 +253,11 @@ public:
 
     // ---- what Shortcuts actions call (message thread). Return false when there is nothing to do it to.
     bool loadChainRelative(int delta);   // +1 next, -1 previous saved chain
+    // Saved chains on an output or an input (owner = outputOwner(name) / inputOwner(name)): the same files as the listening pair's.
+    juce::String endpointChain(const juce::String& owner) const;      // "" when the plug-ins are not a saved chain
+    bool endpointChainModified(const juce::String& owner) const;
+    void saveEndpointChain(const juce::String& owner, const juce::String& name);
+    void loadEndpointChain(const juce::String& owner, const juce::String& name);
 
     // ---- saved chains: the plugins, their order, which are active and their exact settings
     void saveChain(const juce::String& name);
@@ -384,6 +400,8 @@ private:
     void checkPreviousCrash();
     juce::File chainsDir() const;
     juce::File chainFile(const juce::String& name) const;
+    bool writeChainFile(const juce::String& name, const std::vector<engine::SlotPtr>& slots);   // false (and an error) when it cannot be written
+    std::map<juce::String, int> endpointLoadTokens_;   // per owner: a newer load of its chain cancels an older one
     bool chainIsPristine(const juce::String& name, const std::vector<engine::SlotPtr>& slots) const;
     void applyChain(const juce::String& name, std::vector<engine::SlotPtr> slots);
     void ensurePrepared(const engine::SlotPtr& slot);
@@ -415,6 +433,8 @@ private:
     struct OutputPathState {
         juce::String name; int pair = 2; float gainDb = 0.f; bool muted = false; std::vector<engine::SlotPtr> slots;
         juce::String deviceUID;                         // empty: the main interface
+        juce::String chainName;                         // the saved chain these plug-ins came from or were saved as; empty: unsaved
+        bool chainModified = false;                     // plug-ins added, removed or moved since then
         bool bypass = false;
         float fromSystemDb = 0.f;                      // how much system sound this pair receives
         std::shared_ptr<std::atomic<float>> gainLin, fromSystemLin;
@@ -430,6 +450,8 @@ private:
     };
     struct InputPathState {
         juce::String name, deviceUID; int channel = 0; float gainDb = 0.f; bool muted = false, toMix = false, toMic = true, bypass = false, mono = false;
+        juce::String chainName;                         // as in OutputPathState
+        bool chainModified = false;
         engine::PathMeterPtr meter = std::make_shared<engine::PathMeter>();
         std::vector<engine::SlotPtr> slots;
         std::shared_ptr<engine::SideInput> source;   // open while the engine runs
@@ -446,6 +468,8 @@ private:
     bool mainMuted_ = false;
     std::shared_ptr<std::atomic<float>> mainGainLin_;
     juce::String volumeKeysTarget_;          // empty: the listening pair. Otherwise an output's name.
+    juce::String legacyKeysTarget_;          // what the saved state had, kept until retireVolumeKeys() has moved that level
+    bool volumeKeysRetired_ = false;
     bool endpointNameTaken(const juce::String& name, bool againstMainLabel) const;   // caller holds lock_
     InputPathState* findInput(const juce::String& owner);   // under lock_
     std::vector<OutputPathState> outputs_;   // under lock_

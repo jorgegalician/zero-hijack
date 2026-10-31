@@ -156,6 +156,7 @@ public:
         view.setViewedComponent(&content, false);
         view.setScrollBarsShown(true, false);
         content.addAndMakeVisible(volume);
+        volume.setVisible(app::Core::kVolumeKeysEnabled);
         volume.showCaption = false;
         volume.unitless = true;
         content.addAndMakeVisible(bypass);

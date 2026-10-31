@@ -227,11 +227,11 @@ void Core::startPreview() {
     chainModified_ = false;
     {   // demo endpoints for the console artboards: Monitors B muted, Headphones, Analyzer, a Mic
         OutputPathState o;
-        o.name = "Monitors B"; o.pair = 2; o.muted = true; o.gainDb = -8.f; outputs_.push_back(o);
-        o = {}; o.name = "Headphones"; o.pair = 4; o.gainDb = -6.f; outputs_.push_back(o);
+        o.name = "Monitors B"; o.pair = 2; o.muted = true; o.gainDb = -8.f; o.chainName = "Room B"; outputs_.push_back(o);
+        o = {}; o.name = "Headphones"; o.pair = 4; o.gainDb = -6.f; o.chainName = "HD 650"; outputs_.push_back(o);
         o = {}; o.name = "Analyzer"; o.pair = 6; outputs_.push_back(o);
         InputPathState in;
-        in.name = "Mic"; in.deviceUID = "demo"; in.channel = 0; in.toMic = true; in.mono = true; inputs_.push_back(in);
+        in.name = "Mic"; in.deviceUID = "demo"; in.channel = 0; in.toMic = true; in.mono = true; in.chainName = "Voice"; inputs_.push_back(in);
         demoAppSlots_[outputOwner("Monitors B")] = {{21, "Room B EQ", "Pro-Q 4", "FabFilter", "AudioUnit", true, 0, false}};
         demoAppSlots_[outputOwner("Headphones")] = {{22, "Headphone correction", "Pro-Q 4", "FabFilter", "AudioUnit", true, 0, false},
                                                     {26, "Pro-L 2", "Pro-L 2", "FabFilter", "AudioUnit", true, 2880, false}};
@@ -442,6 +442,7 @@ void Core::timerCallback() {
     // The volume follows the device and the driver by notification; the count below is the safety net.
     if (volumeDirty_.exchange(false) || ++volumeTicks_ >= 40) {
         volumeTicks_ = 0;
+        retireVolumeKeys();
         engine_.syncVolume(volumeMode());
     }
 
@@ -590,8 +591,13 @@ void Core::setList(const juce::String& owner, std::vector<SlotPtr> slots) {
         std::vector<SlotPtr> master;
         {
             juce::ScopedLock sl(lock_);
-            if (auto* o = findOutput(owner)) o->slots = std::move(slots);
-            else if (auto* i = findInput(owner)) i->slots = std::move(slots);
+            auto touch = [&](auto* e) {   // a chain with plug-ins keeps its name but is marked edited; an empty one has no name
+                e->slots = std::move(slots);
+                if (e->slots.empty()) { e->chainName = {}; e->chainModified = false; }
+                else if (e->chainName.isNotEmpty()) e->chainModified = true;
+            };
+            if (auto* o = findOutput(owner)) touch(o);
+            else if (auto* i = findInput(owner)) touch(i);
             master = chain_->slots;
         }
         rebuildChainFrom(std::move(master));
@@ -639,8 +645,8 @@ void Core::rebuildChainFrom(std::vector<SlotPtr> slots) {
     {
         juce::ScopedLock sl(lock_);
         fresh->lanes = laneChains();
-        bool keysMain = volumeKeysTarget_.isEmpty();
-        if (!keysMain) {
+        bool keysMain = kVolumeKeysEnabled && volumeKeysTarget_.isEmpty();
+        if (kVolumeKeysEnabled && !keysMain) {
             bool found = false;
             for (auto& o : outputs_) found = found || o.name == volumeKeysTarget_;
             if (!found) { volumeKeysTarget_.clear(); keysMain = true; }
@@ -654,7 +660,7 @@ void Core::rebuildChainFrom(std::vector<SlotPtr> slots) {
             path.gain = o.gainLin;
             path.fromSystem = o.fromSystemLin;
             path.muted = o.muted;
-            path.volumeKeys = !keysMain && o.name == volumeKeysTarget_;
+            path.volumeKeys = kVolumeKeysEnabled && !keysMain && o.name == volumeKeysTarget_;
             path.bypass = o.bypass;
             path.side = o.side;
             path.meter = o.meter;
@@ -1232,8 +1238,40 @@ void Core::setMainName(const juce::String& name) {
 }
 
 juce::String Core::volumeKeysTarget() const {
+    if (!kVolumeKeysEnabled) return {};
     juce::ScopedLock sl(lock_);
     return volumeKeysTarget_;
+}
+
+void Core::retireVolumeKeys() {
+    if (kVolumeKeysEnabled || volumeKeysRetired_ || preview_ || !engine_.driverLinked()) return;
+    const float driverDb = volumeDb(masterVolume());
+    const bool driverMuted = masterMuted();
+    // When the device itself does the attenuating its own level stays where it is, so nothing is lowered digitally on top.
+    const float parked = masterIsHardware() ? 0.f : (driverDb <= -99.f ? -100.f : std::min(0.f, driverDb));
+    std::vector<SlotPtr> master;
+    {
+        juce::ScopedLock sl(lock_);
+        auto gain = [](float db) { return db <= -99.f ? 0.f : juce::Decibels::decibelsToGain(db); };
+        if (legacyKeysTarget_.isEmpty()) {
+            mainGainDb_ = parked;
+            if (driverMuted) mainMuted_ = true;
+            storeGain(mainGainLin_, gain(mainGainDb_));
+        } else if (auto* o = findOutput(outputOwner(legacyKeysTarget_))) {
+            o->gainDb = parked;
+            if (driverMuted) o->muted = true;
+            storeGain(o->gainLin, gain(o->gainDb));
+        }
+        volumeKeysRetired_ = true;
+        legacyKeysTarget_ = {};
+        master = chain_->slots;
+    }
+    setMasterVolume(1.f);        // the system volume goes back to unity and stays there
+    setMasterMuted(false);
+    engine_.setVolumeKeysPair(-1);
+    rebuildChainFrom(std::move(master));
+    markDirty();
+    changed();
 }
 
 float Core::mainGainDb() const {
@@ -1264,6 +1302,7 @@ void Core::setMainOwnMuted(bool muted) {
 }
 
 void Core::setVolumeKeysTarget(const juce::String& name) {
+    if (!kVolumeKeysEnabled) return;
     const juce::String next = (name.isEmpty() || name == "main") ? juce::String() : name;
     float wantDb = 0.f;
     bool wantMute = false;
@@ -1509,15 +1548,11 @@ std::vector<ChainInfo> Core::chainInfos() const {
     return out;
 }
 
-void Core::saveChain(const juce::String& rawName) {
-    const auto name = rawName.trim();
-    if (name.isEmpty()) return;
-    auto chain = chainCopy();
-
+bool Core::writeChainFile(const juce::String& name, const std::vector<SlotPtr>& slots) {
     juce::DynamicObject::Ptr root = new juce::DynamicObject();
     root->setProperty("name", name);
     juce::Array<juce::var> slotsVar, namesVar;
-    for (auto& s : chain->slots) {
+    for (auto& s : slots) {
         juce::DynamicObject::Ptr o = new juce::DynamicObject();
         o->setProperty("active", s->wantActive.load());
         if (!s->alias.empty()) o->setProperty("alias", u8(s->alias));
@@ -1539,9 +1574,17 @@ void Core::saveChain(const juce::String& rawName) {
     if (!tmp.replaceWithText(juce::JSON::toString(juce::var(root.get())))) {
         setError(Err::ChainSave, name);
         changed();
-        return;
+        return false;
     }
     tmp.moveFileTo(file);
+    return true;
+}
+
+void Core::saveChain(const juce::String& rawName) {
+    const auto name = rawName.trim();
+    if (name.isEmpty()) return;
+    auto chain = chainCopy();
+    if (!writeChainFile(name, chain->slots)) return;
 
     {
         juce::ScopedLock sl(lock_);
@@ -1554,6 +1597,118 @@ void Core::saveChain(const juce::String& rawName) {
     clearError();
     stateDirty_ = true;
     changed();
+}
+
+juce::String Core::endpointChain(const juce::String& owner) const {
+    juce::ScopedLock sl(lock_);
+    for (auto& o : outputs_) if (outputOwner(o.name) == owner) return o.chainName;
+    for (auto& i : inputs_) if (inputOwner(i.name) == owner) return i.chainName;
+    return {};
+}
+
+bool Core::endpointChainModified(const juce::String& owner) const {
+    juce::ScopedLock sl(lock_);
+    for (auto& o : outputs_) if (outputOwner(o.name) == owner) return o.chainModified;
+    for (auto& i : inputs_) if (inputOwner(i.name) == owner) return i.chainModified;
+    return false;
+}
+
+void Core::saveEndpointChain(const juce::String& owner, const juce::String& rawName) {
+    const auto name = rawName.trim();
+    const auto slots = listOf(owner);
+    if (name.isEmpty() || slots.empty()) return;
+    if (!writeChainFile(name, slots)) return;
+    {
+        juce::ScopedLock sl(lock_);
+        auto mark = [&](auto* e) { if (e) { e->chainName = name; e->chainModified = false; } };
+        mark(findOutput(owner));
+        mark(findInput(owner));
+    }
+    clearError();
+    stateDirty_ = true;
+    changed();
+}
+
+// The same chain files as the listening pair's, loaded into one output or input: the plug-ins are created, then they replace
+// what the strip had.
+void Core::loadEndpointChain(const juce::String& owner, const juce::String& rawName) {
+    const auto name = rawName.trim();
+    auto parsed = juce::JSON::parse(chainFile(name));
+    auto* obj = parsed.getDynamicObject();
+    if (!obj) {
+        setError(Err::ChainMissing, name);
+        changed();
+        return;
+    }
+    const int token = ++endpointLoadTokens_[owner];
+
+    struct Pending { juce::String descriptionXml; juce::MemoryBlock state; bool active; juce::String alias; };
+    std::vector<Pending> pending;
+    if (auto* arr = obj->getProperty("slots").getArray())
+        for (auto& sv : *arr) {
+            Pending p;
+            p.descriptionXml = sv["description"].toString();
+            p.state.fromBase64Encoding(sv["state"].toString());
+            p.active = bool(sv["active"]);
+            p.alias = sv["alias"].toString();
+            pending.push_back(std::move(p));
+        }
+
+    auto result = std::make_shared<std::vector<SlotPtr>>(pending.size());
+    auto remaining = std::make_shared<int>(int(pending.size()));
+    auto errors = std::make_shared<juce::StringArray>();
+    auto finish = [this, owner, name, token, result, errors] {
+        if (endpointLoadTokens_[owner] != token) return;   // a newer load of this strip took over
+        std::vector<SlotPtr> slots;
+        for (auto& s : *result)
+            if (s) slots.push_back(s);
+        for (auto& s : slots) ensurePrepared(s);
+        for (auto& old : listOf(owner)) editors_.erase(old->id);
+        setList(owner, slots);   // marks the strip edited; the name below says it is exactly the saved chain
+        {
+            juce::ScopedLock sl(lock_);
+            auto mark = [&](auto* e) { if (e && !e->slots.empty()) { e->chainName = name; e->chainModified = false; } };
+            mark(findOutput(owner));
+            mark(findInput(owner));
+        }
+        if (errors->isEmpty()) clearError();
+        else lastError_ = Error{Err::PluginLoad, errors->joinIntoString("  ").toStdString()};
+        stateDirty_ = true;
+        changed();
+    };
+    if (pending.empty()) { finish(); return; }
+
+    const double rate = engine_.deviceInfo().sampleRate > 0 ? engine_.deviceInfo().sampleRate : 48000.0;
+    for (size_t i = 0; i < pending.size(); ++i) {
+        juce::PluginDescription d;
+        auto xml = juce::parseXML(pending[i].descriptionXml);
+        if (!xml || !d.loadFromXml(*xml)) {
+            errors->add("?");
+            if (--*remaining == 0) finish();
+            continue;
+        }
+        host_->instantiate(d, rate, engine::Engine::kMaxBlock,
+            [this, owner, token, i, d, state = pending[i].state, active = pending[i].active, alias = pending[i].alias, result, remaining, errors, finish](std::unique_ptr<juce::AudioPluginInstance> p, const Error& err) {
+                if (endpointLoadTokens_[owner] != token) return;
+                if (p) {
+                    auto slot = std::make_shared<engine::Slot>();
+                    {
+                        juce::ScopedLock sl(lock_);
+                        slot->id = nextId_++;
+                    }
+                    slot->description = d;
+                    slot->name = d.name.toStdString();
+                    slot->alias = alias.toStdString();
+                    slot->plugin = std::move(p);
+                    if (state.getSize() > 0) slot->plugin->setStateInformation(state.getData(), int(state.getSize()));
+                    slot->wantActive.store(active);
+                    (*result)[i] = slot;
+                } else {
+                    errors->add(err.code == Err::PluginIntelOnly ? describe(err) : d.name + ": " + u8(err.detail));
+                }
+                if (--*remaining == 0) finish();
+            });
+    }
 }
 
 void Core::newChain() {
@@ -2249,10 +2404,24 @@ bool Core::saveScene(const juce::String& name) {
     return true;
 }
 
+bool Core::renameScene(const juce::String& from, const juce::String& to) {
+    const auto safeTo = juce::File::createLegalFileName(to.trim());
+    const auto src = scenesDir().getChildFile(juce::File::createLegalFileName(from) + ".json");
+    const auto dst = scenesDir().getChildFile(safeTo + ".json");
+    if (safeTo.isEmpty() || !src.existsAsFile() || (dst.existsAsFile() && dst != src)) return false;
+    if (dst != src && !src.moveFileTo(dst)) return false;
+    if (currentScene_ == from) currentScene_ = safeTo;
+    markDirty();
+    changed();
+    return true;
+}
+
 bool Core::recallScene(const juce::String& name) {
     auto parsed = juce::JSON::parse(scenesDir().getChildFile(juce::File::createLegalFileName(name) + ".json"));
     auto* o = parsed.getDynamicObject();
     if (!o) return false;
+    ++loadToken_;       // a chain still loading must not land on top of the scene
+    endpointLoadTokens_.clear();
     editors_.clear();   // their plug-ins are about to go
     {
         juce::ScopedLock sl(lock_);
@@ -2271,7 +2440,7 @@ bool Core::recallScene(const juce::String& name) {
     pushAppGains();
     reopenOutputSides();
     instantiateSaved();
-    currentScene_ = name;
+    currentScene_ = juce::File::createLegalFileName(name);
     markDirty();
     changed();
     return true;
@@ -2370,6 +2539,7 @@ void Core::writeEndpoints(juce::DynamicObject& root) {
             o->setProperty("muted", out.muted);
             if (out.fromSystemDb != 0.f) o->setProperty("fromSystemDb", out.fromSystemDb);
             if (out.deviceUID.isNotEmpty()) o->setProperty("device", out.deviceUID);
+            if (out.chainName.isNotEmpty()) { o->setProperty("chain", out.chainName); if (out.chainModified) o->setProperty("chainModified", true); }
             outs.add(juce::var(o.get()));
         }
         root.setProperty("outputs", outs);
@@ -2384,6 +2554,7 @@ void Core::writeEndpoints(juce::DynamicObject& root) {
             o->setProperty("toMix", in.toMix);
             o->setProperty("toMic", in.toMic);
             o->setProperty("mono", in.mono);
+            if (in.chainName.isNotEmpty()) { o->setProperty("chain", in.chainName); if (in.chainModified) o->setProperty("chainModified", true); }
             juce::Array<juce::var> sends;
             for (auto& [dest, s] : in.sends)
                 if (s.custom) {
@@ -2399,9 +2570,12 @@ void Core::writeEndpoints(juce::DynamicObject& root) {
         root.setProperty("inputs", ins);
         if (mainFromSystemDb_ != 0.f) root.setProperty("mainFromSystemDb", mainFromSystemDb_);
         if (mainName_.isNotEmpty()) root.setProperty("mainName", mainName_);
+        if (chainName_.isNotEmpty()) { root.setProperty("chainName", chainName_); if (chainModified_) root.setProperty("chainModified", true); }
         if (mainGainDb_ != 0.f) root.setProperty("mainGainDb", mainGainDb_);
         if (mainMuted_) root.setProperty("mainMuted", true);
         if (volumeKeysTarget_.isNotEmpty()) root.setProperty("volumeKeys", volumeKeysTarget_);
+        if (!kVolumeKeysEnabled && !volumeKeysRetired_ && legacyKeysTarget_.isNotEmpty()) root.setProperty("volumeKeys", legacyKeysTarget_);   // not moved yet
+        if (volumeKeysRetired_) root.setProperty("volumeKeysRetired", true);
     }
 }
 
@@ -2549,6 +2723,7 @@ void Core::loadState() {
     chainName_ = o->getProperty("chainName").toString();
     chainModified_ = bool(o->getProperty("chainModified"));
     if (chainName_.isNotEmpty() && !chainFile(chainName_).existsAsFile()) chainName_ = {};
+    volumeKeysRetired_ = o->hasProperty("volumeKeysRetired") && bool(o->getProperty("volumeKeysRetired"));   // before readEndpoints reads the keys target
     favorites_ = juce::StringArray::fromLines(o->getProperty("favoritePlugins").toString());
     favorites_.removeEmptyStrings();
     recents_ = juce::StringArray::fromLines(o->getProperty("recentPlugins").toString());
@@ -2596,6 +2771,9 @@ void Core::readEndpoints(const juce::DynamicObject& o) {
                 out.muted = bool(a["muted"]);
                 if (a.hasProperty("fromSystemDb")) out.fromSystemDb = float(double(a["fromSystemDb"]));
                 out.deviceUID = a["device"].toString();
+                out.chainName = a["chain"].toString();
+                out.chainModified = bool(a["chainModified"]);
+                if (out.chainName.isNotEmpty() && !chainFile(out.chainName).existsAsFile()) { out.chainName = {}; out.chainModified = false; }
                 outputs_.push_back(std::move(out));
             }
 
@@ -2612,6 +2790,9 @@ void Core::readEndpoints(const juce::DynamicObject& o) {
                 in.toMix = bool(a["toMix"]);
                 in.toMic = a.hasProperty("toMic") ? bool(a["toMic"]) : true;
                 in.mono = bool(a["mono"]);
+                in.chainName = a["chain"].toString();
+                in.chainModified = bool(a["chainModified"]);
+                if (in.chainName.isNotEmpty() && !chainFile(in.chainName).existsAsFile()) { in.chainName = {}; in.chainModified = false; }
                 if (auto* sends = a["sends"].getArray())
                     for (auto& sv : *sends) {
                         RouteSend s;
@@ -2624,9 +2805,16 @@ void Core::readEndpoints(const juce::DynamicObject& o) {
             }
 
     mainName_ = o.getProperty("mainName").toString();
+    chainName_ = o.getProperty("chainName").toString();   // the listening pair's saved chain, so a recalled scene names it right
+    chainModified_ = bool(o.getProperty("chainModified"));
+    if (chainName_.isNotEmpty() && !chainFile(chainName_).existsAsFile()) { chainName_ = {}; chainModified_ = false; }
     mainGainDb_ = o.hasProperty("mainGainDb") ? float(double(o.getProperty("mainGainDb"))) : 0.f;
     mainMuted_ = o.hasProperty("mainMuted") && bool(o.getProperty("mainMuted"));
     volumeKeysTarget_ = o.getProperty("volumeKeys").toString();
+    if (!kVolumeKeysEnabled) {   // keep what the keys were on until retireVolumeKeys() moves that level to the strip
+        if (!volumeKeysRetired_ && volumeKeysTarget_.isNotEmpty()) legacyKeysTarget_ = volumeKeysTarget_;
+        volumeKeysTarget_ = {};
+    }
     if (volumeKeysTarget_.isNotEmpty()) {
         bool found = false;
         for (auto& out : outputs_)

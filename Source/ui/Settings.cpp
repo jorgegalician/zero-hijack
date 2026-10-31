@@ -308,7 +308,8 @@ public:
         adaptive.setBounds(opt(tr("buffer_adaptive_title_8c31"), tr("buffer_adaptive_body_2e90"), 34, 20));
         readDelay.setBounds(opt(tr("extra_read_margin_f628"),
                                     tr("adds_that_much_latency_to_341c"), readDelay.preferredWidth(), 34));
-        hwVolume.setBounds(opt(tr("vol_device_title_5e13"), tr("vol_device_body_c2a7"), 34, 20));
+        if (app::Core::kVolumeKeysEnabled) hwVolume.setBounds(opt(tr("vol_device_title_5e13"), tr("vol_device_body_c2a7"), 34, 20));
+        hwVolume.setVisible(app::Core::kVolumeKeysEnabled);
     }
 private:
     Dd readDelay;
