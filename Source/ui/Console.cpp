@@ -68,13 +68,18 @@ void faderMarks(Graphics& g, float minDb, float maxDb, const std::function<void(
     (void) g;
 }
 
-void hFader(Graphics& g, juce::Rectangle<int> r, float pos, juce::Colour ink, float minDb = -60.f, float maxDb = 6.f) {
+void hFader(Graphics& g, juce::Rectangle<int> r, float pos, juce::Colour ink, float minDb = -60.f, float maxDb = 6.f, bool labels = false) {
     auto track = r.withSizeKeepingCentre(r.getWidth(), 1);
     faderMarks(g, minDb, maxDb, [&](float db, bool unity) {   // above the track, so a meter under the fader keeps its room
         const int mx = track.getX() + int(float(track.getWidth()) * (db - minDb) / (maxDb - minDb));
         g.setColour(unity ? faint.withAlpha(0.7f) : fainter.withAlpha(0.7f));
         const int h = unity ? 5 : 3;
         g.fillRect(mx, track.getY() - 8 - h, 1, h);
+        if (labels) {   // the dB number above its mark
+            g.setFont(fonts::mono(9.f));
+            g.setColour(faint);
+            g.drawText(String(int(std::lround(db))).replace("-", u8("−")), mx - 14, track.getY() - 8 - h - 11, 28, 10, juce::Justification::centred);
+        }
     });
     g.setColour(line);
     g.fillRect(track);
@@ -125,6 +130,28 @@ void ConsoleView::meterMarks(Graphics& g, juce::Rectangle<int> box, int x, int l
             g.drawText(String(db).replace("-", u8("−")), x - 3 - 24, y - 6, 24, 12, juce::Justification::centredRight);
         }
     }
+}
+
+float ConsoleView::unityPos() const {
+    int floorDb, topDb;
+    meterScale(floorDb, topDb);
+    return juce::jlimit(0.05f, 0.95f, float(0 - floorDb) / float(topDb - floorDb));
+}
+
+// Below 0 dB the fader runs from -60 to the meter's 0 dB mark; above, from there to +6. At the default meter range this is the
+// plain linear fader, and at any other range the two zeros still coincide.
+float ConsoleView::stripFaderPos(float db) const {
+    const float u = unityPos();
+    if (db <= -60.f) return 0.f;
+    if (db <= 0.f) return u * ((db + 60.f) / 60.f);
+    return u + (1.f - u) * (std::min(db, 6.f) / 6.f);
+}
+
+float ConsoleView::stripFaderDb(float pos) const {
+    const float u = unityPos();
+    if (pos <= 0.001f) return -100.f;
+    if (pos <= u) return -60.f + 60.f * pos / u;
+    return 6.f * (pos - u) / (1.f - u);
 }
 
 float ConsoleView::meterPos(float lin) const {
@@ -1256,7 +1283,7 @@ void ConsoleView::paintStrip(Graphics& g, Strip& s, juce::Rectangle<int> r) {
         auto track = faderCol.withTrimmedLeft(9).withWidth(1);
         g.setColour(line);
         g.fillRect(track);
-        const float pos = faderPos(s.hasFader ? s.volumeDb : 0.f);
+        const float pos = stripFaderPos(s.hasFader ? s.volumeDb : 0.f);
         const int y = track.getBottom() - int(float(track.getHeight()) * pos);
         g.setColour(s.muted ? dim : text);
         g.fillRect(track.getX() - 1, y, 3, std::max(0, track.getBottom() - y));
@@ -1531,7 +1558,7 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
         g.drawFittedText(name, row.getX() + 20, row.getY(), 100, row.getHeight(), juce::Justification::centredLeft, 1, 0.9f);
         if (!on) return;
         auto fader = juce::Rectangle<int>(row.getX() + 132, row.getCentreY() - 7, 220, 14);
-        hFader(g, fader, faderPos(db), text);
+        hFader(g, fader, faderPos(db), text, -60.f, 6.f, true);
         if (dragName.isNotEmpty()) { routeFaders.push_back({dragName, fader.expanded(0, 8)}); routeLabels[dragName] = name; }
         g.setFont(fonts::mono(13.f));
         g.setColour(text);
@@ -1571,7 +1598,7 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
         const auto rows = core.appRows();
         const auto info = core.deviceInfo();
         const double rate = info.sampleRate > 0 ? info.sampleRate : 48000.0;
-        constexpr int kAppH = 44;
+        constexpr int kAppH = 56;
         int h = 12;
         for (auto& a : rows) {
             h += kAppH;
@@ -1584,13 +1611,14 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
         int y = area.getY() - h + 8;
         for (auto& a : rows) {
             const auto slots = core.appSlots(a.key);
+            const int ry = y + 12;   // the top 12 px of a row hold the fader's dB numbers
             const bool isOpen = openApps.count(a.key) > 0;
             {
                 juce::Graphics::ScopedSaveState dimRow(g);
                 if (!a.playing) g.setOpacity(0.55f);
                 // The row is taller than before: the fader line on top, the stereo meter right under it, same width.
                 // Everything else sits on the fader's line.
-                const auto line1 = juce::Rectangle<int>(x, y + 6, 28, 22);   // centre y + 17
+                const auto line1 = juce::Rectangle<int>(x, ry + 6, 28, 22);   // centre y + 17
                 auto chev = juce::Rectangle<int>(x, y, 28, kAppH);
                 appChevrons.push_back({a.key, chev});
                 {
@@ -1599,23 +1627,23 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
                     if (!isOpen) g.addTransform(juce::AffineTransform::rotation(-juce::MathConstants<float>::halfPi, c.getCentreX(), c.getCentreY()));
                     icon(g, icons::chevron, c, isOpen ? accent : faint, 2.f);
                 }
-                drawAppIcon(g, a.bundleID, a.name, juce::Rectangle<float>(float(x + 28), float(y + 7), 20.f, 20.f));
+                drawAppIcon(g, a.bundleID, a.name, juce::Rectangle<float>(float(x + 28), float(ry + 7), 20.f, 20.f));
                 const int nameX = x + 60;
                 g.setFont(fonts::sans(14.f));
                 g.setColour(text);
                 const int nw = textWidth(g.getCurrentFont(), a.name);
-                g.drawText(a.name, nameX, y + 6, nw + 2, 22, juce::Justification::centredLeft);
+                g.drawText(a.name, nameX, ry + 6, nw + 2, 22, juce::Justification::centredLeft);
                 int nameEnd = nameX + nw;
                 // chevron 16, icon 20, name 120, then the 200 px fader. A long name pushes the fader right.
                 const int faderX = std::max(nameEnd + 16, x + 192);
-                const auto fader = juce::Rectangle<int>(faderX, y + 10, 200, 14);
+                const auto fader = juce::Rectangle<int>(faderX, ry + 10, 200, 14);
                 appFaders.push_back({a.key, fader});
                 const float pos = juce::jlimit(0.f, 1.f, ((a.muted ? app::Core::kAppMinDb : a.gainDb) - app::Core::kAppMinDb) / (app::Core::kAppMaxDb - app::Core::kAppMinDb));
-                hFader(g, fader, pos, text, app::Core::kAppMinDb, app::Core::kAppMaxDb);
+                hFader(g, fader, pos, text, app::Core::kAppMinDb, app::Core::kAppMaxDb, true);
                 g.setFont(fonts::mono(13.f));
                 g.setColour(text);
-                g.drawText(dbText(a.muted ? -100.f : a.gainDb), fader.getRight() + 12, y + 6, 56, 22, juce::Justification::centredRight);
-                const auto mute = juce::Rectangle<int>(fader.getRight() + 12 + 56 + 12, y + 6, 24, 22);
+                g.drawText(dbText(a.muted ? -100.f : a.gainDb), fader.getRight() + 12, ry + 6, 56, 22, juce::Justification::centredRight);
+                const auto mute = juce::Rectangle<int>(fader.getRight() + 12 + 56 + 12, ry + 6, 24, 22);
                 appMutes.push_back({a.key, mute});
                 auto key = [&](juce::Rectangle<int> b, const char* t, bool lit) {
                     if (lit) { g.setColour(text); g.fillRoundedRectangle(b.toFloat(), 4.f); }
@@ -1629,7 +1657,7 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
                 if (core.ui().appLevel) {
                     app::AppPeak lv;
                     if (auto it = appLevels.find(a.key); it != appLevels.end()) lv = it->second;
-                    stereoBars(g, juce::Rectangle<int>(fader.getX(), y + 28, fader.getWidth(), 8), a.muted ? 0.f : lv.l, a.muted ? 0.f : lv.r);
+                    stereoBars(g, juce::Rectangle<int>(fader.getX(), ry + 28, fader.getWidth(), 8), a.muted ? 0.f : lv.l, a.muted ? 0.f : lv.r);
                 }
                 if (!slots.empty()) {
                     int lat = 0;
@@ -1639,7 +1667,7 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
                     g.setColour(dim);
                     g.drawText(String(int(slots.size())) + " " + (slots.size() == 1 ? tr("plug_in_lc_3f2e") : tr("plug_ins_4a10"))
                                + u8(" · ") + num(ms, ms < 10.0 ? 2 : 1) + " ms",
-                               mute.getRight() + 12, y + 6, std::max(0, right - mute.getRight() - 12), 22, juce::Justification::centredLeft);
+                               mute.getRight() + 12, ry + 6, std::max(0, right - mute.getRight() - 12), 22, juce::Justification::centredLeft);
                 }
             }
             y += kAppH;
@@ -1914,7 +1942,7 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
             routeFaders.push_back({"sys:" + dest, fader.expanded(0, 8)});
             routeLabels["sys:" + dest] = outs[i]->name;
             if (quiet) g.setOpacity(0.45f);
-            hFader(g, fader, faderPos(db), quiet ? dim : text);
+            hFader(g, fader, faderPos(db), quiet ? dim : text, -60.f, 6.f, true);
             g.setOpacity(1.f);
             g.setFont(fonts::mono(13.f));
             g.setColour(quiet ? faint : text);
@@ -1953,6 +1981,7 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
         const int x = section(g, area, tr("out_4b19"), h);
         auto block = juce::Rectangle<int>(x, area.getY() - h + 16, area.getRight() - x, h - 28);
         auto volCol = block.removeFromRight(250);
+        volCol.removeFromTop(10);   // room above for the fader's dB numbers
         block.removeFromRight(40);
         int y = block.getY();
         const int meterW = std::max(80, block.getWidth() - 16 - 10 - 50 - 10 - 64);
@@ -2027,7 +2056,7 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
         g.setColour(faint);
         g.drawText(tr("volume_7e5a"), volCol.getX(), volCol.getY(), 56, 16, juce::Justification::centredLeft);
         drawerFader = {volCol.getX() + 66, volCol.getY(), std::max(40, volCol.getWidth() - 66 - 48), 14};
-        hFader(g, drawerFader, faderPos(s.volumeDb), text);
+        hFader(g, drawerFader, faderPos(s.volumeDb), text, -60.f, 6.f, true);
         g.setFont(fonts::mono(13.f));
         g.setColour(text);
         g.drawText(dbText(s.volumeDb), volCol.getRight() - 44, volCol.getY(), 44, 16, juce::Justification::centredRight);
@@ -2334,7 +2363,7 @@ void ConsoleView::paintMiniStrip(Graphics& g, Strip& s, juce::Rectangle<int> r, 
         auto track = s.fader.withSizeKeepingCentre(2, s.fader.getHeight());
         g.setColour(line);
         g.fillRect(track);
-        const int y = track.getBottom() - int(float(track.getHeight()) * faderPos(s.volumeDb));
+        const int y = track.getBottom() - int(float(track.getHeight()) * stripFaderPos(s.volumeDb));
         g.setColour(text);
         g.fillRect(s.fader.getX() + 2, y - 1, s.fader.getWidth() - 4, 2);
     }
@@ -2687,7 +2716,7 @@ void ConsoleView::mouseDrag(const juce::MouseEvent& e) {
     auto& s = strips[size_t(dragStrip)];
     const float pos = dragDrawerFader ? float(e.getPosition().x - drawerFader.getX()) / float(std::max(1, drawerFader.getWidth()))
                                       : 1.f - float(e.getPosition().y - s.fader.getY()) / float(std::max(1, s.fader.getHeight()));
-    s.volumeDb = snapUnity(faderDb(juce::jlimit(0.f, 1.f, pos)), e.mods);
+    s.volumeDb = snapUnity((dragDrawerFader ? faderDb(juce::jlimit(0.f, 1.f, pos)) : stripFaderDb(juce::jlimit(0.f, 1.f, pos))), e.mods);
     if (keysOn(s)) {
         // The device's volume control is slow. Paint every move and push it a few times a second.
         const auto now = juce::Time::getMillisecondCounter();

@@ -243,6 +243,9 @@ private:
     void applyVolume(Strip& s, float db);
     bool atUnity = false;       // the dragged fader sits on its 0 dB detent
     float snapUnity(float db, const juce::ModifierKeys& mods);
+    float unityPos() const;                 // where 0 dB sits on the peak meter (0..1, from the bottom)
+    float stripFaderPos(float db) const;    // the strip fader puts 0 dB where the meter does, whatever the meter range
+    float stripFaderDb(float pos) const;
     void meterMarks(juce::Graphics& g, juce::Rectangle<int> meterBox, int x, int labelsFrom = -1) const;   // hairline scale beside a peak meter; labelsFrom: the left limit for dB numbers (none when -1)
     bool dragFader = false;                 // the line above the meters is dragged: the fader section's height
     int faderHeight = 0, faderDragOrigin = 0, faderLive = 0, faderMaxLive = 0;   // live value, where the drag began, the current height, the most that fits
