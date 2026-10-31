@@ -1240,7 +1240,6 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
     drawerNames.clear();
     drawerMore.clear();
     listenHits.clear();
-    channelHits.clear();
     sourceHit = {};
     routeFaders.clear();
     routeConnects.clear();
@@ -2365,12 +2364,6 @@ void ConsoleView::mouseDown(const juce::MouseEvent& e) {
         if (!mini && drawerMute.contains(p)) { toggleMute(s); return; }
         if (!mini && drawerBypass.contains(p)) { core.setEndpointBypassed(s.key, !core.endpointBypassed(s.key)); rebuild(); return; }
         if (sourceHit.contains(p)) { showSourceMenu(s.name); return; }
-        for (auto& [code, r] : channelHits)
-            if (r.contains(p)) {
-                core.setInputChannel(s.name, code & 0xff, (code & 0x100) == 0);
-                rebuild();
-                return;
-            }
         for (auto& [key, r] : routeConnects)
             if (r.contains(p)) {
                 String input, dest;

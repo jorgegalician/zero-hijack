@@ -161,7 +161,6 @@ private:
     int open = -1;   // strip whose drawer is open
     juce::Rectangle<int> backToFull, drawerLatency, drawerFader, volumeKeys, routeHelp, toMicRow, toMixRow, drawerTitle, footerHit, dropoutsHit, drawerReadout;
     juce::Rectangle<int> sourceHit;   // the Source dropdown in the input drawer
-    std::vector<std::pair<int, juce::Rectangle<int>>> channelHits;   // channel in the low 8 bits; bit 8 set means a stereo pair
     std::vector<std::pair<juce::String, juce::Rectangle<int>>> routeFaders, routeConnects;
     juce::String dragRoute;
     juce::String outsideNames;
