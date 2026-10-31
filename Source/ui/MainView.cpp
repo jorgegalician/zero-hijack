@@ -271,17 +271,17 @@ public:
 
     static juce::Colour textColour(Kind k) {
         switch (k) {
-        case Kind::Info: return themed(juce::Colour(0xffbfd9ec));
-        case Kind::Warn: return themed(juce::Colour(0xfff2ddb5));
-        case Kind::Error: return themed(juce::Colour(0xfff4c9c9));
+        case Kind::Info: return noticeInfoText;
+        case Kind::Warn: return noticeWarnText;
+        case Kind::Error: return noticeErrorText;
         default: return soft;
         }
     }
     static juce::Colour boldColour(Kind k) {
         switch (k) {
-        case Kind::Info: return themed(juce::Colour(0xffe5f2fb));
-        case Kind::Warn: return themed(juce::Colour(0xfffff0d2));
-        case Kind::Error: return themed(juce::Colour(0xffffe3e3));
+        case Kind::Info: return noticeInfoBold;
+        case Kind::Warn: return noticeWarnBold;
+        case Kind::Error: return noticeErrorBold;
         default: return text;
         }
     }
@@ -290,10 +290,10 @@ public:
         juce::Colour fill, border, ic;
         const char* svg = icons::info;
         switch (spec.kind) {
-        case Kind::Info: fill = themed(juce::Colour(0xff0f1a24)); border = themed(juce::Colour(0xff1c3346)); ic = accent; break;
-        case Kind::Warn: fill = themed(juce::Colour(0xff2a1f0e)); border = themed(juce::Colour(0xff4a3818)); ic = warn; svg = icons::alert; break;
-        case Kind::Error: fill = themed(juce::Colour(0xff2a1414)); border = themed(juce::Colour(0xff4e2424)); ic = danger; svg = icons::alert; break;
-        default: fill = themed(juce::Colour(0xff16181c)); border = ctlLine; ic = fainter; break;
+        case Kind::Info: fill = noticeInfoFill; border = noticeInfoLine; ic = accent; break;
+        case Kind::Warn: fill = noticeWarnFill; border = noticeWarnLine; ic = warn; svg = icons::alert; break;
+        case Kind::Error: fill = noticeErrorFill; border = noticeErrorLine; ic = danger; svg = icons::alert; break;
+        default: fill = noticeNeutralFill; border = ctlLine; ic = fainter; break;
         }
         panelBox(g, getLocalBounds(), fill, border, 9.f);
         auto r = getLocalBounds().withTrimmedLeft(14);

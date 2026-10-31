@@ -28,6 +28,29 @@ inline juce::Colour warn{0xffeed059}, warnDim{0xffa8954a}, warnBg{0xff373014};
 inline juce::Colour danger{0xffec7b74}, dangerText{0xffec7b74}, dangerBg{0xff382220};
 inline juce::Colour violet{0xffb6a6f0}, tagBg{0xff1e2a3a}, tagText{0xff8fbfea};
 
+inline juce::Colour ctlEdge{0xff686a6d};   // the outline of a control: 3:1 against the surface (WCAG 1.4.11); `line` stays for hairlines
+// Banners, callouts and cards.
+inline juce::Colour noticeInfoFill{0xff0f1a24};
+inline juce::Colour noticeInfoLine{0xff1c3346};
+inline juce::Colour noticeInfoText{0xffbfd9ec};
+inline juce::Colour noticeInfoBold{0xffe5f2fb};
+inline juce::Colour noticeWarnFill{0xff2a1f0e};
+inline juce::Colour noticeWarnLine{0xff4a3818};
+inline juce::Colour noticeWarnText{0xfff2ddb5};
+inline juce::Colour noticeWarnBold{0xfffff0d2};
+inline juce::Colour noticeErrorFill{0xff2a1414};
+inline juce::Colour noticeErrorLine{0xff4e2424};
+inline juce::Colour noticeErrorText{0xfff4c9c9};
+inline juce::Colour noticeErrorBold{0xffffe3e3};
+inline juce::Colour noticeNeutralFill{0xff16181c};
+inline juce::Colour calloutFill{0xff1c2230};
+inline juce::Colour calloutLine{0xff2a3346};
+inline juce::Colour cardLine{0xff2e333b};
+inline juce::Colour cardFill{0xff14161a};
+inline juce::Colour failedLine{0xff4a2626};
+inline juce::Colour iconFill{0xff15181c};
+inline juce::Colour ghostText{0xffb4bac3};
+
 // Light theme. The palette is written for the dark one; the light one is derived from it by turning the lightness of every
 // colour around (hue and saturation stay), so both come from one set of numbers and a new token is never "forgotten" in one of
 // them. setLight() reassigns every token above; colours that are written as literals go through themed().

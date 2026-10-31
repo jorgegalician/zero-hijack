@@ -878,7 +878,7 @@ void ConsoleView::paintHeader(Graphics& g, juce::Rectangle<int> r) {
         const float t = hv(settingsButton);
         g.setColour(control.withAlpha(t));
         g.fillRoundedRectangle(settingsButton.toFloat(), 4.f);
-        g.setColour(line.interpolatedWith(line.brighter(0.2f), t));
+        g.setColour(ctlEdge.interpolatedWith(ctlEdge.brighter(0.2f), t));
         g.drawRoundedRectangle(settingsButton.toFloat().reduced(0.5f), 4.f, 1.f);
         icon(g, icons::sliders, settingsButton.reduced(6).toFloat(), dim.interpolatedWith(text, t), 1.8f);
     }
@@ -892,7 +892,7 @@ void ConsoleView::paintHeader(Graphics& g, juce::Rectangle<int> r) {
         const float bt = hv(bypassButton);
         g.setColour(control.withAlpha(bt));
         g.fillRoundedRectangle(bypassButton.toFloat(), 4.f);
-        g.setColour(line.interpolatedWith(line.brighter(0.2f), bt));
+        g.setColour(ctlEdge.interpolatedWith(ctlEdge.brighter(0.2f), bt));
         g.drawRoundedRectangle(bypassButton.toFloat().reduced(0.5f), 4.f, 1.f);
         g.setColour(dim.interpolatedWith(text, bt));
         g.drawRect(bypassButton.withSizeKeepingCentre(8, 8).toFloat(), 1.5f);
@@ -1104,7 +1104,7 @@ void ConsoleView::paintStrip(Graphics& g, Strip& s, juce::Rectangle<int> r) {
         g.fillRoundedRectangle(k.toFloat(), 4.f);
         g.setColour(on.withAlpha(m));
         g.fillRoundedRectangle(k.toFloat(), 4.f);
-        g.setColour(line.interpolatedWith(line.brighter(0.25f), h).interpolatedWith(on, m));
+        g.setColour(ctlEdge.interpolatedWith(ctlEdge.brighter(0.25f), h).interpolatedWith(on, m));
         g.drawRoundedRectangle(k.toFloat().reduced(0.5f), 4.f, 1.f);
         g.setFont(fonts::mono(11.f, 500));
         g.setColour(dim.interpolatedWith(text, h).interpolatedWith(onText, m));
@@ -1175,15 +1175,16 @@ void ConsoleView::paintCompact(Graphics& g, Strip& s, juce::Rectangle<int> r, bo
     g.drawFittedText(s.name, top.withTrimmedLeft(16), juce::Justification::centredLeft, 1, 0.9f);
     // The same two lines as the console strip: the interface, then the input or output on it (or the match readout).
     c.removeFromTop(7);
+    const auto sub = selected ? dim : faint;   // on the selected fill `faint` is under 4.5:1
     g.setFont(fonts::sans(12.f));
-    g.setColour(faint);
+    g.setColour(sub);
     g.drawFittedText(s.line1, c.removeFromTop(16), juce::Justification::centredLeft, 1, 1.f);
     auto l2 = c.removeFromTop(16);
     if (matchingStrip(s)) {
-        g.setColour(faint);
+        g.setColour(sub);
         g.drawText(matchReadout(), l2, juce::Justification::centredLeft, true);
     } else {
-        g.setColour(s.altered ? altered : faint);
+        g.setColour(s.altered ? altered : sub);
         g.drawFittedText(s.line2, l2, juce::Justification::centredLeft, 1, 1.f);
     }
     c.removeFromTop(7);
@@ -1203,7 +1204,7 @@ void ConsoleView::paintCompact(Graphics& g, Strip& s, juce::Rectangle<int> r, bo
         g.fillRoundedRectangle(k.toFloat(), 4.f);
         g.setColour(on.withAlpha(m));
         g.fillRoundedRectangle(k.toFloat(), 4.f);
-        g.setColour(line.interpolatedWith(line.brighter(0.25f), h).interpolatedWith(on, m));
+        g.setColour(ctlEdge.interpolatedWith(ctlEdge.brighter(0.25f), h).interpolatedWith(on, m));
         g.drawRoundedRectangle(k.toFloat().reduced(0.5f), 4.f, 1.f);
         g.setFont(fonts::mono(10.f, 500));
         g.setColour(dim.interpolatedWith(text, h).interpolatedWith(onText, m));
@@ -1307,7 +1308,7 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
             g.fillRoundedRectangle(b.toFloat(), 4.f);
             g.setColour(on.interpolatedWith(on.brighter(0.12f), h).withAlpha(m));
             g.fillRoundedRectangle(b.toFloat(), 4.f);
-            g.setColour(line.interpolatedWith(line.brighter(0.25f), h).interpolatedWith(on, m));
+            g.setColour(ctlEdge.interpolatedWith(ctlEdge.brighter(0.25f), h).interpolatedWith(on, m));
             g.drawRoundedRectangle(b.toFloat().reduced(0.5f), 4.f, 1.f);
             auto inn = b;
             if (square) {
@@ -1337,7 +1338,7 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
             const float rt2 = hv(drawerRemove);
             g.setColour(control.withAlpha(rt2));
             g.fillRoundedRectangle(drawerRemove.toFloat(), 4.f);
-            g.setColour(line.interpolatedWith(line.brighter(0.25f), rt2));
+            g.setColour(ctlEdge.interpolatedWith(ctlEdge.brighter(0.25f), rt2));
             g.drawRoundedRectangle(drawerRemove.toFloat().reduced(0.5f), 4.f, 1.f);
             g.setColour(dim.interpolatedWith(text, rt2));
             g.drawText(rt, drawerRemove, juce::Justification::centred);
@@ -1501,7 +1502,7 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
                 } else if (v.active) icon(g, kCheck, mark.withSizeKeepingCentre(16, 16).toFloat(), accent, 2.4f);
                 drawerChecks.push_back({v.id, mark});
                 g.setFont(fonts::sans(14.f, 500));
-                g.setColour(v.failed ? danger : v.active ? text : fainter);
+                g.setColour(v.failed ? danger : v.active ? text : faint);
                 const String nm = u8(v.name);
                 const int nw = textWidth(g.getCurrentFont(), nm);
                 g.drawText(nm, plugX, y, nw + 2, kRowH, juce::Justification::centredLeft);
@@ -1568,7 +1569,7 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
         g.setFont(fonts::sans(13.f, 500));
         const int bw = std::max(120, textWidth(g.getCurrentFont(), cur) + 44);
         sourceHit = {x, y, bw, 28};
-        { const float t = hv(sourceHit); g.setColour(control.withAlpha(t)); g.fillRoundedRectangle(sourceHit.toFloat(), 4.f); g.setColour(line.interpolatedWith(line.brighter(0.25f), t)); }
+        { const float t = hv(sourceHit); g.setColour(control.withAlpha(t)); g.fillRoundedRectangle(sourceHit.toFloat(), 4.f); g.setColour(ctlEdge.interpolatedWith(ctlEdge.brighter(0.25f), t)); }
         g.drawRoundedRectangle(sourceHit.toFloat().reduced(0.5f), 4.f, 1.f);
         g.setColour(text);
         g.drawText(cur, sourceHit.withTrimmedLeft(12), juce::Justification::centredLeft);
@@ -1666,7 +1667,7 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
             }
             drawerChecks.push_back({v.id, mark});
             g.setFont(fonts::sans(14.f, 500));
-            g.setColour(v.failed ? danger : v.active ? text : fainter);
+            g.setColour(v.failed ? danger : v.active ? text : faint);
             const String nm = u8(v.name);
             const int nw = textWidth(g.getCurrentFont(), nm);
             g.drawText(nm, x + 28, y, nw + 2, kRowH, juce::Justification::centredLeft);
@@ -1974,7 +1975,7 @@ void ConsoleView::paintMini(Graphics& g) {
             const float bt = hv(bypassButton);
             g.setColour(control.withAlpha(bt));
             g.fillRoundedRectangle(bypassButton.toFloat(), 4.f);
-            g.setColour(line.interpolatedWith(line.brighter(0.2f), bt));
+            g.setColour(ctlEdge.interpolatedWith(ctlEdge.brighter(0.2f), bt));
             g.drawRoundedRectangle(bypassButton.toFloat().reduced(0.5f), 4.f, 1.f);
             g.setColour(dim.interpolatedWith(text, bt));
             g.drawRect(bypassButton.withSizeKeepingCentre(8, 8).toFloat(), 1.5f);
@@ -2087,7 +2088,7 @@ void ConsoleView::paintMini(Graphics& g) {
         g.setColour(dim);
         g.drawText(num(1000.0 * v.latency / rate, 2), row.removeFromRight(56), juce::Justification::centredRight);
         g.setFont(fonts::sans(13.f, 500));
-        g.setColour(v.failed ? danger : v.active ? text : fainter);
+        g.setColour(v.failed ? danger : v.active ? text : faint);
         const bool measuring = measuringSlot(v.id);
         const String nm = measuring ? matchReadout() : u8(v.name);
         if (measuring) g.setColour(faint);

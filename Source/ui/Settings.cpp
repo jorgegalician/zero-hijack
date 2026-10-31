@@ -514,10 +514,10 @@ private:
         drawLabel(g, tr("action_4e7f") + String(i + 1), in.removeFromTop(14));
         in.removeFromTop(14);
         auto block = in.removeFromTop(58);
-        panelBox(g, block, themed(juce::Colour(0xff1c2230)), themed(juce::Colour(0xff2a3346)), 12.f);
+        panelBox(g, block, calloutFill, calloutLine, 12.f);
         auto b = block.reduced(14, 0);
         auto zh = b.removeFromLeft(28).withSizeKeepingCentre(28, 28);
-        panelBox(g, zh, bg, themed(juce::Colour(0xff2e333b)), 7.f);
+        panelBox(g, zh, bg, cardLine, 7.f);
         icon(g, icons::pulse, zh.toFloat().withSizeKeepingCentre(16.f, 16.f), green, 2.2f);
         b.removeFromLeft(10);
         auto word = [&](const String& t) {

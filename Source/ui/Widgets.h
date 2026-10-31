@@ -64,7 +64,7 @@ public:
         auto r = getLocalBounds().toFloat().reduced(0.5f);
         g.setColour(pal::well);
         g.fillRoundedRectangle(r, 8.f);
-        g.setColour(pal::line);
+        g.setColour(pal::ctlEdge);
         g.drawRoundedRectangle(r, 8.f, 1.f);
         layout();
         for (int i = 0; i < items.size(); ++i) {

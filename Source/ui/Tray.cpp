@@ -52,7 +52,7 @@ public:
         textRight = r.getRight() - 8;
     }
     void paint(Graphics& g) override {
-        panelBox(g, box(), slot, view.failed ? themed(juce::Colour(0xff4a2626)) : slotLine, 10.f);
+        panelBox(g, box(), slot, view.failed ? failedLine : slotLine, 10.f);
         auto row = box().withTrimmedLeft(12).withRight(textRight);
         const bool on = view.active && !view.failed;
         if (view.latency > 0 && on && view.latency * 1000.0 / rate >= 1.0) {
@@ -320,7 +320,7 @@ public:
         if (snapshotMode) paintMenuBarMock(g);
         g.setColour(juce::Colours::black.withAlpha(0.35f));
         g.fillRoundedRectangle(c.translated(0, 6), 12.f);
-        panelBox(g, card(), themed(juce::Colour(0xff14161a)), ctlLine, 16.f);
+        panelBox(g, card(), cardFill, ctlLine, 16.f);
         auto r = card().reduced(14);
         g.setColour(line);
         g.fillRect(r.getX(), footLine, r.getWidth(), 1);
@@ -721,7 +721,7 @@ public:
         auto ic = r.removeFromTop(96).withSizeKeepingCentre(96, 96);
         g.setColour(juce::Colours::black.withAlpha(0.5f));
         g.fillRoundedRectangle(ic.toFloat().translated(0, 10).expanded(6), 26.f);
-        panelBox(g, ic, themed(juce::Colour(0xff15181c)), themed(juce::Colour(0xff2e333b)), 22.f);
+        panelBox(g, ic, iconFill, cardLine, 22.f);
         icon(g, icons::pulse, ic.toFloat().withSizeKeepingCentre(48.f, 48.f), green, 2.2f);
         r.removeFromTop(20);
         g.setColour(text);
@@ -734,7 +734,7 @@ public:
         r.removeFromTop(18);
         const String blurb = tr("processes_your_system_audio_with_7f06");
         const int bh = wrappedHeight(blurb, r.getWidth(), fonts::sans(13.f)) + 4;
-        wrapped(g, blurb, r.removeFromTop(bh), fonts::sans(13.f), themed(juce::Colour(0xffb4bac3)), juce::Justification::centredTop);
+        wrapped(g, blurb, r.removeFromTop(bh), fonts::sans(13.f), ghostText, juce::Justification::centredTop);
         r.removeFromTop(26);
         auto card = r.removeFromTop(16 + 14 + 10 + 22 + 10 + 32 + 10 + 16 + 16);
         cardTop = card.getY();

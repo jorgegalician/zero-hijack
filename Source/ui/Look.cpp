@@ -149,7 +149,8 @@ const std::vector<std::pair<juce::Colour*, juce::Colour>>& tokens() {
         std::vector<std::pair<juce::Colour*, juce::Colour>> v;
         for (juce::Colour* c : {&bg, &bar, &panel, &control, &slot, &well, &track, &meterBg, &navOn, &edge, &panelLine, &line, &ctlLine, &slotLine,
                                 &text, &strong, &soft, &dim, &muted, &faint, &fainter, &handle, &accent, &onAccent, &accentSoft, &green, &swOn,
-                                &altered, &onAltered, &warn, &warnDim, &warnBg, &danger, &dangerText, &dangerBg, &violet, &tagBg, &tagText})
+                                &altered, &onAltered, &warn, &warnDim, &warnBg, &danger, &dangerText, &dangerBg, &violet, &tagBg, &tagText,
+                                &ctlEdge, &noticeInfoFill, &noticeInfoLine, &noticeInfoText, &noticeInfoBold, &noticeWarnFill, &noticeWarnLine, &noticeWarnText, &noticeWarnBold, &noticeErrorFill, &noticeErrorLine, &noticeErrorText, &noticeErrorBold, &noticeNeutralFill, &calloutFill, &calloutLine, &cardLine, &cardFill, &failedLine, &iconFill, &ghostText})
             v.push_back({c, *c});
         return v;
     }();
@@ -188,18 +189,18 @@ void Look::refreshColours() {
     setColour(juce::TextEditor::backgroundColourId, well);
     setColour(juce::TextEditor::textColourId, text);
     setColour(juce::TextEditor::highlightColourId, accent.withAlpha(0.35f));
-    setColour(juce::TextEditor::outlineColourId, ctlLine);
+    setColour(juce::TextEditor::outlineColourId, ctlEdge);
     setColour(juce::TextEditor::focusedOutlineColourId, accent);
     setColour(juce::CaretComponent::caretColourId, accent);
     setColour(juce::ComboBox::textColourId, text);
-    setColour(juce::PopupMenu::backgroundColourId, themed(juce::Colour(0xff14161a)));
+    setColour(juce::PopupMenu::backgroundColourId, cardFill);
     setColour(juce::PopupMenu::textColourId, text);
     setColour(juce::PopupMenu::headerTextColourId, muted);
     setColour(juce::PopupMenu::highlightedBackgroundColourId, navOn);
     setColour(juce::PopupMenu::highlightedTextColourId, strong);
     setColour(juce::ScrollBar::thumbColourId, ctlLine);
     setColour(juce::ListBox::backgroundColourId, juce::Colours::transparentBlack);
-    setColour(juce::TooltipWindow::backgroundColourId, themed(juce::Colour(0xff14161a)));
+    setColour(juce::TooltipWindow::backgroundColourId, cardFill);
     setColour(juce::TooltipWindow::textColourId, text);
     setColour(juce::TooltipWindow::outlineColourId, ctlLine);
     setColour(juce::AlertWindow::backgroundColourId, themed(juce::Colour(0xff131519)));
@@ -217,7 +218,7 @@ juce::Typeface::Ptr Look::getTypefaceForFont(const juce::Font& f) {
 void Look::drawButtonBackground(juce::Graphics& g, juce::Button& b, const juce::Colour&, bool highlighted, bool down) {
     auto r = b.getLocalBounds().toFloat().reduced(0.5f);
     const auto k = kindOf(b);
-    juce::Colour fill = control, border = ctlLine;
+    juce::Colour fill = control, border = ctlEdge;
     if (k == "primary") fill = border = accent;
     else if (k == "light") fill = border = text;
     else if (k == "altered") fill = border = altered;
@@ -245,7 +246,7 @@ void Look::drawButtonBackground(juce::Graphics& g, juce::Button& b, const juce::
 
 void Look::drawButtonText(juce::Graphics& g, juce::TextButton& b, bool, bool) {
     const auto k = kindOf(b);
-    juce::Colour c = k == "light" ? bg : k == "primary" ? onAccent : k == "altered" ? onAltered : k == "ghost" ? themed(juce::Colour(0xffb4bac3)) : text;
+    juce::Colour c = k == "light" ? bg : k == "primary" ? onAccent : k == "altered" ? onAltered : k == "ghost" ? ghostText : text;
     if (b.getProperties().contains("textColour")) c = themed(juce::Colour(uint32_t(int64_t(b.getProperties()["textColour"]))));
     if (!b.isEnabled()) c = c.withMultipliedAlpha(0.45f);
     const auto f = buttonFont(b);
@@ -301,7 +302,7 @@ void Look::drawComboBox(juce::Graphics& g, int w, int h, bool, int, int, int, in
     auto r = juce::Rectangle<float>(0, 0, float(w), float(h)).reduced(0.5f);
     g.setColour(control);
     g.fillRoundedRectangle(r, 7.f);
-    g.setColour(box.hasKeyboardFocus(true) ? accent : ctlLine);
+    g.setColour(box.hasKeyboardFocus(true) ? accent : ctlEdge);
     g.drawRoundedRectangle(r, 7.f, 1.f);
     icon(g, icons::chevron, juce::Rectangle<float>(float(w) - 24.f, float(h) / 2.f - 7.f, 14.f, 14.f), text, 2.f);
 }
