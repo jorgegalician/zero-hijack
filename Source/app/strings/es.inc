@@ -11,6 +11,8 @@
 {"a11y_volume", "Volumen"},
 {"a11y_send", "Nivel de envío"},
 {"a11y_reset_peak", "Reiniciar pico y sonoridad"},
+{"a11y_strip_width", "Ancho"},
+{"a11y_fader_height", "Alto de la sección de faders"},
 {"a11y_read_margin", "Margen extra de lectura"},
 {"a_new_version_is_available_523b", "Hay una versión nueva: "},
 {"a_new_version_of_zero_01af", "Hay una versión nueva de Zero Hijack: "},

@@ -205,6 +205,7 @@ private:
     // Motion (docs/MOTION.md): value tweens toward a target, stepped by a 60 Hz timer that runs only while something moves.
     // With Reduce Motion on they jump to the target.
     struct Tween { float cur = 0.f, tgt = 0.f, inMs = 120.f, outMs = 90.f; unsigned seen = 0; };
+    int faderRest = 0, faderFill = 0;   // what slots and fader share, and the fader's height at four slots (for the keyboard route)
     unsigned paintSerial = 0;   // counts paints, so a tween nobody asked about lately can be dropped
     std::map<juce::int64, Tween> tweens;
     static juce::int64 tweenKey(char tag, const juce::Rectangle<int>& r) {   // no string is built per paint
@@ -230,7 +231,8 @@ private:
         std::function<void()> press;
         std::function<double()> get;
         std::function<void(double)> set;
-        double lo = 0, hi = 1;
+        double lo = 0, hi = 1, step = 1.0, fine = 0.1;
+        juce::String unit = " dB";
     };
     std::vector<A11ySpec> a11yShown;
     std::vector<std::unique_ptr<juce::Component>> a11yItems;

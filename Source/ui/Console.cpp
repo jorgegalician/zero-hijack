@@ -135,7 +135,8 @@ public:
     std::function<void()> press;
     std::function<double()> get;
     std::function<void(double)> set;
-    double lo = 0, hi = 1;
+    double lo = 0, hi = 1, step = 1.0, fine = 0.1;
+    juce::String unit = " dB";
 
     void paint(Graphics& g) override {
         if (!hasKeyboardFocus(false)) return;
@@ -146,9 +147,9 @@ public:
     void focusLost(FocusChangeType) override { repaint(); }
     bool keyPressed(const juce::KeyPress& k) override {
         if (kind == 2 && get && set) {
-            const double step = k.getModifiers().isShiftDown() ? 0.1 : 1.0;
-            if (k.isKeyCode(juce::KeyPress::leftKey) || k.isKeyCode(juce::KeyPress::downKey)) { set(juce::jlimit(lo, hi, get() - step)); return true; }
-            if (k.isKeyCode(juce::KeyPress::rightKey) || k.isKeyCode(juce::KeyPress::upKey)) { set(juce::jlimit(lo, hi, get() + step)); return true; }
+            const double d = k.getModifiers().isShiftDown() ? fine : step;
+            if (k.isKeyCode(juce::KeyPress::leftKey) || k.isKeyCode(juce::KeyPress::downKey)) { set(juce::jlimit(lo, hi, get() - d)); return true; }
+            if (k.isKeyCode(juce::KeyPress::rightKey) || k.isKeyCode(juce::KeyPress::upKey)) { set(juce::jlimit(lo, hi, get() + d)); return true; }
             return false;
         }
         if (k.isKeyCode(juce::KeyPress::returnKey) || k.isKeyCode(juce::KeyPress::spaceKey)) { if (press) press(); return true; }
@@ -167,7 +168,10 @@ public:
         if (kind == 2)
             return std::make_unique<H>(*this, juce::AccessibilityRole::slider, juce::AccessibilityActions{},
                                        juce::AccessibilityHandler::Interfaces{std::make_unique<a11y::NumericValue>(juce::Range<double>(lo, hi), get, set,
-                                                                                                                   [](double v) { return v <= -99.0 ? juce::String(juce::CharPointer_UTF8("−∞")) : juce::String(v, 1) + " dB"; })});
+                                                                                                                   [this](double v) {
+                                                                                                                       if (unit != " dB") return juce::String(int(v)) + unit;
+                                                                                                                       return v <= -99.0 ? juce::String(juce::CharPointer_UTF8("−∞")) : juce::String(v, 1) + " dB";
+                                                                                                                   })});
         juce::AccessibilityActions actions;
         actions.addAction(juce::AccessibilityActionType::press, [this] { if (press) press(); });
         if (kind == 1) actions.addAction(juce::AccessibilityActionType::toggle, [this] { if (press) press(); });
@@ -242,6 +246,53 @@ void ConsoleView::collectA11y(std::vector<A11ySpec>& out) {
             };
             sp.set = [this, kind, name](double db) {
                 for (auto& st : strips) if (st.kind == kind && st.name == name) { applyVolume(st, float(db)); break; }
+            };
+            out.push_back(std::move(sp));
+        }
+    }
+    // The two sizes that are otherwise set by dragging: each strip's width, and where the fader section starts.
+    if (!mini) {
+        for (auto& [idx, r] : stripEdges) {
+            if (size_t(idx) >= strips.size() || size_t(idx) >= stripWs.size()) continue;
+            A11ySpec sp;
+            const String nm = strips[size_t(idx)].name;
+            sp.name = tr("a11y_strip_width") + " " + nm;
+            sp.kind = 2;
+            sp.r = r;
+            sp.lo = kStripMin;
+            sp.hi = kStripMax;
+            sp.step = 8.0;
+            sp.fine = 1.0;
+            sp.unit = " px";
+            sp.get = [this, idx]() -> double { return size_t(idx) < stripWs.size() ? double(stripWs[size_t(idx)]) : double(kStripDesign); };
+            sp.set = [this, nm](double w) {
+                auto prefs = core.uiPrefs();
+                prefs.stripWidths[nm] = juce::jlimit(kStripMin, kStripMax, int(w));
+                core.setUiPrefs(prefs);
+                int total = 0;
+                for (auto sw : stripWs) total += sw;
+                growWindowFor(total + std::max(0, int(w) - kStripDesign));
+                repaint();
+            };
+            out.push_back(std::move(sp));
+        }
+        if (!faderHandleHit.isEmpty() && faderMaxLive > kFaderMin) {
+            A11ySpec sp;
+            sp.name = tr("a11y_fader_height");
+            sp.kind = 2;
+            sp.r = faderHandleHit;
+            sp.lo = kFaderMin;
+            sp.hi = faderMaxLive;
+            sp.step = kSlotH;   // a whole slot row at a time
+            sp.fine = kSlotH;
+            sp.unit = " px";
+            sp.get = [this]() -> double { return double(faderLive); };
+            sp.set = [this](double h) {
+                auto prefs = core.uiPrefs();
+                const int rows = (faderRest - int(h)) / kSlotH;
+                prefs.faderHeight = rows == kSlots ? 0 : int(h);   // four slots is the default
+                core.setUiPrefs(prefs);
+                repaint();
             };
             out.push_back(std::move(sp));
         }
@@ -345,6 +396,9 @@ void ConsoleView::syncA11y() {
         item.set = w.set;
         item.lo = w.lo;
         item.hi = w.hi;
+        item.step = w.step;
+        item.fine = w.fine;
+        item.unit = w.unit;
         item.setTitle(w.name);
         item.setExplicitFocusOrder(int(i) + 1);   // Tab follows the order VoiceOver reads: strip by strip
         item.setBounds(w.r);
@@ -862,6 +916,8 @@ void ConsoleView::paintContent(Graphics& g) {
     for (auto& s : strips) longest = std::max(longest, int(s.slots.size()));
     const int minRows = std::max(1, longest + 1);
     faderMaxLive = std::max(0, rest - minRows * kSlotH);
+    faderRest = rest;
+    faderFill = fillH;
     const int prefH = dragFader ? faderHeight : core.ui().faderHeight;
     if (prefH > 0 && rest > kFaderMin) {
         const int want = juce::jlimit(kFaderMin, std::max(kFaderMin, faderMaxLive), prefH);
