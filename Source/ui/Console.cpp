@@ -108,6 +108,20 @@ void ConsoleView::meterScale(int& floorDb, int& topDb) const {
     topDb = m.topDb > floorDb ? m.topDb : floorDb + 6;
 }
 
+// Hairline marks at the meter's own steps (6, 12 or 18 dB, by its range), 0 dB a little longer. `x` is where the marks start.
+void ConsoleView::meterMarks(Graphics& g, juce::Rectangle<int> box, int x) const {
+    int floorDb, topDb;
+    meterScale(floorDb, topDb);
+    const int span = std::max(1, topDb - floorDb);
+    const int step = span <= 36 ? 6 : (span <= 72 ? 12 : 18);
+    for (int db = (floorDb / step) * step; db < topDb; db += step) {
+        if (db <= floorDb) continue;
+        const int y = box.getBottom() - int(float(box.getHeight()) * float(db - floorDb) / float(span));
+        g.setColour(db == 0 ? faint.withAlpha(0.7f) : fainter.withAlpha(0.7f));
+        g.fillRect(x, y, db == 0 ? 6 : 3, 1);
+    }
+}
+
 float ConsoleView::meterPos(float lin) const {
     int floorDb, topDb;
     meterScale(floorDb, topDb);
@@ -1216,6 +1230,7 @@ void ConsoleView::paintStrip(Graphics& g, Strip& s, juce::Rectangle<int> r) {
         const int nCh = std::max(1, s.meters);
         const int mw = nCh * 5 + (nCh - 1) * 3;
         auto meters = mf.withTrimmedLeft(std::max(0, mf.getWidth() - mw));
+        meterMarks(g, meters, meters.getX() - 9);
         const juce::Colour ink = s.muted ? dim : text;
         for (int ch = 0; ch < nCh; ++ch) {
             auto m = meters.removeFromLeft(5);
@@ -2304,6 +2319,7 @@ void ConsoleView::paintMiniStrip(Graphics& g, Strip& s, juce::Rectangle<int> r, 
     // Meter (two thin bars) and fader.
     auto mf = c.reduced(0, 6);
     auto meters = mf.removeFromLeft(12);
+    meterMarks(g, meters, meters.getX() + 13);
     for (int ch = 0; ch < 2; ++ch) {
         auto m = meters.removeFromLeft(5);
         meters.removeFromLeft(2);
@@ -2317,6 +2333,11 @@ void ConsoleView::paintMiniStrip(Graphics& g, Strip& s, juce::Rectangle<int> r, 
     if (s.hasFader) {
         s.fader = mf.withTrimmedLeft(4).withWidth(std::min(24, mf.getWidth() - 4));
         auto track = s.fader.withSizeKeepingCentre(2, s.fader.getHeight());
+        faderMarks(g, -60.f, 6.f, [&](float db, bool unity) {
+            const int my = track.getBottom() - int(float(track.getHeight()) * faderPos(db));
+            g.setColour(unity ? faint.withAlpha(0.7f) : fainter.withAlpha(0.7f));
+            g.fillRect(track.getRight() + 3, my, unity ? 6 : 3, 1);
+        });
         g.setColour(line);
         g.fillRect(track);
         const int y = track.getBottom() - int(float(track.getHeight()) * faderPos(s.volumeDb));
