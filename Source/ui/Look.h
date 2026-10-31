@@ -4,6 +4,14 @@
 
 namespace zh::ui {
 
+// Buttons and switches under `c` show the pointing hand, so the pointer says they act before a click does.
+inline void pointingHands(juce::Component& c) {
+    for (auto* child : c.getChildren()) {
+        if (dynamic_cast<juce::Button*>(child) != nullptr) child->setMouseCursor(juce::MouseCursor::PointingHandCursor);
+        pointingHands(*child);
+    }
+}
+
 // Colour tokens of the design system ("Sistema visual" board).
 namespace pal {
 inline juce::Colour bg{0xff1a1b1c}, bar{0xff202022}, panel{0xff1a1b1c}, control{0xff28292b}, slot{0xff202022};

@@ -2463,6 +2463,7 @@ void Core::saveState() {
             {"rawCopyInChain", ui_.rawCopyInChain}, {"crossovers", ui_.crossovers}, {"formatMaker", ui_.formatMaker}, {"trayFull", ui_.trayFull}, {"trayMeter", ui_.trayMeter}, {"trayLatency", ui_.trayLatency}};
         for (auto& [k, v] : flags) u->setProperty(k, v);
         if (ui_.stripWidth > 0) u->setProperty("stripWidth", ui_.stripWidth);
+        if (ui_.faderHeight > 0) u->setProperty("faderHeight", ui_.faderHeight);
         root->setProperty("ui", juce::var(u.get()));
     }
     {
@@ -2562,6 +2563,7 @@ void Core::loadState() {
         flag("outsideRows", ui_.outsideRows); flag("appLevel", ui_.appLevel); flag("driverHealth", ui_.driverHealth);
         flag("rawCopyInChain", ui_.rawCopyInChain); flag("crossovers", ui_.crossovers); flag("formatMaker", ui_.formatMaker); flag("trayFull", ui_.trayFull); flag("trayMeter", ui_.trayMeter); flag("trayLatency", ui_.trayLatency);
         if (u->hasProperty("stripWidth")) ui_.stripWidth = juce::jlimit(0, 400, int(u->getProperty("stripWidth")));
+        if (u->hasProperty("faderHeight")) ui_.faderHeight = juce::jlimit(0, 2000, int(u->getProperty("faderHeight")));
     }
     applyLanguage();
     volumeModes_.clear();

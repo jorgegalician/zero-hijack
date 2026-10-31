@@ -40,6 +40,7 @@ class Seg : public juce::Component, public juce::SettableTooltipClient {
 public:
     enum class Style { Normal, Solo, Mono };
     std::function<void(int)> onClick;
+    Seg() { setMouseCursor(juce::MouseCursor::PointingHandCursor); }
 
     void setItems(const juce::StringArray& labels) {
         if (labels == items) return;

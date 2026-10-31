@@ -297,6 +297,7 @@ public:
     juce::Rectangle<int> card() const { return getLocalBounds().withTrimmedTop(snapshotMode ? kMenuBarH + 6 : 0).reduced(10, 0).withTrimmedBottom(10); }
 
     void resized() override {
+        pointingHands(*this);
         auto r = card().reduced(20);
         auto foot = r.removeFromBottom(32);
         quit.setBounds(foot.removeFromRight(buttonWidth(quit)));

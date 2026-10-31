@@ -65,6 +65,7 @@ public:
 
     int layout(int width) {
         items.clear();
+        pointingHands(*this);
         y = 26;
         w = std::min(width - 72, maxWidth);
         build();

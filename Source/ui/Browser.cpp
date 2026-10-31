@@ -132,6 +132,7 @@ PluginBrowser::PluginBrowser(app::Core& c, int after, juce::String key, juce::St
     for (auto* b : {&scan, &refresh, &close}) addAndMakeVisible(*b);
     makeGhost(scan);
     makeGhost(refresh);
+    pointingHands(*this);
     scan.setButtonText(tr("scan_vst3_c4bb"));
     refresh.setButtonText(tr("scan_au_8d41"));
     close.setButtonText(tr("close_3c98"));

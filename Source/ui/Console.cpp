@@ -19,6 +19,8 @@ namespace {
 
 constexpr int kCompactH = 104, kLabelW = 110, kRowH = 40;
 constexpr int kStripDesign = 143, kStripMin = 112, kStripMax = 280;
+// Everything in a strip except the fader section (header, route, chain, slots, latency, readout, keys), and the least that one keeps.
+constexpr int kStripFixedH = 367, kFaderMin = 140, kFaderHandleY = 276;
 constexpr int kHeaderH = 44, kFooterH = 26, kSlotH = 28, kSlots = 4, kMiniMargin = 22;
 constexpr const char* kCheck = "M5 12.5l4.5 4.5L19 7.5";
 constexpr const char* kTrash = "M4 7h16M10 11v6M14 11v6M5 7l1 13h12l1-13M9 7V4h6v3";
@@ -445,6 +447,7 @@ void ConsoleView::resized() { if (!dragging()) rebuild(); }
 
 void ConsoleView::paint(Graphics& g) {
     stripWidthHit = {};
+    faderHandleHit = {};
     drawerTitle = {};
     footerHit = {};
     dropoutsHit = {};
@@ -491,12 +494,13 @@ void ConsoleView::paint(Graphics& g) {
         g.fillRect(c.x, r.getY(), 1, r.getHeight());
         auto hit = juce::Rectangle<int>(c.x, r.getY(), c.w, r.getHeight());
         if (c.addIn) addInput = hit; else addOutput = hit;
+        if (hot(hit)) { g.setColour(control.withAlpha(0.6f)); g.fillRect(hit.withTrimmedLeft(1)); }
         if (textPlus) {
             g.setFont(fonts::sans(16.f));
-            g.setColour(faint);
+            g.setColour(hot(hit) ? text : faint);
             g.drawText("+", hit, juce::Justification::centred);
         } else {
-            icon(g, icons::plus, hit.withSizeKeepingCentre(14, 14).withY(r.getY() + 14).toFloat(), faint, 2.f);
+            icon(g, icons::plus, hit.withSizeKeepingCentre(14, 14).withY(r.getY() + 14).toFloat(), hot(hit) ? text : faint, 2.f);
         }
     };
     if (compact) {
@@ -524,7 +528,17 @@ void ConsoleView::paint(Graphics& g) {
         return;
     }
     auto labels = area.removeFromTop(30);
-    stripWidthHit = {gapX, area.getY(), std::max(gap, 12), area.getHeight()};
+    // The fader section takes what the window leaves, unless a drag on the line above the meters set it shorter.
+    const int fillH = area.getHeight() - kStripFixedH;
+    faderMaxLive = std::max(0, fillH);
+    const int prefH = dragFader ? faderHeight : core.uiPrefs().faderHeight;
+    faderLive = prefH > 0 && fillH > kFaderMin ? juce::jlimit(kFaderMin, fillH, prefH) : std::max(0, fillH);
+    const int stripH = std::min(area.getHeight(), kStripFixedH + faderLive);
+    stripWidthHit = {gapX, area.getY(), std::max(gap, 12), stripH};
+    if (!cols.empty() && fillH > kFaderMin) {
+        const int hx = 0, hr = cols.back().x + cols.back().w;
+        faderHandleHit = {hx, area.getY() + kFaderHandleY - 4, hr - hx, 9};
+    }
     int outX = labels.getX();
     for (auto& c : cols)
         if (c.strip >= 0 && size_t(c.strip) < strips.size() && strips[size_t(c.strip)].kind != Strip::System && strips[size_t(c.strip)].kind != Strip::Input) {
@@ -537,11 +551,20 @@ void ConsoleView::paint(Graphics& g) {
     g.drawText(tr("outputs_3a9e"), outX + 12, labels.getY() + 8, 120, 16, juce::Justification::centredLeft);
     for (auto& c : cols) {
         if (c.strip >= 0 && size_t(c.strip) < strips.size()) {
-            if (c.strip > 0) { g.setColour(panelLine); g.fillRect(c.x, area.getY(), 1, area.getHeight()); }
-            paintStrip(g, strips[size_t(c.strip)], {c.x, area.getY(), c.w, area.getHeight()});
+            if (c.strip > 0) { g.setColour(panelLine); g.fillRect(c.x, area.getY(), 1, stripH); }
+            paintStrip(g, strips[size_t(c.strip)], {c.x, area.getY(), c.w, stripH});
         } else if (c.addIn || c.addOut) {
             paintAdd(c, area, false);
         }
+    }
+    // The two resize handles show themselves while the pointer is on them or dragging.
+    if (!faderHandleHit.isEmpty() && (dragFader || hot(faderHandleHit))) {
+        g.setColour(line.brighter(0.25f));
+        g.fillRect(faderHandleHit.getX(), faderHandleHit.getCentreY(), faderHandleHit.getWidth(), 2);
+    }
+    if (!stripWidthHit.isEmpty() && (dragWidth || hot(stripWidthHit))) {
+        g.setColour(line.brighter(0.25f));
+        g.fillRect(stripWidthHit.getCentreX() - 1, stripWidthHit.getY(), 2, stripWidthHit.getHeight());
     }
     paintFooter(g, getLocalBounds().removeFromBottom(kFooterH));
 }
@@ -570,6 +593,7 @@ void ConsoleView::paintHeader(Graphics& g, juce::Rectangle<int> r) {
     if (notice) sceneW = std::min(sceneW, 180);
     const int sceneX = clusterLeft - 8 - sceneW;
     scenePicker = {sceneX, r.getY(), sceneW, r.getHeight()};
+    if (hot(scenePicker)) { g.setColour(control); g.fillRoundedRectangle(scenePicker.reduced(0, 6).toFloat(), 4.f); g.setColour(text); }
     g.drawText(scene, sceneX + 8, r.getY(), std::max(0, sceneW - 28), r.getHeight(), juce::Justification::centredRight, true);
     icon(g, icons::chevron, juce::Rectangle<float>(float(sceneX + sceneW - 16), float(r.getCentreY() - 6), 12.f, 12.f), dim, 2.f);
     int left = r.getX() - 16;
@@ -585,19 +609,21 @@ void ConsoleView::paintHeader(Graphics& g, juce::Rectangle<int> r) {
     }
     paintStatusNotice(g, {left + 12, r.getY(), std::max(0, sceneX - 12 - (left + 12)), r.getHeight()});
     // Both read as buttons: a hairline outline with a small radius.
-    g.setColour(line);
+    if (hot(settingsButton)) { g.setColour(control); g.fillRoundedRectangle(settingsButton.toFloat(), 4.f); }
+    g.setColour(hot(settingsButton) ? line.brighter(0.2f) : line);
     g.drawRoundedRectangle(settingsButton.toFloat().reduced(0.5f), 4.f, 1.f);
-    icon(g, icons::sliders, settingsButton.reduced(6).toFloat(), dim, 1.8f);
+    icon(g, icons::sliders, settingsButton.reduced(6).toFloat(), hot(settingsButton) ? text : dim, 1.8f);
     if (bypassed) {
-        g.setColour(bypass);
+        g.setColour(hot(bypassButton) ? bypass.brighter(0.15f) : bypass);
         g.fillRoundedRectangle(bypassButton.toFloat(), 12.f);
         g.setFont(fonts::sans(13.f, 600));
         g.setColour(onBypass);
         g.drawText(tr("bypassed_4d19"), bypassButton, juce::Justification::centred);
     } else {
-        g.setColour(line);
+        if (hot(bypassButton)) { g.setColour(control); g.fillRoundedRectangle(bypassButton.toFloat(), 4.f); }
+        g.setColour(hot(bypassButton) ? line.brighter(0.2f) : line);
         g.drawRoundedRectangle(bypassButton.toFloat().reduced(0.5f), 4.f, 1.f);
-        g.setColour(dim);
+        g.setColour(hot(bypassButton) ? text : dim);
         g.drawRect(bypassButton.withSizeKeepingCentre(8, 8).toFloat(), 1.5f);
     }
 }
@@ -619,6 +645,7 @@ void ConsoleView::paintStrip(Graphics& g, Strip& s, juce::Rectangle<int> r) {
     s.header = full.withHeight(68);
     {
         auto h = cell(68);
+        if (open < 0 && hot(s.header) && !hot(s.lampHit)) { g.setColour(control.withAlpha(0.5f)); g.fillRect(full.getX() + 1, full.getY(), full.getWidth() - 1, 67); }
         auto top = h.removeFromTop(22).withTrimmedTop(2);
         const auto lampR = juce::Rectangle<float>(float(top.getX()), float(top.getCentreY() - 4), 8.f, 8.f);
         s.lampHit = lampR.toNearestInt().expanded(8);
@@ -626,6 +653,10 @@ void ConsoleView::paintStrip(Graphics& g, Strip& s, juce::Rectangle<int> r) {
         else if (s.altered) lamp(g, lampR, altered, true, true);
         else if (bypassed && !core.bypass()) lamp(g, lampR, bypass, false);
         else lamp(g, lampR, green, true);
+        if (hot(s.lampHit)) {   // the lamp is a mute switch: ring it
+            g.setColour(line.brighter(0.4f));
+            g.drawRoundedRectangle(lampR.expanded(4.f), 4.f, 1.f);
+        }
         g.setFont(fonts::sans(14.f, 600));
         g.setColour(s.muted ? dim : text);
         g.drawFittedText(s.name, top.withTrimmedLeft(16), juce::Justification::centredLeft, 1, 0.9f);
@@ -646,7 +677,7 @@ void ConsoleView::paintStrip(Graphics& g, Strip& s, juce::Rectangle<int> r) {
         const int lw = textWidth(g.getCurrentFont(), lab);
         g.drawText(lab, row.getX(), row.getY(), lw + 2, row.getHeight(), juce::Justification::centredLeft);
         g.setFont(fonts::sans(12.f));
-        g.setColour(dim);
+        g.setColour(hot(row) ? text : dim);
         const String val = s.routeValue + u8(" ▾");
         const int vw = std::min(row.getWidth() - lw, textWidth(g.getCurrentFont(), val));
         g.drawText(val, row.getX() + lw, row.getY(), vw + 2, row.getHeight(), juce::Justification::centredLeft, true);
@@ -660,7 +691,7 @@ void ConsoleView::paintStrip(Graphics& g, Strip& s, juce::Rectangle<int> r) {
         const bool noChain = s.slots.empty();
         const bool measuring = matchingStrip(s);
         g.setFont(fonts::sans(13.f, noChain || measuring ? 500 : 600));
-        g.setColour(noChain || measuring ? faint : text);
+        g.setColour(hot(row) ? strong : noChain || measuring ? faint : text);
         const String t = measuring ? matchReadout() : s.chain + u8(" ▾");
         g.drawFittedText(t, row, juce::Justification::centredLeft, 1, 0.9f);
     }
@@ -672,9 +703,9 @@ void ConsoleView::paintStrip(Graphics& g, Strip& s, juce::Rectangle<int> r) {
     for (int i = 0; i < kSlots; ++i) {
         auto rowFull = col.removeFromTop(kSlotH);
         const bool has = size_t(i) < s.slots.size();
-        const bool hot = has && (hoveredSlot == s.slots[size_t(i)].id
+        const bool rowHot = has && (hoveredSlot == s.slots[size_t(i)].id
                                  || (preview && hoveredSlot == 0 && s.slots[size_t(i)].name == "Pro-L 2"));
-        if (hot) {
+        if (rowHot) {
             g.setColour(control);
             g.fillRect(rowFull.withTrimmedBottom(1));
         }
@@ -688,7 +719,7 @@ void ConsoleView::paintStrip(Graphics& g, Strip& s, juce::Rectangle<int> r) {
             if (v.failed) icon(g, kReload, mark.withSizeKeepingCentre(13, 13).toFloat(), danger, 2.f);
             else if (v.active && !bypassed) icon(g, kCheck, mark.withSizeKeepingCentre(12, 12).toFloat(), accent, 2.4f);
             s.checks.push_back({v.id, mark.withHeight(kSlotH)});
-            if (hot) {
+            if (rowHot) {
                 const double ms = 1000.0 * v.latency / slotRate;
                 const String lt = num(ms, ms < 10.0 ? 2 : 1);
                 g.setFont(fonts::mono(11.f));
@@ -710,7 +741,7 @@ void ConsoleView::paintStrip(Graphics& g, Strip& s, juce::Rectangle<int> r) {
             }
         } else if (!addShown) {
             s.add = row.withHeight(kSlotH);
-            icon(g, icons::plus, row.withSizeKeepingCentre(14, 14).withX(row.getX()).toFloat(), accent, 2.f);
+            icon(g, icons::plus, row.withSizeKeepingCentre(14, 14).withX(row.getX()).toFloat(), hot(s.add) ? accentSoft : accent, hot(s.add) ? 2.6f : 2.f);
             addShown = true;
         }
     }
@@ -787,10 +818,11 @@ void ConsoleView::paintStrip(Graphics& g, Strip& s, juce::Rectangle<int> r) {
             g.setColour(on);
             g.fillRoundedRectangle(k.toFloat(), 4.f);
         }
-        g.setColour(lit ? on : line);
+        else if (hot(k)) { g.setColour(control); g.fillRoundedRectangle(k.toFloat(), 4.f); }
+        g.setColour(lit ? on : hot(k) ? line.brighter(0.25f) : line);
         g.drawRoundedRectangle(k.toFloat().reduced(0.5f), 4.f, 1.f);
         g.setFont(fonts::mono(11.f, 500));
-        g.setColour(lit ? onText : dim);
+        g.setColour(lit ? onText : hot(k) ? text : dim);
         g.drawText(t, k, juce::Justification::centred);
     };
     const int kw = 26;
@@ -818,10 +850,11 @@ void ConsoleView::paintFooter(Graphics& g, juce::Rectangle<int> r) {
     int x = textR.getX();
     auto put = [&](const String& t, bool dotted) {
         const int w = textWidth(g.getCurrentFont(), t);
-        g.setColour(faint);
-        g.drawText(t, x, r.getY(), w + 2, r.getHeight(), juce::Justification::centredLeft);
-        if (dotted) dots(g, x, r.getCentreY() + 8, w, faint);
         const juce::Rectangle<int> hit(x, r.getY(), w + 2, r.getHeight());
+        const bool over = dotted && (hot(hit) || (t == rate || t == buf ? hot(footerHit) : false));
+        g.setColour(over ? text : faint);
+        g.drawText(t, x, r.getY(), w + 2, r.getHeight(), juce::Justification::centredLeft);
+        if (dotted) dots(g, x, r.getCentreY() + 8, w, over ? text : faint);
         x += w;
         return hit;
     };
@@ -885,10 +918,11 @@ void ConsoleView::paintCompact(Graphics& g, Strip& s, juce::Rectangle<int> r, bo
     auto keys = c.removeFromTop(22);
     auto key = [&](juce::Rectangle<int> k, const char* t, bool lit, juce::Colour on, juce::Colour onText) {
         if (lit) { g.setColour(on); g.fillRoundedRectangle(k.toFloat(), 4.f); }
-        g.setColour(lit ? on : line);
+        else if (hot(k)) { g.setColour(control); g.fillRoundedRectangle(k.toFloat(), 4.f); }
+        g.setColour(lit ? on : hot(k) ? line.brighter(0.25f) : line);
         g.drawRoundedRectangle(k.toFloat().reduced(0.5f), 4.f, 1.f);
         g.setFont(fonts::mono(10.f, 500));
-        g.setColour(lit ? onText : dim);
+        g.setColour(lit ? onText : hot(k) ? text : dim);
         g.drawText(t, k, juce::Justification::centred);
     };
     const int kw = 24;
@@ -928,7 +962,8 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
     toMicRow = toMixRow = {};
     // Close sits just above the title, into the right padding.
     drawerClose = {area.getRight() - 4, area.getY() - 8, 16, 16};
-    icon(g, icons::close, drawerClose.toFloat(), dim, 1.8f);
+    if (hot(drawerClose.expanded(6))) { g.setColour(control); g.fillRoundedRectangle(drawerClose.expanded(6).toFloat(), 4.f); }
+    icon(g, icons::close, drawerClose.toFloat(), hot(drawerClose.expanded(6)) ? text : dim, 1.8f);
     auto head = area.removeFromTop(64);
     // The close control occupies the corner. The latency block stops short of it, with the artboard's gap.
     auto latCol = head.removeFromRight(240).withTrimmedRight(36).withTrimmedBottom(14);
@@ -980,10 +1015,13 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
         auto row = area.removeFromTop(44).withHeight(28);
         auto button = [&](juce::Rectangle<int> b, const String& t, bool lit, juce::Colour on, juce::Colour onText, bool square) {
             if (lit) {
-                g.setColour(on);
+                g.setColour(hot(b) ? on.brighter(0.12f) : on);
+                g.fillRoundedRectangle(b.toFloat(), 4.f);
+            } else if (hot(b)) {
+                g.setColour(control);
                 g.fillRoundedRectangle(b.toFloat(), 4.f);
             }
-            g.setColour(lit ? on : line);
+            g.setColour(lit ? on : hot(b) ? line.brighter(0.25f) : line);
             g.drawRoundedRectangle(b.toFloat().reduced(0.5f), 4.f, 1.f);
             auto inn = b;
             if (square) {
@@ -1010,9 +1048,10 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
             const String rt = s.kind == Strip::Output ? tr("remove_output_4c8e") : tr("remove_input_2b5d");
             g.setFont(fonts::sans(13.f));
             drawerRemove = row.removeFromLeft(textWidth(g.getCurrentFont(), rt) + 20);
-            g.setColour(line);
+            if (hot(drawerRemove)) { g.setColour(control); g.fillRoundedRectangle(drawerRemove.toFloat(), 4.f); }
+            g.setColour(hot(drawerRemove) ? line.brighter(0.25f) : line);
             g.drawRoundedRectangle(drawerRemove.toFloat().reduced(0.5f), 4.f, 1.f);
-            g.setColour(dim);
+            g.setColour(hot(drawerRemove) ? text : dim);
             g.drawText(rt, drawerRemove, juce::Justification::centred);
         }
     }
@@ -1028,7 +1067,11 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
         auto sq = juce::Rectangle<float>(float(row.getX()), float(row.getCentreY() - 4), 8.f, 8.f);
         if (on) lamp(g, sq, green, true);
         else { g.setColour(line); g.drawRect(sq, 1.5f); }
-        if (connectKey.isNotEmpty()) routeConnects.push_back({connectKey, sq.toNearestInt().expanded(10, 10)});   // the square switches the route
+        if (connectKey.isNotEmpty()) {
+            const auto hit = sq.toNearestInt().expanded(10, 10);
+            routeConnects.push_back({connectKey, hit});   // the square switches the route
+            if (hot(hit)) { g.setColour(on ? line.brighter(0.4f) : accent); g.drawRoundedRectangle(sq.expanded(4.f), 3.f, 1.f); }
+        }
         g.setFont(fonts::sans(14.f, on ? 500 : 400));
         g.setColour(on ? text : faint);
         g.drawFittedText(name, row.getX() + 20, row.getY(), 100, row.getHeight(), juce::Justification::centredLeft, 1, 0.9f);
@@ -1157,8 +1200,8 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
                 g.setColour(firstRow ? line : panelLine);
                 g.fillRect(x + 60, y, right - x - 60, 1);
                 firstRow = false;
-                const bool hot = hoveredSlot == v.id;
-                if (hot) {
+                const bool rowHot = hoveredSlot == v.id;
+                if (rowHot) {
                     g.setColour(control);
                     g.fillRoundedRectangle(juce::Rectangle<float>(float(x + 52), float(y + 1), float(right - x - 44), float(kRowH - 2)), 4.f);
                 }
@@ -1184,14 +1227,14 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
                 if (measuringSlot(v.id)) sub = matchReadout();
                 g.drawText(v.failed ? tr("plug_in_error_6f31") : sub, plugX + nw + 8, y, std::max(0, msX - plugX - nw - 16), kRowH, juce::Justification::centredLeft);
                 const double ms = 1000.0 * v.latency / rate;
-                g.setFont(fonts::mono(13.f, hot ? 600 : 400));
+                g.setFont(fonts::mono(13.f, rowHot ? 600 : 400));
                 g.setColour(text);
                 g.drawText(num(ms, ms < 10.0 ? 2 : 1), msX, y, kMsW, kRowH, juce::Justification::centredRight);
                 g.setFont(fonts::mono(12.f));
                 g.setColour(faint);
                 g.drawText(String(v.latency), smpX, y, kSmpW, kRowH, juce::Justification::centredRight);
                 if (v.failed) icon(g, kTrash, juce::Rectangle<float>(float(right - 22), float(y + 13), 14.f, 14.f), danger, 1.8f);
-                else if (hot) {
+                else if (rowHot) {
                     g.setFont(fonts::sans(16.f));
                     g.setColour(dim);
                     g.drawText(u8("⋯"), moreX, y, kMoreW - 8, kRowH, juce::Justification::centredRight);
@@ -1204,6 +1247,7 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
             g.setColour(accent);
             const String addT = "+ " + tr("add_plug_in_a669");
             auto add = juce::Rectangle<int>(plugX, y, textWidth(g.getCurrentFont(), addT) + 8, 36);
+            if (hot(add)) g.setColour(accentSoft);
             g.drawText(addT, add, juce::Justification::centredLeft);
             appAdds.push_back({a.key, add});
             y += 36;
@@ -1236,7 +1280,8 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
         g.setFont(fonts::sans(13.f, 500));
         const int bw = std::max(120, textWidth(g.getCurrentFont(), cur) + 44);
         sourceHit = {x, y, bw, 28};
-        g.setColour(line);
+        if (hot(sourceHit)) { g.setColour(control); g.fillRoundedRectangle(sourceHit.toFloat(), 4.f); }
+        g.setColour(hot(sourceHit) ? line.brighter(0.25f) : line);
         g.drawRoundedRectangle(sourceHit.toFloat().reduced(0.5f), 4.f, 1.f);
         g.setColour(text);
         g.drawText(cur, sourceHit.withTrimmedLeft(12), juce::Justification::centredLeft);
@@ -1319,8 +1364,8 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
             g.setColour(firstRow ? line : panelLine);
             g.fillRect(x, y, right - x, 1);
             firstRow = false;
-            const bool hot = hoveredSlot == v.id || (preview && hoveredSlot == 0 && v.name == "Pro-L 2");
-            if (hot) {
+            const bool rowHot = hoveredSlot == v.id || (preview && hoveredSlot == 0 && v.name == "Pro-L 2");
+            if (rowHot) {
                 g.setColour(control);
                 g.fillRoundedRectangle(juce::Rectangle<float>(float(x - 8), float(y + 1), float(right - x + 16), float(kRowH - 2)), 4.f);
             }
@@ -1348,14 +1393,14 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
             if (measuringSlot(v.id)) sub = matchReadout();
             g.drawText(v.failed ? tr("plug_in_error_6f31") : sub, x + 36 + nw, y, std::max(0, msX - x - 44 - nw), kRowH, juce::Justification::centredLeft);
             const double ms = 1000.0 * v.latency / rate;
-            g.setFont(fonts::mono(13.f, hot ? 600 : 400));
+            g.setFont(fonts::mono(13.f, rowHot ? 600 : 400));
             g.setColour(text);
             g.drawText(num(ms, ms < 10.0 ? 2 : 1), msX, y, kMsW, kRowH, juce::Justification::centredRight);
             g.setFont(fonts::mono(12.f));
             g.setColour(faint);
             g.drawText(String(v.latency), smpX, y, kSmpW, kRowH, juce::Justification::centredRight);
             if (v.failed) icon(g, kTrash, juce::Rectangle<float>(float(right - 22), float(y + 13), 14.f, 14.f), danger, 1.8f);
-            else if (hot) {
+            else if (rowHot) {
                 g.setFont(fonts::sans(16.f));
                 g.setColour(dim);
                 g.drawText(u8("⋯"), moreX, y, kMoreW - 8, kRowH, juce::Justification::centredRight);
@@ -1369,6 +1414,7 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
         g.setColour(accent);
         const String addT = "+ " + tr("add_plug_in_a669");
         drawerAdd = {x + 22, y, textWidth(g.getCurrentFont(), addT) + 8, 36};
+        if (hot(drawerAdd)) g.setColour(accentSoft);
         g.drawText(addT, drawerAdd, juce::Justification::centredLeft);
     }
     // System's own chain: the add action, then the saved-chain menu.
@@ -1379,6 +1425,7 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
         g.setColour(accent);
         const String addT = "+ " + tr("add_plug_in_a669");
         drawerAdd = {x + 22, by, textWidth(g.getCurrentFont(), addT) + 8, 28};
+        if (hot(drawerAdd)) g.setColour(accentSoft);
         g.drawText(addT, drawerAdd, juce::Justification::centredLeft);
         g.setFont(fonts::sans(13.f));
         g.setColour(dim);
@@ -1637,9 +1684,10 @@ void ConsoleView::paintMini(Graphics& g) {
             g.drawText(tr("bypassed_4d19"), bypassButton, juce::Justification::centred);
         } else {
             bypassButton = h.removeFromRight(28).withSizeKeepingCentre(28, 28);
-            g.setColour(line);
+            if (hot(bypassButton)) { g.setColour(control); g.fillRoundedRectangle(bypassButton.toFloat(), 4.f); }
+            g.setColour(hot(bypassButton) ? line.brighter(0.2f) : line);
             g.drawRoundedRectangle(bypassButton.toFloat().reduced(0.5f), 4.f, 1.f);
-            g.setColour(dim);
+            g.setColour(hot(bypassButton) ? text : dim);
             g.drawRect(bypassButton.withSizeKeepingCentre(8, 8).toFloat(), 1.5f);
         }
         h.removeFromRight(8);
@@ -1648,6 +1696,7 @@ void ConsoleView::paintMini(Graphics& g) {
         g.setColour(core.currentScene().isNotEmpty() ? text : faint);
         const int sw = std::min(textWidth(g.getCurrentFont(), scene), std::max(0, h.getWidth() - 40));
         scenePicker = h.removeFromRight(8 + sw + 22);
+        if (hot(scenePicker)) { g.setColour(control); g.fillRoundedRectangle(scenePicker.reduced(0, 6).toFloat(), 4.f); g.setColour(text); }
         g.drawText(scene, scenePicker.getX() + 8, scenePicker.getY(), sw + 2, scenePicker.getHeight(), juce::Justification::centredLeft, true);
         icon(g, icons::chevron, juce::Rectangle<float>(float(scenePicker.getX() + 12 + sw), float(scenePicker.getCentreY() - 6), 12.f, 12.f), dim, 2.f);
     }
@@ -1723,7 +1772,7 @@ void ConsoleView::paintMini(Graphics& g) {
     auto c = r.reduced(kMiniMargin, 10);
     auto head = c.removeFromTop(28);
     drawerClose = head.removeFromRight(24).withSizeKeepingCentre(24, 24);
-    icon(g, icons::close, drawerClose.reduced(5).toFloat(), dim, 2.f);
+    icon(g, icons::close, drawerClose.reduced(5).toFloat(), hot(drawerClose) ? text : dim, 2.f);
     g.setFont(fonts::label());
     g.setColour(faint);
     const String lbl = tr("chain_7d22") + u8(" · ") + s.name;
@@ -1765,6 +1814,7 @@ void ConsoleView::paintMini(Graphics& g) {
         g.setColour(accent);
         const String addT = "+ " + tr("add_plug_in_a669");
         drawerAdd = row.withWidth(textWidth(g.getCurrentFont(), addT) + 8);
+        if (hot(drawerAdd)) g.setColour(accentSoft);
         g.drawText(addT, drawerAdd, juce::Justification::centredLeft);
     }
 }
@@ -1904,6 +1954,7 @@ void ConsoleView::mouseDown(const juce::MouseEvent& e) {
     dragApp = {};
     dragRoute = {};
     dragWidth = false;
+    dragFader = false;
     if (renaming && !nameEdit.getBounds().contains(p)) commitRename();
     if (e.mods.isPopupMenu()) {
         for (size_t i = 0; i < strips.size(); ++i) {
@@ -1955,6 +2006,27 @@ void ConsoleView::mouseDown(const juce::MouseEvent& e) {
     }
     if (!mini && addOutput.contains(p)) { showAddOutputMenu(); return; }
     if (!mini && addInput.contains(p)) { showAddInputMenu(); return; }
+    if (!mini && faderHandleHit.contains(p)) {
+        if (e.getNumberOfClicks() == 2) {   // back to filling the window
+            auto prefs = core.uiPrefs();
+            prefs.faderHeight = 0;
+            core.setUiPrefs(prefs);
+            repaint();
+            return;
+        }
+        faderDragOrigin = faderLive;
+        faderHeight = faderLive;
+        dragFader = true;
+        setMouseCursor(juce::MouseCursor::UpDownResizeCursor);
+        return;
+    }
+    if (!mini && stripWidthHit.contains(p) && e.getNumberOfClicks() == 2) {   // back to the design width
+        auto prefs = core.uiPrefs();
+        prefs.stripWidth = 0;
+        core.setUiPrefs(prefs);
+        repaint();
+        return;
+    }
     if (!mini && stripWidthHit.contains(p)) {
         const int saved = core.uiPrefs().stripWidth;
         widthDragOrigin = juce::jlimit(kStripMin, kStripMax, saved > 0 ? saved : kStripDesign);
@@ -2106,6 +2178,12 @@ void ConsoleView::mouseDown(const juce::MouseEvent& e) {
 }
 
 void ConsoleView::mouseDrag(const juce::MouseEvent& e) {
+    if (dragFader) {
+        faderHeight = juce::jlimit(kFaderMin, std::max(kFaderMin, faderMaxLive), faderDragOrigin + e.getDistanceFromDragStartY());
+        setMouseCursor(juce::MouseCursor::UpDownResizeCursor);
+        repaint();
+        return;
+    }
     if (dragWidth) {
         stripWidth = juce::jlimit(kStripMin, kStripMax, widthDragOrigin + e.getDistanceFromDragStartX());
         setMouseCursor(juce::MouseCursor::LeftRightResizeCursor);
@@ -2157,6 +2235,14 @@ void ConsoleView::mouseDrag(const juce::MouseEvent& e) {
 }
 
 void ConsoleView::mouseUp(const juce::MouseEvent& e) {
+    if (dragFader) {
+        if (e.getDistanceFromDragStartY() != 0) {
+            auto prefs = core.uiPrefs();
+            prefs.faderHeight = faderHeight >= faderMaxLive - 2 ? 0 : faderHeight;   // all the way down is "fill"
+            core.setUiPrefs(prefs);
+        }
+        dragFader = false;
+    }
     if (dragWidth) {
         if (e.getDistanceFromDragStartX() != 0) {
             auto prefs = core.uiPrefs();
@@ -2270,21 +2356,46 @@ int ConsoleView::latencyAt(juce::Point<int> p) const {
     return -2;
 }
 
+// Everything a click does, so the pointer says so before the click.
+bool ConsoleView::clickableAt(juce::Point<int> p) const {
+    for (auto* r : {&bypassButton, &settingsButton, &scenePicker, &addInput, &addOutput, &drawerMute, &drawerBypass, &drawerRemove,
+                    &drawerAdd, &drawerClose, &sourceHit, &backToFull})
+        if (r->contains(p)) return true;
+    for (auto& [k, r] : routeConnects) if (r.contains(p)) return true;
+    for (auto& [k, r] : appMutes) if (r.contains(p)) return true;
+    for (auto& [k, r] : appChevrons) if (r.contains(p)) return true;
+    for (auto& [k, r] : appAdds) if (r.contains(p)) return true;
+    for (auto& [id, r] : drawerChecks) if (r.contains(p)) return true;
+    for (auto& [id, r] : drawerMore) if (r.contains(p)) return true;
+    for (auto& s : strips) {
+        for (auto* r : {&s.keyM, &s.keyB, &s.latency, &s.add})
+            if (r->contains(p)) return true;
+        if (!mini && open < 0 && (s.routeHit.contains(p) || s.chainHit.contains(p))) return true;
+        if (!mini && open >= 0 && s.chainHit.contains(p)) return true;
+        for (auto& [id, r] : s.checks) if (r.contains(p)) return true;
+        if (s.lampHit.contains(p) || (!mini && s.header.contains(p))) return true;
+    }
+    return false;
+}
+
 void ConsoleView::mouseMove(const juce::MouseEvent& e) {
     const auto p = e.getPosition();
     bool onMeasure = footerHit.contains(p) || dropoutsHit.contains(p) || backToFull.contains(p) || drawerReadout.contains(p);
     if (!onMeasure)
         for (auto& s : strips)
             if (s.readout.contains(p)) { onMeasure = true; break; }
-    if (dragWidth || (!mini && stripWidthHit.contains(p)))
+    if (dragFader || (!mini && faderHandleHit.contains(p)))
+        setMouseCursor(juce::MouseCursor::UpDownResizeCursor);
+    else if (dragWidth || (!mini && stripWidthHit.contains(p)))
         setMouseCursor(juce::MouseCursor::LeftRightResizeCursor);
     else if (!mini && open >= 0 && size_t(open) < strips.size() && p.y >= stripsArea().getY() + kCompactH
              && drawerTitle.contains(p) && renamable(strips[size_t(open)]))
         setMouseCursor(juce::MouseCursor::IBeamCursor);
-    else if (onMeasure)
+    else if (onMeasure || clickableAt(p))
         setMouseCursor(juce::MouseCursor::PointingHandCursor);
     else
         setMouseCursor(juce::MouseCursor::NormalCursor);
+    if (p != hoverPos) { hoverPos = p; repaint(); }
     int slot = 0;
     if (open >= 0) {
         for (auto& [id, r] : drawerChecks)
@@ -2304,7 +2415,8 @@ void ConsoleView::mouseMove(const juce::MouseEvent& e) {
 }
 
 void ConsoleView::mouseExit(const juce::MouseEvent&) {
-    if (!dragWidth) setMouseCursor(juce::MouseCursor::NormalCursor);
+    if (!dragWidth && !dragFader) setMouseCursor(juce::MouseCursor::NormalCursor);
+    if (hoverPos.x >= 0) { hoverPos = {-1, -1}; repaint(); }
     if (hoveredLatency >= 0 && onLatencyLeave) onLatencyLeave();
     hoveredLatency = -2;
     if (hoveredSlot != 0) { hoveredSlot = 0; repaint(); }

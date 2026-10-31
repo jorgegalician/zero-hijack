@@ -196,6 +196,12 @@ private:
     bool dragWidth = false;
     int stripWidth = 143;   // live value while the gap is dragged. The saved one lives in UiPrefs.
     int widthDragOrigin = 0;
+    bool dragFader = false;                 // the line above the meters is dragged: the fader section's height
+    int faderHeight = 0, faderDragOrigin = 0, faderLive = 0, faderMaxLive = 0;   // live value, where the drag began, the current height, the most that fits
+    juce::Rectangle<int> faderHandleHit;
+    juce::Point<int> hoverPos{-1, -1};      // the pointer, for the hover cues drawn in paint
+    bool hot(const juce::Rectangle<int>& r) const { return !r.isEmpty() && r.contains(hoverPos); }
+    bool clickableAt(juce::Point<int> p) const;
     int ticks = 0;
     // Loudness match. One at a time: a plug-in, the monitor chain, or another endpoint's chain.
     bool matchOn = false;
