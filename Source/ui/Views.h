@@ -205,9 +205,12 @@ private:
     // Motion (docs/MOTION.md): value tweens toward a target, stepped by a 60 Hz timer that runs only while something moves.
     // With Reduce Motion on they jump to the target.
     struct Tween { float cur = 0.f, tgt = 0.f, inMs = 120.f, outMs = 90.f; };
-    std::map<juce::String, Tween> tweens;
-    float an(const juce::String& key, bool target, float inMs = 120.f, float outMs = 90.f);   // eased 0..1
-    float hv(const juce::Rectangle<int>& r) { return an("h" + r.toString(), hot(r), 100.f, 75.f); }
+    std::map<juce::int64, Tween> tweens;
+    static juce::int64 tweenKey(char tag, const juce::Rectangle<int>& r) {   // no string is built per paint
+        return (juce::int64(tag) << 56) ^ (juce::int64(r.getX()) << 40) ^ (juce::int64(r.getY()) << 24) ^ (juce::int64(r.getWidth()) << 12) ^ juce::int64(r.getHeight());
+    }
+    float an(juce::int64 key, bool target, float inMs = 120.f, float outMs = 90.f);   // eased 0..1
+    float hv(const juce::Rectangle<int>& r) { return an(tweenKey('h', r), hot(r), 100.f, 75.f); }
     void kickMotion();
     void stepMotion();
     struct MotionTimer : juce::Timer { std::function<void()> tick; void timerCallback() override { if (tick) tick(); } } motionTimer;

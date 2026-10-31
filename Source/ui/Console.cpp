@@ -18,7 +18,7 @@ using namespace pal;
 
 namespace {
 
-constexpr int kCompactH = 116, kLabelW = 110, kRowH = 40;
+constexpr int kCompactH = 118, kLabelW = 110, kRowH = 40;
 constexpr int kStripDesign = 143, kStripMin = 112, kStripMax = 280;
 // Everything in a strip except the fader section (header, route, chain, slots, latency, readout, keys), and the least that one keeps.
 constexpr int kStripFixedH = 371, kFaderMin = 140, kStripBottomH = 91;   // the readout and keys under the fader section
@@ -329,7 +329,7 @@ ConsoleView::ConsoleView(app::Core& c) : core(c) {
     nameEdit.setVisible(false);
 }
 
-float ConsoleView::an(const juce::String& key, bool target, float inMs, float outMs) {
+float ConsoleView::an(juce::int64 key, bool target, float inMs, float outMs) {
     auto& t = tweens[key];
     t.inMs = inMs;
     t.outMs = outMs;
@@ -718,7 +718,7 @@ void ConsoleView::paintContent(Graphics& g) {
         gap = 20;
         const int n = std::max(1, nIn + nOut);
         const int avail = width - right - addW - gap - addW;
-        const auto prefs = core.uiPrefs();
+        const auto& prefs = core.ui();
         const int saved = dragWidth && widthAll ? stripWidth : prefs.stripWidth;
         const int preferred = juce::jlimit(kStripMin, kStripMax, saved > 0 ? saved : kStripDesign);
         stripWs.assign(size_t(n), 0);
@@ -759,7 +759,7 @@ void ConsoleView::paintContent(Graphics& g) {
     };
     if (compact) {
         auto row = area.removeFromTop(kCompactH);
-        for (auto& c : cols) if (c.strip >= 0) stripEdges.push_back({c.strip, {c.x + c.w - 4, row.getY(), 9, row.getHeight()}});
+        for (auto& c : cols) if (c.strip >= 0) stripEdges.push_back({c.strip, {c.x + c.w - 5, row.getY(), 11, row.getHeight()}});
         for (auto& c : cols) {
             if (c.strip >= 0 && size_t(c.strip) < strips.size()) {
                 if (c.strip > 0) { g.setColour(panelLine); g.fillRect(c.x, row.getY(), 1, row.getHeight()); }
@@ -796,7 +796,7 @@ void ConsoleView::paintContent(Graphics& g) {
     for (auto& s : strips) longest = std::max(longest, int(s.slots.size()));
     const int minRows = std::max(1, longest + 1);
     faderMaxLive = std::max(0, rest - minRows * kSlotH);
-    const int prefH = dragFader ? faderHeight : core.uiPrefs().faderHeight;
+    const int prefH = dragFader ? faderHeight : core.ui().faderHeight;
     if (prefH > 0 && rest > kFaderMin) {
         const int want = juce::jlimit(kFaderMin, std::max(kFaderMin, faderMaxLive), prefH);
         const int rows = std::max(minRows, (rest - want) / kSlotH);
@@ -807,7 +807,7 @@ void ConsoleView::paintContent(Graphics& g) {
         faderLive = std::max(0, fillH);
     }
     const int stripH = area.getHeight();
-    for (auto& c : cols) if (c.strip >= 0) stripEdges.push_back({c.strip, {c.x + c.w - 4, area.getY(), 9, stripH}});
+    for (auto& c : cols) if (c.strip >= 0) stripEdges.push_back({c.strip, {c.x + c.w - 5, area.getY(), 11, stripH}});
     // The section is anchored to the bottom of the window (under it: readout and keys). Its top edge is the handle.
     if (!cols.empty() && faderLive > 0) {
         const int hx = 0, hr = cols.back().x + cols.back().w;
@@ -925,7 +925,7 @@ void ConsoleView::paintStrip(Graphics& g, Strip& s, juce::Rectangle<int> r) {
         h.removeFromTop(7);   // name row, gap and second row sit exactly where the compact strip has them
         const auto lampR = juce::Rectangle<float>(float(top.getX()), float(top.getCentreY() - 4), 8.f, 8.f);
         s.lampHit = lampR.toNearestInt().expanded(8);
-        const float mt = an("mute" + s.name, s.muted, 150.f, 110.f);
+        const float mt = an(s.name.hashCode64() ^ 0x6d757465, s.muted, 150.f, 110.f);
         if (s.muted || mt > 0.f) lamp(g, lampR, green.interpolatedWith(faint, mt), mt < 0.5f);
         else if (s.altered) lamp(g, lampR, altered, true, true);
         else if (bypassed && !core.bypass()) lamp(g, lampR, bypass, false);
@@ -1002,7 +1002,7 @@ void ConsoleView::paintStrip(Graphics& g, Strip& s, juce::Rectangle<int> r) {
             row.removeFromLeft(7);
             if (v.failed) icon(g, kReload, mark.withSizeKeepingCentre(13, 13).toFloat(), danger, 2.f);
             else if (v.active && !bypassed) icon(g, kCheck, mark.withSizeKeepingCentre(12, 12).toFloat(), accent, 2.4f);
-            s.checks.push_back({v.id, mark.withHeight(kSlotH)});
+            s.checks.push_back({v.id, juce::Rectangle<int>(rowFull.getX(), rowFull.getY(), 30, kSlotH)});   // at least 24 px wide
             if (rowHot) {
                 const double ms = 1000.0 * v.latency / slotRate;
                 const String lt = num(ms, ms < 10.0 ? 2 : 1);
@@ -1099,7 +1099,7 @@ void ConsoleView::paintStrip(Graphics& g, Strip& s, juce::Rectangle<int> r) {
         s.fader = s.hasFader ? faderCol : juce::Rectangle<int>();
     }
     auto key = [&](juce::Rectangle<int> k, const char* t, bool lit, juce::Colour on, juce::Colour onText) {
-        const float h = hv(k), m = an("k" + k.toString(), lit, 150.f, 110.f);   // hover, and the on/off state fading
+        const float h = hv(k), m = an(tweenKey('k', k), lit, 150.f, 110.f);   // hover, and the on/off state fading
         g.setColour(control.withAlpha(h * (1.f - m)));
         g.fillRoundedRectangle(k.toFloat(), 4.f);
         g.setColour(on.withAlpha(m));
@@ -1197,9 +1197,9 @@ void ConsoleView::paintCompact(Graphics& g, Strip& s, juce::Rectangle<int> r, bo
         g.fillRect(meter.withWidth(int(float(meter.getWidth()) * meterPos(lin))));
     }
     c.removeFromTop(7);
-    auto keys = c.removeFromTop(22);
+    auto keys = c.removeFromTop(24);   // 24 px: the smallest comfortable target
     auto key = [&](juce::Rectangle<int> k, const char* t, bool lit, juce::Colour on, juce::Colour onText) {
-        const float h = hv(k), m = an("k" + k.toString(), lit, 150.f, 110.f);
+        const float h = hv(k), m = an(tweenKey('k', k), lit, 150.f, 110.f);
         g.setColour(control.withAlpha(h * (1.f - m)));
         g.fillRoundedRectangle(k.toFloat(), 4.f);
         g.setColour(on.withAlpha(m));
@@ -1303,7 +1303,7 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
     {
         auto row = area.removeFromTop(44).withHeight(28);
         auto button = [&](juce::Rectangle<int> b, const String& t, bool lit, juce::Colour on, juce::Colour onText, bool square) {
-            const float h = hv(b), m = an("d" + b.toString(), lit, 150.f, 110.f);
+            const float h = hv(b), m = an(tweenKey('d', b), lit, 150.f, 110.f);
             g.setColour(control.withAlpha(h * (1.f - m)));
             g.fillRoundedRectangle(b.toFloat(), 4.f);
             g.setColour(on.interpolatedWith(on.brighter(0.12f), h).withAlpha(m));
@@ -1461,7 +1461,7 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
                     g.drawText(t, b, juce::Justification::centred);
                 };
                 key(mute, "M", a.muted);
-                if (core.uiPrefs().appLevel) {
+                if (core.ui().appLevel) {
                     app::AppPeak lv;
                     if (auto it = appLevels.find(a.key); it != appLevels.end()) lv = it->second;
                     stereoBars(g, juce::Rectangle<int>(fader.getX(), y + 28, fader.getWidth(), 8), a.muted ? 0.f : lv.l, a.muted ? 0.f : lv.r);
@@ -2022,7 +2022,7 @@ void ConsoleView::paintMini(Graphics& g) {
                 g.setFont(fonts::mono(11.f));
                 g.setColour(text);
                 g.drawText(dbText(a.muted ? -100.f : a.gainDb), right - 48, row.getY() + 2, 48, 22, juce::Justification::centredRight);
-                if (core.uiPrefs().appLevel) {
+                if (core.ui().appLevel) {
                     app::AppPeak lv;
                     if (auto it = appLevels.find(a.key); it != appLevels.end()) lv = it->second;
                     stereoBars(g, juce::Rectangle<int>(fader.getX(), row.getY() + 24, fader.getWidth(), 8), a.muted ? 0.f : lv.l, a.muted ? 0.f : lv.r);
@@ -2182,8 +2182,7 @@ void ConsoleView::openDrawer(int strip) {
         if (renaming || nameEdit.isVisible()) cancelRename();
         else wantRename = -1;
         if (open >= 0 && !reduceMotion && !preview && isShowing()) {   // keep a picture of the drawer view to fade it out
-            const float scale = float(juce::Desktop::getInstance().getDisplays().getDisplayForRect(getScreenBounds())->scale);
-            closeShot = createComponentSnapshot(getLocalBounds(), false, scale);
+            closeShot = createComponentSnapshot(getLocalBounds(), false, 1.0f);   // 1x is plenty for a 150 ms fade-out
             closeStartMs = juce::Time::getMillisecondCounterHiRes();
             kickMotion();
         }

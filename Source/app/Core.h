@@ -236,7 +236,8 @@ public:
     static constexpr float kAppMinDb = -60.f, kAppMaxDb = 12.f;
 
     // ---- interface preferences
-    UiPrefs uiPrefs() const { return ui_; }
+    UiPrefs uiPrefs() const { return ui_; }          // a copy, to change and hand back
+    const UiPrefs& ui() const { return ui_; }        // for reading while painting: no copy (UI thread only)
     void setUiPrefs(const UiPrefs& p);   // also applies the language at once
 
     // ---- what Shortcuts actions call (message thread). Return false when there is nothing to do it to.
