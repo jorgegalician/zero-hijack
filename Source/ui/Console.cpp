@@ -1574,7 +1574,7 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
                 g.drawText(nm, plugX, y, nw + 2, kRowH, juce::Justification::centredLeft);
                 drawerNames.push_back({v.id, {plugX, y, nw, kRowH}});
                 g.setFont(fonts::sans(12.f));
-                g.setColour(faint);
+                g.setColour(rowHot ? dim : faint);   // `faint` is 4.3:1 on the hover fill
                 String fmt = u8(v.format);
                 if (fmt == "AudioUnit") fmt = "AU";
                 String sub = u8(v.maker) + u8(" · ") + fmt;
@@ -1586,7 +1586,7 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
                 g.setColour(text);
                 g.drawText(num(ms, ms < 10.0 ? 2 : 1), msX, y, kMsW, kRowH, juce::Justification::centredRight);
                 g.setFont(fonts::mono(12.f));
-                g.setColour(faint);
+                g.setColour(rowHot ? dim : faint);
                 g.drawText(String(v.latency), smpX, y, kSmpW, kRowH, juce::Justification::centredRight);
                 if (v.failed) icon(g, kTrash, juce::Rectangle<float>(float(right - 22), float(y + 13), 14.f, 14.f), danger, 1.8f);
                 else if (rowHot) {
@@ -1739,7 +1739,7 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
             g.drawText(nm, x + 28, y, nw + 2, kRowH, juce::Justification::centredLeft);
             drawerNames.push_back({v.id, {x + 28, y, nw, kRowH}});
             g.setFont(fonts::sans(12.f));
-            g.setColour(faint);
+            g.setColour(rowHot ? dim : faint);
             String fmt = u8(v.format);
             if (fmt == "AudioUnit") fmt = "AU";
             String sub = u8(v.maker) + u8(" · ") + fmt;
@@ -1751,7 +1751,7 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
             g.setColour(text);
             g.drawText(num(ms, ms < 10.0 ? 2 : 1), msX, y, kMsW, kRowH, juce::Justification::centredRight);
             g.setFont(fonts::mono(12.f));
-            g.setColour(faint);
+            g.setColour(rowHot ? dim : faint);
             g.drawText(String(v.latency), smpX, y, kSmpW, kRowH, juce::Justification::centredRight);
             if (v.failed) icon(g, kTrash, juce::Rectangle<float>(float(right - 22), float(y + 13), 14.f, 14.f), danger, 1.8f);
             else if (rowHot) {
