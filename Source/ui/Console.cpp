@@ -28,9 +28,24 @@ constexpr const char* kTrash = "M4 7h16M10 11v6M14 11v6M5 7l1 13h12l1-13M9 7V4h6
 constexpr const char* kReload = "M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7";
 
 float toDb(float lin) { return lin > 1e-6f ? 20.f * std::log10(lin) : -100.f; }
-// Fader position 0..1 over -60..+6 dB.
-float faderPos(float db) { return juce::jlimit(0.f, 1.f, (db + 60.f) / 66.f); }
-float faderDb(float pos) { return pos <= 0.001f ? -100.f : -60.f + 66.f * pos; }
+// The fader law, the same for every dB fader. 0 dB sits at `u` (0..1 along the fader). Above it the travel is linear; below it
+// the cut follows (fraction of the range)^1.77, so the first decibels under zero get most of the room and the deep cut is squeezed.
+constexpr float kFaderCurve = 1.77f;
+float curvePos(float db, float minDb, float maxDb, float u) {
+    if (db >= 0.f) return u + (1.f - u) * std::min(1.f, db / maxDb);
+    return u * std::pow(std::max(0.f, (db - minDb) / -minDb), kFaderCurve);
+}
+float curveDb(float pos, float minDb, float maxDb, float u) {
+    pos = juce::jlimit(0.f, 1.f, pos);
+    if (pos >= u) return maxDb * (pos - u) / (1.f - u);
+    return minDb + -minDb * std::pow(pos / u, 1.f / kFaderCurve);
+}
+// -60..+6 dB with 0 dB at 91 %: the sends and the drawer's volume. The bottom of the travel is off.
+float faderPos(float db) { return juce::jlimit(0.f, 1.f, curvePos(db, -60.f, 6.f, 60.f / 66.f)); }
+float faderDb(float pos) { return pos <= 0.001f ? -100.f : curveDb(pos, -60.f, 6.f, 60.f / 66.f); }
+// -60..+12 dB with 0 dB at 83 %: the per-app faders.
+float appFaderPos(float db) { return juce::jlimit(0.f, 1.f, curvePos(db, -60.f, 12.f, 60.f / 72.f)); }
+float appFaderDb(float pos) { return curveDb(pos, -60.f, 12.f, 60.f / 72.f); }
 
 juce::String routeKey(const String& input, const String& dest) { return "route:" + input + "\t" + dest; }
 bool splitRoute(const String& key, String& input, String& dest) {
@@ -71,7 +86,7 @@ void faderMarks(Graphics& g, float minDb, float maxDb, const std::function<void(
 void hFader(Graphics& g, juce::Rectangle<int> r, float pos, juce::Colour ink, float minDb = -60.f, float maxDb = 6.f, bool labels = false) {
     auto track = r.withSizeKeepingCentre(r.getWidth(), 1);
     faderMarks(g, minDb, maxDb, [&](float db, bool unity) {   // above the track, so a meter under the fader keeps its room
-        const int mx = track.getX() + int(float(track.getWidth()) * (db - minDb) / (maxDb - minDb));
+        const int mx = track.getX() + int(float(track.getWidth()) * curvePos(db, minDb, maxDb, -minDb / (maxDb - minDb)));
         g.setColour(unity ? faint.withAlpha(0.7f) : fainter.withAlpha(0.7f));
         const int h = unity ? 5 : 3;
         g.fillRect(mx, track.getY() - 8 - h, 1, h);
@@ -138,20 +153,15 @@ float ConsoleView::unityPos() const {
     return juce::jlimit(0.05f, 0.95f, float(0 - floorDb) / float(topDb - floorDb));
 }
 
-// Below 0 dB the fader runs from -60 to the meter's 0 dB mark; above, from there to +6. At the default meter range this is the
-// plain linear fader, and at any other range the two zeros still coincide.
+// 0 dB sits where the meter's 0 dB mark is, whatever the meter range; below it the cut follows the fader law (curvePos).
 float ConsoleView::stripFaderPos(float db) const {
-    const float u = unityPos();
     if (db <= -60.f) return 0.f;
-    if (db <= 0.f) return u * ((db + 60.f) / 60.f);
-    return u + (1.f - u) * (std::min(db, 6.f) / 6.f);
+    return curvePos(db, -60.f, 6.f, unityPos());
 }
 
 float ConsoleView::stripFaderDb(float pos) const {
-    const float u = unityPos();
     if (pos <= 0.001f) return -100.f;
-    if (pos <= u) return -60.f + 60.f * pos / u;
-    return 6.f * (pos - u) / (1.f - u);
+    return curveDb(pos, -60.f, 6.f, unityPos());
 }
 
 float ConsoleView::meterPos(float lin) const {
@@ -1638,7 +1648,7 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
                 const int faderX = std::max(nameEnd + 16, x + 192);
                 const auto fader = juce::Rectangle<int>(faderX, ry + 10, 200, 14);
                 appFaders.push_back({a.key, fader});
-                const float pos = juce::jlimit(0.f, 1.f, ((a.muted ? app::Core::kAppMinDb : a.gainDb) - app::Core::kAppMinDb) / (app::Core::kAppMaxDb - app::Core::kAppMinDb));
+                const float pos = appFaderPos(a.muted ? app::Core::kAppMinDb : a.gainDb);
                 hFader(g, fader, pos, text, app::Core::kAppMinDb, app::Core::kAppMaxDb, true);
                 g.setFont(fonts::mono(13.f));
                 g.setColour(text);
@@ -2212,7 +2222,7 @@ void ConsoleView::paintMini(Graphics& g) {
                 g.drawText(nm, x0 + 26, row.getY() + 2, 82, 22, juce::Justification::centredLeft, true);
                 const auto fader = juce::Rectangle<int>(x0 + 116, row.getY() + 6, std::max(40, right - 48 - 8 - (x0 + 116)), 14);
                 appFaders.push_back({a.key, fader});
-                const float pos = juce::jlimit(0.f, 1.f, ((a.muted ? app::Core::kAppMinDb : a.gainDb) - app::Core::kAppMinDb) / (app::Core::kAppMaxDb - app::Core::kAppMinDb));
+                const float pos = appFaderPos(a.muted ? app::Core::kAppMinDb : a.gainDb);
                 hFader(g, fader, pos, text, app::Core::kAppMinDb, app::Core::kAppMaxDb);
                 g.setFont(fonts::mono(11.f));
                 g.setColour(text);
@@ -2705,7 +2715,7 @@ void ConsoleView::mouseDrag(const juce::MouseEvent& e) {
         for (auto& [key, r] : appFaders)
             if (key == dragApp) {
                 const float pos = juce::jlimit(0.f, 1.f, float(e.getPosition().x - r.getX()) / float(std::max(1, r.getWidth() - 2)));
-                const float db = snapUnity(app::Core::kAppMinDb + pos * (app::Core::kAppMaxDb - app::Core::kAppMinDb), e.mods);
+                const float db = snapUnity(appFaderDb(pos), e.mods);
                 for (auto& a : core.appRows()) if (a.key == key && a.muted) core.setAppMuted(key, false);
                 core.setAppGainLive(key, db);
                 repaint();
