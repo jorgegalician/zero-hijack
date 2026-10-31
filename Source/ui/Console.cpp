@@ -22,7 +22,7 @@ constexpr int kCompactH = 118, kLabelW = 110, kRowH = 40;
 constexpr int kStripDesign = 143, kStripMin = 112, kStripMax = 280;
 // Everything in a strip except the fader section (header, route, chain, slots, latency, readout, keys), and the least that one keeps.
 constexpr int kStripFixedH = 371, kFaderMin = 140, kStripBottomH = 91;   // the readout and keys under the fader section
-constexpr int kHeaderH = 44, kFooterH = 26, kSlotH = 28, kSlots = 4, kMiniMargin = 22;
+constexpr int kHeaderH = 44, kFooterH = 38, kSlotH = 28, kSlots = 4, kMiniMargin = 22;
 constexpr const char* kCheck = "M5 12.5l4.5 4.5L19 7.5";
 constexpr const char* kTrash = "M4 7h16M10 11v6M14 11v6M5 7l1 13h12l1-13M9 7V4h6v3";
 constexpr const char* kReload = "M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7";
@@ -302,6 +302,7 @@ void ConsoleView::collectA11y(std::vector<A11ySpec>& out) {
     };
     add(tr("a11y_scene") + ": " + (core.currentScene().isNotEmpty() ? core.currentScene() : tr("no_scene_6b0f")), 0, scenePicker);
     add(tr("bypass_0a5c"), 1, bypassButton, core.bypass());
+    add(tr("matrix_title"), 0, matrixButton);
     add(tr("settings_257f"), 0, settingsButton);
     for (auto& s : strips) {
         const String who = s.name;
@@ -1064,6 +1065,9 @@ void ConsoleView::paintHeader(Graphics& g, juce::Rectangle<int> r) {
     const int clusterLeft = r.getRight() - (bypassW + 8 + 28);
     settingsButton = juce::Rectangle<int>(clusterLeft + bypassW + 8, r.getY(), 28, r.getHeight()).withSizeKeepingCentre(28, 28);
     bypassButton = juce::Rectangle<int>(clusterLeft, r.getY(), bypassW, r.getHeight()).withSizeKeepingCentre(bypassW, bypassed ? 24 : 28);
+    // The routing matrix opens from the button just left of Bypass.
+    matrixButton = juce::Rectangle<int>(clusterLeft - 8 - 28, r.getY(), 28, r.getHeight()).withSizeKeepingCentre(28, 28);
+    const int sceneRight = matrixButton.getX();
     // Scene picker sits to the right, before the two buttons. A long scene name gives way while a notice is up.
     const String scene = core.currentScene().isNotEmpty() ? core.currentScene() : tr("no_scene_6b0f");
     g.setFont(fonts::sans(14.f, 600));
@@ -1071,7 +1075,7 @@ void ConsoleView::paintHeader(Graphics& g, juce::Rectangle<int> r) {
     const int sw = textWidth(g.getCurrentFont(), scene);
     int sceneW = 16 + sw + 22;
     if (notice) sceneW = std::min(sceneW, 180);
-    const int sceneX = clusterLeft - 8 - sceneW;
+    const int sceneX = sceneRight - 8 - sceneW;
     scenePicker = {sceneX, r.getY(), sceneW, r.getHeight()};
     { const float t = hv(scenePicker); g.setColour(control.withAlpha(t)); g.fillRoundedRectangle(scenePicker.reduced(0, 6).toFloat(), 4.f); g.setColour((core.currentScene().isNotEmpty() ? text : faint).interpolatedWith(text, t)); }
     g.drawText(scene, sceneX + 8, r.getY(), std::max(0, sceneW - 28), r.getHeight(), juce::Justification::centredRight, true);
@@ -1096,6 +1100,14 @@ void ConsoleView::paintHeader(Graphics& g, juce::Rectangle<int> r) {
         g.setColour(ctlEdge.interpolatedWith(ctlEdge.brighter(0.2f), t));
         g.drawRoundedRectangle(settingsButton.toFloat().reduced(0.5f), 4.f, 1.f);
         icon(g, icons::sliders, settingsButton.reduced(6).toFloat(), dim.interpolatedWith(text, t), 1.8f);
+    }
+    {
+        const float t = hv(matrixButton);
+        g.setColour(control.withAlpha(t));
+        g.fillRoundedRectangle(matrixButton.toFloat(), 4.f);
+        g.setColour(ctlEdge.interpolatedWith(ctlEdge.brighter(0.2f), t));
+        g.drawRoundedRectangle(matrixButton.toFloat().reduced(0.5f), 4.f, 1.f);
+        icon(g, icons::matrix, matrixButton.reduced(7).toFloat(), dim.interpolatedWith(text, t), 1.6f);
     }
     if (bypassed) {
         g.setColour(bypass.interpolatedWith(bypass.brighter(0.15f), hv(bypassButton)));
@@ -1340,6 +1352,7 @@ void ConsoleView::paintStrip(Graphics& g, Strip& s, juce::Rectangle<int> r) {
 void ConsoleView::paintFooter(Graphics& g, juce::Rectangle<int> r) {
     g.setColour(panelLine);
     g.fillRect(r.removeFromTop(1));
+    r.removeFromBottom(11);   // the readouts sit in the upper part, with room under them
     const auto info = core.deviceInfo();
     const uint64_t dropouts = preview ? 0 : core.engine().health().late.load();
     // The rate and the buffer open the buffer sizes; the dropout count resets itself. Both are dotted like the latencies.
@@ -2184,6 +2197,7 @@ void ConsoleView::paintMini(Graphics& g) {
         auto h = r.removeFromTop(kHeaderH).reduced(kMiniMargin, 0);
         const bool bypassed = core.bypass();
         settingsButton = {};
+        matrixButton = {};
         if (bypassed) {
             g.setFont(fonts::sans(13.f, 600));
             const int w = textWidth(g.getCurrentFont(), tr("bypassed_4d19")) + 20;
@@ -2530,6 +2544,7 @@ void ConsoleView::mouseDown(const juce::MouseEvent& e) {
     if (bypassButton.contains(p)) { core.setBypass(!core.bypass()); rebuild(); return; }
     if (backToFull.contains(p)) { core.toggleMonitor("off"); rebuild(); return; }
     if (settingsButton.contains(p)) { if (onSettings) onSettings(); return; }
+    if (matrixButton.contains(p)) { if (onMatrix) onMatrix(); return; }
     if (scenePicker.contains(p)) { showSceneMenu(); return; }
     if (const int at = latencyAt(p); at >= 0) {
         if (onLatency) onLatency(localAreaToGlobal(open >= 0 ? drawerLatency : strips[size_t(at)].latency), strips[size_t(at)].slots, strips[size_t(at)].latencyParts, true);
@@ -2919,7 +2934,7 @@ void ConsoleView::growWindowFor(int stripsTotal) {
 
 // Everything a click does, so the pointer says so before the click.
 bool ConsoleView::clickableAt(juce::Point<int> p) const {
-    for (auto* r : {&bypassButton, &settingsButton, &scenePicker, &addInput, &addOutput, &drawerMute, &drawerBypass, &drawerRemove,
+    for (auto* r : {&bypassButton, &settingsButton, &matrixButton, &scenePicker, &addInput, &addOutput, &drawerMute, &drawerBypass, &drawerRemove,
                     &drawerAdd, &drawerClose, &sourceHit, &backToFull})
         if (r->contains(p)) return true;
     for (auto& [k, r] : routeConnects) if (r.contains(p)) return true;

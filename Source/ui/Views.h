@@ -90,6 +90,7 @@ public:
     explicit ConsoleView(app::Core& c);
     ~ConsoleView() override;
     std::function<void()> onSettings;
+    std::function<void()> onMatrix;                                 // the routing matrix window
     std::function<void(int strip)> onOpen;                          // a strip's header was clicked: open its drawer
     std::function<void(const juce::String& owner)> onAddPlugin;    // the strip's + : add to that chain
     bool preview = false;                                           // offline render: demo levels
@@ -156,7 +157,7 @@ private:
 
     app::Core& core;
     std::vector<Strip> strips;
-    juce::Rectangle<int> scenePicker, bypassButton, settingsButton, addInput, addOutput;
+    juce::Rectangle<int> scenePicker, bypassButton, settingsButton, matrixButton, addInput, addOutput;
     int dragStrip = -1;
     int open = -1;   // strip whose drawer is open
     juce::Rectangle<int> backToFull, drawerLatency, drawerFader, volumeKeys, routeHelp, toMicRow, toMixRow, drawerTitle, footerHit, dropoutsHit, drawerReadout;

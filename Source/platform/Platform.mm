@@ -343,15 +343,50 @@ void setReopenHandler(std::function<void()> handler) {
     });
 }
 
-void styleWindow(void* nativeView, unsigned argb) {
+// The three window buttons, centred in a title strip `barH` tall and `left` points from the edge. The title bar view is made as
+// tall as the strip, so the buttons can sit in its middle.
+static void placeWindowButtons(NSWindow* w, CGFloat barH, CGFloat left) {
+    NSButton* close = [w standardWindowButton:NSWindowCloseButton];
+    NSButton* mini = [w standardWindowButton:NSWindowMiniaturizeButton];
+    NSButton* zoom = [w standardWindowButton:NSWindowZoomButton];
+    NSView* bar = close.superview;
+    NSView* container = bar.superview;
+    NSView* host = container.superview;
+    if (!close || !mini || !zoom || !bar || !container || !host) return;
+    container.frame = NSMakeRect(0, NSHeight(host.frame) - barH, NSWidth(host.frame), barH);
+    bar.frame = container.bounds;
+    const CGFloat gap = 20.0;
+    const CGFloat y = (barH - NSHeight(close.frame)) / 2.0;
+    int i = 0;
+    for (NSButton* b in @[close, mini, zoom]) {
+        [b setFrameOrigin:NSMakePoint(left + gap * i, y)];
+        ++i;
+    }
+}
+
+static char kButtonsInstalled;
+
+void styleWindow(void* nativeView, unsigned argb, int barHeight) {
     NSView* view = static_cast<NSView*>(nativeView);
     NSWindow* w = view.window;
     if (!w) return;
+    const CGFloat barH = barHeight, left = 18.0;
+    if (!objc_getAssociatedObject(w, &kButtonsInstalled)) {
+        objc_setAssociatedObject(w, &kButtonsInstalled, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        // The system lays its buttons out again when the window is resized or leaves full screen: put them back.
+        __unsafe_unretained NSWindow* ww = w;
+        for (NSString* name in @[NSWindowDidResizeNotification, NSWindowDidExitFullScreenNotification, NSWindowDidEnterFullScreenNotification]) {
+            [[NSNotificationCenter defaultCenter] addObserverForName:name object:w queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification*) {
+                placeWindowButtons(ww, barH, left);
+            }];
+        }
+    }
     w.titlebarAppearsTransparent = YES;
     w.titleVisibility = NSWindowTitleHidden;
     w.styleMask |= NSWindowStyleMaskFullSizeContentView;
     w.backgroundColor = [NSColor colorWithSRGBRed:((argb >> 16) & 0xff) / 255.0 green:((argb >> 8) & 0xff) / 255.0 blue:(argb & 0xff) / 255.0 alpha:1.0];
     w.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];   // the app is dark only
+    placeWindowButtons(w, barH, left);
 }
 
 void dragWindow(void* nativeView, bool doubleClick) {

@@ -77,6 +77,7 @@ inline constexpr const char* star = "m12 3 2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.
 inline constexpr const char* speaker = "M11 5 6 9H3v6h3l5 4V5zM15.5 8.5a5 5 0 0 1 0 7";
 inline constexpr const char* speakerOff = "M11 5 6 9H3v6h3l5 4V5zM16 9l5 6M21 9l-5 6";
 inline constexpr const char* power = "M12 3v8M6.3 7.5a8 8 0 1 0 11.4 0";
+inline constexpr const char* matrix = "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z";
 inline constexpr const char* sliders = "M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M14 6a2 2 0 1 0 4 0a2 2 0 1 0-4 0M8 12a2 2 0 1 0 4 0a2 2 0 1 0-4 0M16 18a2 2 0 1 0 4 0a2 2 0 1 0-4 0";
 inline constexpr const char* info = "M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18M12 11v5M12 8h.01";
 inline constexpr const char* more = "M5 12h.01M12 12h.01M19 12h.01";

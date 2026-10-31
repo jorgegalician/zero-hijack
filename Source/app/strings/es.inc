@@ -23,6 +23,8 @@
 {"scene_none_yet", "Aún no hay escenas guardadas"},
 {"scene_exists", "Ya hay una escena con ese nombre."},
 {"delete_btn", "Eliminar"},
+{"matrix_title", "Rutas"},
+{"matrix_na", "No enrutable"},
 {"a11y_read_margin", "Margen extra de lectura"},
 {"a_new_version_is_available_523b", "Hay una versión nueva: "},
 {"a_new_version_of_zero_01af", "Hay una versión nueva de Zero Hijack: "},

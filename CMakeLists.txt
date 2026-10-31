@@ -125,7 +125,7 @@ target_sources(ZeroHijackApp PRIVATE
     Source/engine/Chain.cpp Source/engine/Engine.cpp
     Source/hosting/PluginHost.cpp Source/plugins/BuiltIn.cpp Source/plugins/eq/EqPlugin.cpp
     Source/platform/Platform.mm Source/platform/StatusItem.mm
-    Source/ui/MainView.cpp Source/ui/Console.cpp Source/ui/Setup.cpp Source/ui/Settings.cpp Source/ui/Browser.cpp Source/ui/Tray.cpp Source/ui/Look.cpp)
+    Source/ui/MainView.cpp Source/ui/Console.cpp Source/ui/Setup.cpp Source/ui/Settings.cpp Source/ui/Matrix.cpp Source/ui/Browser.cpp Source/ui/Tray.cpp Source/ui/Look.cpp)
 target_include_directories(ZeroHijackApp PRIVATE Source)
 target_compile_definitions(ZeroHijackApp PRIVATE
     JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0

@@ -862,7 +862,7 @@ void SettingsWindow::show(int page) {
     if (auto* s = dynamic_cast<SettingsContent*>(getContentComponent())) s->select(page >= 0 ? page : s->currentPage());
     if (!isOnDesktop()) addToDesktop(getDesktopWindowStyleFlags());
     setVisible(true);
-    platform::styleWindow(getPeer() ? getPeer()->getNativeHandle() : nullptr, pal::bg.getARGB());
+    platform::styleWindow(getPeer() ? getPeer()->getNativeHandle() : nullptr, pal::bg.getARGB(), 38);   // the title strip of the pages
     toFront(true);
     juce::Process::makeForegroundProcess();
 }

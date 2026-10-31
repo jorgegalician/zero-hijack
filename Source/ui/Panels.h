@@ -41,6 +41,15 @@ public:
     void snapshot(const juce::File& dir);   // every page to PNG (offline preview)
 };
 
+// Every route of the app as a matrix: inputs down the side, outputs across the top.
+class MatrixWindow : public juce::DocumentWindow {
+public:
+    explicit MatrixWindow(app::Core& c);
+    void closeButtonPressed() override { releaseWindow(*this); }
+    void show();
+    void snapshot(const juce::File& dir);
+};
+
 class MainWindow : public juce::DocumentWindow {
 public:
     explicit MainWindow(app::Core& c);
@@ -51,12 +60,14 @@ public:
     void show();
     void showSettings(int page = -1);
     void showAbout();
+    void showMatrix();
     void snapshot(const juce::File& dir);   // offline preview: every view of the app to PNG files in `dir`
 
 private:
     app::Core& core;
     std::unique_ptr<SettingsWindow> settings;
     std::unique_ptr<AboutWindow> about;
+    std::unique_ptr<MatrixWindow> matrix;
 };
 
 // Menu-bar item and its panel: status, bypass, chains, plugins, pinned apps and listening.

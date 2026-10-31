@@ -351,6 +351,7 @@ public:
         addAndMakeVisible(console);
         console.headerInset = 84;   // the window's own buttons sit in the console's header
         console.onSettings = [this] { if (onSettings) onSettings(-1); };
+        console.onMatrix = [this] { if (onMatrix) onMatrix(); };
         console.onAddPlugin = [this](const String& owner) {
             // Into that endpoint's chain, at the end; the main output's chain has no owner key.
             openBrowser(-1, owner == "system" ? String() : owner, {});
@@ -413,6 +414,7 @@ public:
     }
 
     std::function<void(int)> onSettings;
+    std::function<void()> onMatrix;
     std::unique_ptr<SetupSheet> setup;
 
     void openBrowser(int after, const String& appKey = {}, const String& appName = {}) {
@@ -551,6 +553,7 @@ MainWindow::MainWindow(app::Core& c) : juce::DocumentWindow("Zero Hijack", bg, j
     setUsingNativeTitleBar(true);
     auto* content = new MainComponent(c);
     content->onSettings = [this](int page) { showSettings(page); };
+    content->onMatrix = [this] { showMatrix(); };
     setContentOwned(content, true);
     setResizable(true, false);
     // Sized from the screen it opens on: 1240x900 does not fit a 1280x800 display.
@@ -578,6 +581,11 @@ void MainWindow::show() {
 void MainWindow::showSettings(int page) {
     if (!settings) settings = std::make_unique<SettingsWindow>(core);
     settings->show(page);
+}
+
+void MainWindow::showMatrix() {
+    if (!matrix) matrix = std::make_unique<MatrixWindow>(core);
+    matrix->show();
 }
 
 void MainWindow::showAbout() {
@@ -656,6 +664,8 @@ void MainWindow::snapshot(const juce::File& dir) {
     m->browser.reset();
     showSettings(SettingsWindow::General);
     settings->snapshot(dir);
+    matrix = std::make_unique<MatrixWindow>(core);
+    matrix->snapshot(dir);
     showAbout();
     if (auto* a = about->getContentComponent()) write(*a, "4b-about");
     Tray::snapshot(core, dir.getChildFile("4-menubar.png"));

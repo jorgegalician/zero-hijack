@@ -73,7 +73,9 @@ void setReopenHandler(std::function<void()> handler);
 bool systemIsShuttingDown();
 
 // Window chrome of the design: the title bar is transparent and the content (which draws its own title) extends under it.
-void styleWindow(void* nativeView, unsigned backgroundARGB);
+// `barHeight`: the app's own title strip at the top of the window, in points. The close, minimise and zoom buttons are moved to
+// sit in the middle of it and start at the same left margin as the content (the system puts them 7 pt from the corner).
+void styleWindow(void* nativeView, unsigned backgroundARGB, int barHeight = 44);
 
 // Lets the window be moved from content that stands in for its title bar: call on mouse down there.
 // A double click zooms the window, as the native title bar does.

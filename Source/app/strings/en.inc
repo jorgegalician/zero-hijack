@@ -23,6 +23,8 @@
 {"scene_none_yet", "No saved scenes yet"},
 {"scene_exists", "A scene with that name already exists."},
 {"delete_btn", "Delete"},
+{"matrix_title", "Routing"},
+{"matrix_na", "Not routable"},
 {"a11y_read_margin", "Extra read margin"},
 {"a_new_version_is_available_523b", "A new version is available: "},
 {"a_new_version_of_zero_01af", "A new version of Zero Hijack is available: "},
