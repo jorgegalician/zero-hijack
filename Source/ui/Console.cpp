@@ -59,8 +59,23 @@ void dots(Graphics& g, int x, int y, int w, juce::Colour c) {
 }
 
 // Horizontal send fader: a 1 px track, a 3 px fill from the left, a 2 px handle.
-void hFader(Graphics& g, juce::Rectangle<int> r, float pos, juce::Colour ink) {
+// Hairline marks every 12 dB, with 0 dB a little longer: the scale is felt more than read.
+void faderMarks(Graphics& g, float minDb, float maxDb, const std::function<void(float db, bool unity)>& mark) {
+    for (float db = std::ceil(minDb / 12.f) * 12.f; db < maxDb - 0.01f; db += 12.f) {
+        if (db <= minDb + 0.01f) continue;
+        mark(db, std::abs(db) < 0.01f);
+    }
+    (void) g;
+}
+
+void hFader(Graphics& g, juce::Rectangle<int> r, float pos, juce::Colour ink, float minDb = -60.f, float maxDb = 6.f) {
     auto track = r.withSizeKeepingCentre(r.getWidth(), 1);
+    faderMarks(g, minDb, maxDb, [&](float db, bool unity) {   // above the track, so a meter under the fader keeps its room
+        const int mx = track.getX() + int(float(track.getWidth()) * (db - minDb) / (maxDb - minDb));
+        g.setColour(unity ? faint.withAlpha(0.7f) : fainter.withAlpha(0.7f));
+        const int h = unity ? 5 : 3;
+        g.fillRect(mx, track.getY() - 8 - h, 1, h);
+    });
     g.setColour(line);
     g.fillRect(track);
     const int x = track.getX() + int(float(track.getWidth()) * juce::jlimit(0.f, 1.f, pos));
@@ -1219,6 +1234,12 @@ void ConsoleView::paintStrip(Graphics& g, Strip& s, juce::Rectangle<int> r) {
             }
         }
         auto track = faderCol.withTrimmedLeft(9).withWidth(1);
+        faderMarks(g, -60.f, 6.f, [&](float db, bool unity) {   // to the right of the track; the handle covers them where it sits
+            const int my = track.getBottom() - int(float(track.getHeight()) * faderPos(db));
+            g.setColour(unity ? faint.withAlpha(0.7f) : fainter.withAlpha(0.7f));
+            const int w = unity ? 6 : 3;
+            g.fillRect(track.getX() + 5, my, w, 1);
+        });
         g.setColour(line);
         g.fillRect(track);
         const float pos = faderPos(s.hasFader ? s.volumeDb : 0.f);
@@ -1576,7 +1597,7 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
                 const auto fader = juce::Rectangle<int>(faderX, y + 10, 200, 14);
                 appFaders.push_back({a.key, fader});
                 const float pos = juce::jlimit(0.f, 1.f, ((a.muted ? app::Core::kAppMinDb : a.gainDb) - app::Core::kAppMinDb) / (app::Core::kAppMaxDb - app::Core::kAppMinDb));
-                hFader(g, fader, pos, text);
+                hFader(g, fader, pos, text, app::Core::kAppMinDb, app::Core::kAppMaxDb);
                 g.setFont(fonts::mono(13.f));
                 g.setColour(text);
                 g.drawText(dbText(a.muted ? -100.f : a.gainDb), fader.getRight() + 12, y + 6, 56, 22, juce::Justification::centredRight);
@@ -2149,7 +2170,7 @@ void ConsoleView::paintMini(Graphics& g) {
                 const auto fader = juce::Rectangle<int>(x0 + 116, row.getY() + 6, std::max(40, right - 48 - 8 - (x0 + 116)), 14);
                 appFaders.push_back({a.key, fader});
                 const float pos = juce::jlimit(0.f, 1.f, ((a.muted ? app::Core::kAppMinDb : a.gainDb) - app::Core::kAppMinDb) / (app::Core::kAppMaxDb - app::Core::kAppMinDb));
-                hFader(g, fader, pos, text);
+                hFader(g, fader, pos, text, app::Core::kAppMinDb, app::Core::kAppMaxDb);
                 g.setFont(fonts::mono(11.f));
                 g.setColour(text);
                 g.drawText(dbText(a.muted ? -100.f : a.gainDb), right - 48, row.getY() + 2, 48, 22, juce::Justification::centredRight);
