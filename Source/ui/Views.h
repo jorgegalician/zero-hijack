@@ -1,4 +1,5 @@
 #pragma once
+#include <map>
 
 #include <set>
 
@@ -201,6 +202,18 @@ private:
     std::vector<std::pair<int, juce::Rectangle<int>>> stripEdges;   // strip index → the grab area on its right edge
     int edgeAt(juce::Point<int> p) const;
     int slotsExtra = 0;                     // plug-in slots added above the usual four when the fader section is shortened
+    // Motion (docs/MOTION.md): value tweens toward a target, stepped by a 60 Hz timer that runs only while something moves.
+    // With Reduce Motion on they jump to the target.
+    struct Tween { float cur = 0.f, tgt = 0.f, inMs = 120.f, outMs = 90.f; };
+    std::map<juce::String, Tween> tweens;
+    float an(const juce::String& key, bool target, float inMs = 120.f, float outMs = 90.f);   // eased 0..1
+    float hv(const juce::Rectangle<int>& r) { return an("h" + r.toString(), hot(r), 100.f, 75.f); }
+    void kickMotion();
+    void stepMotion();
+    struct MotionTimer : juce::Timer { std::function<void()> tick; void timerCallback() override { if (tick) tick(); } } motionTimer;
+    double lastStepMs = 0, drawerStartMs = -1e9;
+    std::map<juce::String, double> pulseStart;   // strip key → when a state began (altered, bypassed): one ring, 400 ms
+    bool reduceMotion = false;
     bool dragFader = false;                 // the line above the meters is dragged: the fader section's height
     int faderHeight = 0, faderDragOrigin = 0, faderLive = 0, faderMaxLive = 0;   // live value, where the drag began, the current height, the most that fits
     juce::Rectangle<int> faderHandleHit;

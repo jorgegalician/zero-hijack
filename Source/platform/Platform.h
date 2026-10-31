@@ -23,6 +23,9 @@ struct AudioApp {
 // straight to it is reported as `viaInterface`).
 std::vector<AudioApp> runningAudioApps(const std::string& interfaceUID);
 
+// The "Reduce motion" accessibility setting of macOS.
+bool reduceMotion();
+
 // Apps open right now that show in the Dock: candidates to pin in the volume list.
 struct NamedApp { std::string name, bundleID; };
 std::vector<NamedApp> regularApps();

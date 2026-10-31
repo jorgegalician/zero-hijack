@@ -156,6 +156,10 @@ std::vector<AudioApp> runningAudioApps(const std::string& interfaceUID) {
     return apps;
 }
 
+bool reduceMotion() {
+    return [[NSWorkspace sharedWorkspace] accessibilityDisplayShouldReduceMotion];
+}
+
 std::vector<NamedApp> regularApps() {
     std::vector<NamedApp> out;
     @autoreleasepool {

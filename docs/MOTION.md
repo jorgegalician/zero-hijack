@@ -1,6 +1,6 @@
 # Motion: where animation could help
 
-Status: **proposal, nothing built yet.** Motion only for state changes, and always off with Reduce Motion
+Status: **built on the `motion` branch: 1, 2 (opening only), 3 and 4. Not built: 7, and the drawer closing.** Motion only for state changes, and always off with Reduce Motion
 (`docs/DESIGN.md`, CLAUDE.md). Timings follow the usual ladder: 100–150 ms for feedback, 200–300 ms for state changes,
 about 75 % of that on the way out. Easing is ease-out (quart or expo). No bounce, no elastic.
 
