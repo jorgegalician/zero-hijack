@@ -37,11 +37,11 @@ private:
 
     app::Core& core;
     juce::ComboBox device;
-    juce::ToggleButton rawCopy, fixBuffer;
+    juce::ToggleButton fixBuffer;
     juce::TextButton install, start, later;
     juce::StringArray devices;
     bool installing = false;
-    juce::Rectangle<int> driverRow, deviceRow, rawRow, bufferRow, footArea;
+    juce::Rectangle<int> driverRow, deviceRow, bufferRow, footArea;
 };
 
 // Adds a plugin from the installed list: a dialog over the main window.
@@ -115,6 +115,7 @@ public:
     void mouseDown(const juce::MouseEvent&) override;
     void mouseDrag(const juce::MouseEvent&) override;
     void mouseUp(const juce::MouseEvent&) override;
+    bool dragging() const { return dragStrip >= 0 || dragApp.isNotEmpty() || dragRoute.isNotEmpty() || dragWidth; }
 
 private:
     struct Strip;
@@ -125,8 +126,7 @@ private:
     void paintFooter(juce::Graphics&, juce::Rectangle<int>);
     void paintCompact(juce::Graphics&, Strip&, juce::Rectangle<int>, bool selected);
     void paintMini(juce::Graphics&);
-    int stateBanners() const;                       // how many of Bypassed / Altered are showing
-    void paintStateBanners(juce::Graphics&, juce::Rectangle<int>);
+    void paintStatusNotice(juce::Graphics&, juce::Rectangle<int>);   // bypass / altered, inside the header so the strips stay put
     void paintMiniStrip(juce::Graphics&, Strip&, juce::Rectangle<int>, bool selected);
     void paintDrawer(juce::Graphics&, Strip&, juce::Rectangle<int>);
     int section(juce::Graphics&, juce::Rectangle<int>& area, const juce::String& label, int height);   // label column + hairline; returns content x
@@ -135,21 +135,38 @@ private:
     void showSceneMenu();
     void showAddOutputMenu();
     void showAddInputMenu();
+    void showFooterMenu();
+    void resetMeasurements(Strip&);
+    void startPluginMatch(int id);
+    void startChainMatch(bool main, std::vector<int> slotIds);
+    void pollMatch();
+    void stopMatch();
+    bool matching() const { return matchOn; }
+    bool slotCanMatch(int id) const;
+    juce::String matchReadout() const;
+    bool matchingStrip(const Strip&) const;
+    bool measuringSlot(int id) const { return matchOn && !matchChain && id == matchSlot; }
+    void meterScale(int& floorDb, int& topDb) const;
+    float meterPos(float lin) const;
 
     app::Core& core;
     std::vector<Strip> strips;
     juce::Rectangle<int> scenePicker, bypassButton, settingsButton, addInput, addOutput;
     int dragStrip = -1;
     int open = -1;   // strip whose drawer is open
-    juce::Rectangle<int> backToFull, drawerLatency, drawerFader, volumeKeys, routeHelp, toMicRow, toMixRow;
+    juce::Rectangle<int> backToFull, drawerLatency, drawerFader, volumeKeys, routeHelp, toMicRow, toMixRow, drawerTitle, stripWidthHit, footerHit, drawerReadout;
+    std::vector<std::pair<int, juce::Rectangle<int>>> channelHits;   // channel in the low 8 bits; bit 8 set means a stereo pair
+    std::vector<std::pair<juce::String, juce::Rectangle<int>>> routeFaders, routeConnects;
+    juce::String dragRoute;
     juce::String outsideNames;
     bool dragDrawerFader = false;
     int drawerContentH = 0;
     void mouseWheelMove(const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
-    float inPeakDb = -100.f, inLufs = -200.f;   // what reaches the endpoint, for the Δ meter
+    float inLufs = -200.f;   // System loudness, for the Δ meter
     int hoveredLatency = -2;   // strip index whose latency is under the pointer; -2 none
+    int hoveredSlot = 0;       // plug-in row under the pointer; 0 is none. Preview paints Pro-L 2 until the pointer moves
     int latencyAt(juce::Point<int>) const;   // the Altered banner's way out
-    juce::Rectangle<int> drawerClose, drawerMute, drawerBypass, drawerAdd;
+    juce::Rectangle<int> drawerClose, drawerMute, drawerBypass, drawerAdd, drawerRemove;
     std::vector<std::pair<juce::String, juce::Rectangle<int>>> listenHits;   // monitor name → segment
     std::vector<std::pair<int, juce::Rectangle<int>>> drawerChecks, drawerNames, drawerMore;   // slot id → check / name / ⋯
     void showSlotMenu(int id, juce::Rectangle<int> at);
@@ -157,7 +174,31 @@ private:
     void showChainMenu(int strip, juce::Rectangle<int> at);
     std::vector<std::pair<juce::String, juce::Rectangle<int>>> appChevrons, appAdds, appFaders, appMutes, appSolos;
     juce::String dragApp;                                           // the app whose row fader is being dragged     // app key → chevron / its "+ Add plug-in"   // slot id → check mark / name
+    std::map<juce::String, float> appLevels;                        // linear peak per app, sampled on the timer
+    uint32_t lastMasterMs = 0;
+    bool removable(const Strip&) const;
+    bool renamable(const Strip&) const;
+    bool keysOn(const Strip&) const;
+    void zeroStrip(Strip&);
+    void beginRename(int strip);
+    void armRename(int strip);
+    void commitRename();
+    void cancelRename();
+    juce::TextEditor nameEdit;
+    int wantRename = -1, renameIndex = -1;
+    bool renaming = false;
+    bool dragWidth = false;
+    int stripWidth = 143;   // live value while the gap is dragged. The saved one lives in UiPrefs.
+    int widthDragOrigin = 0;
     int ticks = 0;
+    // Loudness match. One at a time: a plug-in, the monitor chain, or another endpoint's chain.
+    bool matchOn = false;
+    bool matchChain = false;   // the whole chain, rather than one plug-in
+    bool matchMain = false;    // the engine measures the monitor chain
+    int matchSlot = -1;        // the plug-in, or the first slot of another chain
+    int matchLast = -1;        // the last slot, when that chain has more than one
+    int matchTicks = 0;
+    float matchProgress = 0.f;
 };
 
 }  // namespace zh::ui

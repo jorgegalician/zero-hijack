@@ -9,7 +9,8 @@ using namespace pal;
 SetupSheet::SetupSheet(app::Core& c) : core(c) {
     for (auto* b : {&install, &start, &later}) addAndMakeVisible(*b);
     addAndMakeVisible(device);
-    for (auto* t : {&rawCopy, &fixBuffer}) { addAndMakeVisible(*t); t->setButtonText({}); }
+    addAndMakeVisible(fixBuffer);
+    fixBuffer.setButtonText({});
     makePrimary(install);
     makePrimary(start);
     makeGhost(later);
@@ -44,7 +45,6 @@ void SetupSheet::finish(bool takeOver) {
     app::Core::Setup su;
     su.device = devices.isEmpty() ? String() : devices[juce::jlimit(0, devices.size() - 1, device.getSelectedItemIndex())];
     su.takeSystemOutput = true;
-    su.rawCopy = rawCopy.getToggleState() && rawCopy.isEnabled();
     su.bufferFrames = fixBuffer.getToggleState() ? 64 : 0;
     core.completeSetup(su);
 }
@@ -63,10 +63,6 @@ void SetupSheet::refresh() {
         if (sel < 0) sel = 0;
         if (!devices.isEmpty()) device.setSelectedItemIndex(sel, juce::dontSendNotification);
     }
-    const String chosen = devices.isEmpty() ? String() : devices[juce::jlimit(0, devices.size() - 1, device.getSelectedItemIndex())];
-    rawCopy.setEnabled(core.outputChannels(chosen) >= 4);
-    if (!rawCopy.isEnabled()) rawCopy.setToggleState(false, juce::dontSendNotification);
-
     const bool ready = driverReady();
     install.setVisible(!ready);
     install.setEnabled(!installing && core.bundledDriverAvailable() && core.engine().state() != engine::State::DriverBusy);
@@ -90,14 +86,12 @@ void SetupSheet::resized() {
     c.removeFromTop(8);
     deviceRow = c.removeFromTop(62);
     c.removeFromTop(8);
-    rawRow = c.removeFromTop(62);
     bufferRow = c.removeFromTop(62);
     c.removeFromTop(14);
     // The controls sit at the right end of their rows; the rows keep their full width for the text.
     auto at = [](juce::Rectangle<int> row, int w, int h) { return row.withTrimmedTop(10).removeFromRight(w).withSizeKeepingCentre(w, h).translated(0, -2); };
     install.setBounds(at(driverRow, 160, 32));
     device.setBounds(at(deviceRow, 280, 32));
-    rawCopy.setBounds(at(rawRow, 34, 20));
     fixBuffer.setBounds(at(bufferRow, 34, 20));
     start.setBounds(c.removeFromTop(38));
     c.removeFromTop(8);
@@ -138,10 +132,6 @@ void SetupSheet::paint(Graphics& g) {
                      : tr("it_has_to_be_installed_8acb"),
         install.isVisible() ? 172 : 0, busy ? warn : ready ? green : warn);
     row(deviceRow, tr("output_c3c5"), tr("where_the_chain_plays_it_274c"), 292);
-    row(rawRow, tr("unprocessed_copy_optional_826a"),
-        rawCopy.isEnabled() ? tr("sends_the_original_sound_to_02f8")
-                            : tr("this_output_has_no_spare_44ea"),
-        46);
     row(bufferRow, tr("fix_the_buffer_at_64_12c0"),
         tr("less_latency_more_cpu_load_9810"),
         46);

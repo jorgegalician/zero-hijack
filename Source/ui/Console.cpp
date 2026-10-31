@@ -4,6 +4,7 @@
 #include "Panels.h"
 #include "Views.h"
 
+#include <array>
 #include <cmath>
 #include <set>
 #include <tuple>
@@ -16,24 +17,66 @@ using namespace pal;
 
 namespace {
 
-constexpr int kCompactH = 88, kLabelW = 110, kRowH = 40;
-constexpr int kHeaderH = 44, kFooterH = 26, kStripW = 176, kAddW = 44, kSlotH = 28, kSlots = 4;
+constexpr int kCompactH = 104, kLabelW = 110, kRowH = 40;
+constexpr int kStripDesign = 143, kStripMin = 112, kStripMax = 280;
+constexpr int kHeaderH = 44, kFooterH = 26, kSlotH = 28, kSlots = 4;
 constexpr const char* kCheck = "M5 12.5l4.5 4.5L19 7.5";
 constexpr const char* kTrash = "M4 7h16M10 11v6M14 11v6M5 7l1 13h12l1-13M9 7V4h6v3";
 constexpr const char* kReload = "M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7";
-constexpr const char* kGear = "M12 9a3 3 0 1 0 0 6a3 3 0 1 0 0-6M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z";
 
 float toDb(float lin) { return lin > 1e-6f ? 20.f * std::log10(lin) : -100.f; }
-// Meter position 0..1 over -60..0 dBFS.
-float meterPos(float lin) { return juce::jlimit(0.f, 1.f, (toDb(lin) + 60.f) / 60.f); }
 // Fader position 0..1 over -60..+6 dB.
 float faderPos(float db) { return juce::jlimit(0.f, 1.f, (db + 60.f) / 66.f); }
 float faderDb(float pos) { return pos <= 0.001f ? -100.f : -60.f + 66.f * pos; }
+
+juce::String routeKey(const String& input, const String& dest) { return "route:" + input + "\t" + dest; }
+bool splitRoute(const String& key, String& input, String& dest) {
+    if (!key.startsWith("route:")) return false;
+    const auto rest = key.substring(6);
+    const int tab = rest.indexOfChar('\t');
+    if (tab < 0) return false;
+    input = rest.substring(0, tab);
+    dest = rest.substring(tab + 1);
+    return true;
+}
+void pushMaster(app::Core& core, float db) {
+    const float d = std::min(0.f, db);
+    core.setMasterVolume(d <= -64.f ? 0.f : std::pow((d + 64.f) / 64.f, 2.f));
+}
 
 String dbText(float db) {
     if (db <= -99.f) return u8("−∞");
     String s = num(std::abs(db), 1);
     return db < -0.04f ? u8("−") + s : (db > 0.04f ? "+" + s : s);
+}
+
+void dots(Graphics& g, int x, int y, int w, juce::Colour c) {
+    g.setColour(c);
+    for (int dx = 0; dx < w; dx += 3) g.fillRect(x + dx, y, 1, 1);
+}
+
+// Horizontal send fader: a 1 px track, a 3 px fill from the left, a 2 px handle.
+void hFader(Graphics& g, juce::Rectangle<int> r, float pos, juce::Colour ink) {
+    auto track = r.withSizeKeepingCentre(r.getWidth(), 1);
+    g.setColour(line);
+    g.fillRect(track);
+    const int x = track.getX() + int(float(track.getWidth()) * juce::jlimit(0.f, 1.f, pos));
+    g.setColour(ink);
+    g.fillRect(track.getX(), track.getCentreY() - 1, std::max(0, x - track.getX()), 3);
+    g.fillRect(x - 1, r.getCentreY() - 7, 2, 14);
+}
+
+// The device keeps its real name. Only that part ellipsizes, so the pair and "vol keys" stay visible.
+void drawDeviceLine(Graphics& g, juce::Rectangle<int> r, const String& head, const String& tail, const String& whole) {
+    if (head.isEmpty()) {
+        g.drawFittedText(whole, r, juce::Justification::centredLeft, 1, 1.f);
+        return;
+    }
+    const int tailW = tail.isEmpty() ? 0 : std::min(r.getWidth(), textWidth(g.getCurrentFont(), tail));
+    auto name = r.withWidth(std::max(0, r.getWidth() - tailW));
+    g.drawFittedText(head, name, juce::Justification::centredLeft, 1, 1.f);
+    if (tailW > 0)
+        g.drawText(tail, name.getRight(), r.getY(), tailW, r.getHeight(), juce::Justification::centredLeft, false);
 }
 
 void lamp(Graphics& g, juce::Rectangle<float> r, juce::Colour c, bool filled, bool diamond = false) {
@@ -54,16 +97,37 @@ void lamp(Graphics& g, juce::Rectangle<float> r, juce::Colour c, bool filled, bo
 
 // ------------------------------------------------------------------ model
 
+void ConsoleView::meterScale(int& floorDb, int& topDb) const {
+    const auto m = core.meterSettings();
+    floorDb = -std::max(1, m.rangeDb);
+    topDb = m.topDb > floorDb ? m.topDb : floorDb + 6;
+}
+
+float ConsoleView::meterPos(float lin) const {
+    int floorDb, topDb;
+    meterScale(floorDb, topDb);
+    return juce::jlimit(0.f, 1.f, (toDb(lin) - float(floorDb)) / float(topDb - floorDb));
+}
+
 struct ConsoleView::Strip {
     enum Kind { System, Input, Main, Output } kind = Main;
-    String name, device, route, chain, key;   // key: the chain owner ("" main, "in:…", "out:…"); System uses the main chain's owner too
+    String name, device, deviceHead, deviceTail, route, chain, key;   // key: the chain owner ("" main, "in:…", "out:…")
+    String routeLabel, routeValue, drawerLabel;
     std::vector<app::SlotView> slots;
     double latencyMs = 0;
     float peakL = 0, peakR = 0, volumeDb = 0;
-    float maxPeakDb = -100.f, lufs = -200.f;
+    float maxPeakDb = -100.f, lufs = -200.f, holdL = 0, holdR = 0;
+    // 3 s of max(L, R) at the 30 Hz timer. recentPeak is the loudest sample in the difference window.
+    static constexpr int kHist = 90;
+    std::array<float, kHist> hist{};
+    int histPos = 0;
+    int holdAgeL = 0, holdAgeR = 0;
+    float recentPeak = 0.f;
+    int channel = 0, meters = 2;
+    bool mono = true;
     bool muted = false, altered = false, hasFader = true, showLufs = true, listenKey = false, bypassed = false;
     // Hit areas from the last paint.
-    juce::Rectangle<int> header, fader, keyM, keyB, keyL, latency, routeHit, chainHit;
+    juce::Rectangle<int> header, fader, keyM, keyB, keyL, latency, routeHit, chainHit, readout;
     std::vector<std::pair<int, juce::Rectangle<int>>> checks;   // slot id → its check mark
     juce::Rectangle<int> add;
 };
@@ -72,9 +136,36 @@ ConsoleView::ConsoleView(app::Core& c) : core(c) {
     setOpaque(true);
     setWantsKeyboardFocus(true);
     startTimerHz(30);
+    nameEdit.setMultiLine(false);
+    nameEdit.setReturnKeyStartsNewLine(false);
+    nameEdit.setJustification(juce::Justification::centredLeft);
+    nameEdit.setIndents(0, 0);
+    nameEdit.setBorder(juce::BorderSize<int>());
+    nameEdit.setScrollbarsShown(false);
+    nameEdit.setPopupMenuEnabled(false);
+    nameEdit.setSelectAllWhenFocused(false);
+    nameEdit.setFont(fonts::sans(28.f, 700));
+    nameEdit.setColour(juce::TextEditor::backgroundColourId, juce::Colours::transparentBlack);
+    nameEdit.setColour(juce::TextEditor::textColourId, text);
+    nameEdit.setColour(juce::TextEditor::highlightColourId, accent.withAlpha(0.35f));
+    nameEdit.setColour(juce::TextEditor::highlightedTextColourId, text);
+    nameEdit.setColour(juce::TextEditor::outlineColourId, juce::Colours::transparentBlack);
+    nameEdit.setColour(juce::TextEditor::focusedOutlineColourId, accent);
+    nameEdit.setColour(juce::CaretComponent::caretColourId, text);
+    nameEdit.onReturnKey = [this] { commitRename(); };
+    nameEdit.onEscapeKey = [this] { cancelRename(); };
+    nameEdit.onFocusLost = [this] { if (renaming) commitRename(); };
+    addChildComponent(nameEdit);
+    nameEdit.setVisible(false);
 }
 
-ConsoleView::~ConsoleView() = default;
+ConsoleView::~ConsoleView() {
+    stopMatch();
+    nameEdit.onReturnKey = nullptr;
+    nameEdit.onEscapeKey = nullptr;
+    nameEdit.onFocusLost = nullptr;
+    removeChildComponent(&nameEdit);
+}
 
 void ConsoleView::rebuild() {
     const auto info = core.deviceInfo();
@@ -82,17 +173,56 @@ void ConsoleView::rebuild() {
     auto ms = [&](int samples) { return 1000.0 * double(samples) / rate; };
     const int base = int(info.bufferFrames) + int(info.safetyOffset) + int(info.latency) + int(info.streamLatency) + (core.isPreview() ? 72 : int(core.engine().driverAddedFrames()));   // same total as the latency card
     std::vector<Strip> next;
+    const String devFull = u8(info.name);
+    const String keysWho = core.volumeKeysTarget();
+    auto fullDevice = [&](const String& uid) {
+        if (uid.isNotEmpty())
+            if (auto d = engine::Engine::deviceForUID(uid.toStdString()); !d.name.empty()) return String(u8(d.name));
+        return devFull;
+    };
+    const int nOut = 1 + int(core.outputPaths().size());   // the main pair plus every extra output; the virtual mic is not one of them
+    const String toOutputs = String(nOut) + " " + tr("outputs_3a9e").toLowerCase();
+    auto listenLine = [&] {
+        auto word = [](const String& id) -> String {
+            if (id == "mono") return tr("mono_2c8b");
+            if (id == "side") return tr("side_5b07");
+            if (id == "left") return tr("left_8d1f");
+            if (id == "right") return tr("right_0e4c");
+            if (id == "lows") return tr("lows_7a30");
+            if (id == "lowmids") return tr("low_mids_2d95");
+            if (id == "mids") return tr("mids_6c48");
+            if (id == "highs") return tr("highs_9b12");
+            return {};
+        };
+        const auto a = word(core.monitorChannel()), b = word(core.monitorBand());
+        if (a.isNotEmpty() && b.isNotEmpty()) return a + u8(" · ") + b;
+        return a.isNotEmpty() ? a : b;
+    };
+    auto finishDevice = [&](Strip& s, const String& head, const String& tail) {
+        if (s.altered) {
+            const auto mode = listenLine();
+            s.device = mode.isNotEmpty() ? mode : tr("altered_44f0");
+            s.deviceHead = {};
+            s.deviceTail = {};
+        } else {
+            s.deviceHead = head;
+            s.deviceTail = tail.isEmpty() ? String() : u8(" · ") + tail;
+            s.device = head + s.deviceTail;
+        }
+    };
 
     // System: every app playing through Zero Hijack. Its chain is the per-app chains; the strip shows the app count.
     {
         Strip s;
         s.kind = Strip::System;
         s.name = tr("system_5f1a");
-        int apps = 0;
-        for (auto& r : core.appRows()) apps += r.viaDriver ? 1 : 0;
+        const int apps = int(core.appRows().size());   // pinned idle apps count, as on the artboard ("4 apps")
         s.device = String(apps) + " " + (apps == 1 ? tr("app_3c1e") : tr("apps_8a2b"));
-        s.route = tr("to_all_outputs_9d04");
+        s.routeLabel = tr("to_8f3a");
+        s.routeValue = toOutputs;
+        s.route = s.routeLabel + " " + s.routeValue;
         s.chain = tr("no_chain_41c2");
+        s.drawerLabel = tr("input_6c2d") + u8(" · ") + tr("system_source_8c40");
         s.hasFader = false;
         s.key = "system";
         next.push_back(std::move(s));
@@ -101,75 +231,184 @@ void ConsoleView::rebuild() {
         Strip s;
         s.kind = Strip::Input;
         s.name = in.name;
-        s.device = String("In ") + String(in.channel + 1) + (in.mono ? String() : "+" + String(in.channel + 2)) + (in.live ? String() : u8(" · ") + tr("absent_77e0"));
-        s.route = in.toMic ? tr("to_zh_mic_2b7d") : in.toMix ? tr("to_all_outputs_9d04") : tr("not_routed_0c93");
+        s.channel = in.channel;
+        s.mono = in.mono;
+        s.meters = 1;
+        const String who = fullDevice(in.deviceUID);
+        const String ch = String("In ") + String(in.channel + 1) + (in.mono ? String() : "+" + String(in.channel + 2));
+        String tail = ch + (in.mono ? u8(" · ") + tr("mono_2c8b").toLowerCase() : String());
+        if (!in.live) tail += u8(" · ") + tr("absent_77e0");
+        if (in.muted) tail += u8(" · ") + tr("muted_8b3e");
+        s.routeLabel = tr("to_8f3a");
+        int ears = core.routeOn(in.name, "main") ? 1 : 0;
+        for (auto& o : core.outputPaths()) if (core.routeOn(in.name, o.name)) ++ears;
+        const bool mic = core.routeOn(in.name, "zh-mic");
+        if (mic && ears == 0) s.routeValue = "ZH Mic";
+        else if (ears == 0) s.routeValue = tr("not_routed_0c93");
+        else if (mic) s.routeValue = String(ears) + " " + tr("outputs_3a9e").toLowerCase() + u8(" · ZH Mic");
+        else s.routeValue = String(ears) + " " + tr("outputs_3a9e").toLowerCase();
+        s.route = s.routeLabel + " " + s.routeValue;
         s.key = app::Core::inputOwner(in.name);
         s.slots = core.inputSlots(in.name);
-        s.chain = s.slots.empty() ? tr("no_chain_41c2") : in.name;
-        s.latencyMs = ms(in.latency);
+        s.chain = s.slots.empty() ? tr("no_chain_41c2") : (core.isPreview() ? String("Voice") : in.name);
+        int pluginLat = 0;
+        for (auto& v : s.slots) if (v.active) pluginLat += v.latency;
+        s.latencyMs = ms(core.isPreview() ? pluginLat : in.latency);
         s.volumeDb = in.gainDb;
         s.muted = in.muted;
         s.showLufs = false;
+        s.drawerLabel = tr("input_6c2d") + u8(" · ") + who;
+        finishDevice(s, who, tail);
         next.push_back(std::move(s));
     }
     {
         Strip s;
         s.kind = Strip::Main;
-        s.name = core.preferredDevice().isNotEmpty() ? core.preferredDevice() : u8(info.name);
-        s.device = u8(info.name) + u8(" · ") + String(core.engineConfig().mainOut + 1) + "/" + String(core.engineConfig().mainOut + 2)
-                 + u8(" · ") + tr("vol_keys_6e21");
-        s.route = tr("from_system_1f08");
+        const String pair = String(core.engineConfig().mainOut + 1) + "/" + String(core.engineConfig().mainOut + 2);
+        s.name = core.isPreview() ? String("Monitors A") : core.mainStripName();
+        const bool keys = keysWho.isEmpty();
+        s.routeLabel = tr("from_5a3c");
+        s.routeValue = tr("system_5f1a");
+        s.route = s.routeLabel + " " + s.routeValue;
         s.key = {};
         s.slots = core.slots();
         s.chain = core.currentChain().isNotEmpty() ? core.currentChain() : (s.slots.empty() ? tr("no_chain_41c2") : tr("unsaved_chain_5a90"));
         s.latencyMs = ms(base + core.totalLatencySamples());
-        s.volumeDb = app::Core::volumeDb(core.masterVolume());
-        s.muted = core.masterMuted();
+        s.volumeDb = keys ? app::Core::volumeDb(core.masterVolume()) : core.mainGainDb();
+        s.muted = keys ? core.masterMuted() : core.mainOwnMuted();
         s.altered = core.monitorChannel().isNotEmpty() || core.monitorBand().isNotEmpty();
         s.listenKey = true;
+        s.drawerLabel = tr("output_2f6b") + u8(" · ") + devFull + ", " + pair;
+        String tail = pair;
+        if (keys) tail += u8(" · ") + (s.muted ? tr("muted_8b3e") : tr("vol_keys_6e21"));
+        else if (s.muted) tail += u8(" · ") + tr("muted_8b3e");
+        finishDevice(s, devFull, tail);
         next.push_back(std::move(s));
     }
     for (auto& o : core.outputPaths()) {
         Strip s;
         s.kind = Strip::Output;
         s.name = o.name;
-        s.device = (o.deviceUID.isEmpty() ? u8(info.name) : tr("other_device_3a55")) + u8(" · ") + String(o.pair + 1) + "/" + String(o.pair + 2)
-                 + (o.live ? String() : u8(" · ") + tr("absent_77e0"));
-        s.route = tr("from_system_1f08");
+        const String pair = String(o.pair + 1) + "/" + String(o.pair + 2);
+        const String who = fullDevice(o.deviceUID);
+        const bool keys = keysWho == o.name;
+        String tail = pair;
+        if (!o.live) tail += u8(" · ") + tr("absent_77e0");
+        if (keys) tail += u8(" · ") + (core.masterMuted() ? tr("muted_8b3e") : tr("vol_keys_6e21"));
+        else if (o.muted) tail += u8(" · ") + tr("muted_8b3e");
+        s.routeLabel = tr("from_5a3c");
+        s.routeValue = tr("system_5f1a");
+        s.route = s.routeLabel + " " + s.routeValue;
         s.key = app::Core::outputOwner(o.name);
         s.slots = core.outputSlots(o.name);
         s.chain = s.slots.empty() ? tr("no_chain_41c2") : o.name;
-        s.latencyMs = ms(base + o.latency);
-        s.volumeDb = o.gainDb;
-        s.muted = o.muted;
+        int pluginLat = o.latency;
+        if (core.isPreview()) {
+            pluginLat = 0;
+            for (auto& v : s.slots) if (v.active) pluginLat += v.latency;
+        }
+        if (core.isPreview() && !s.slots.empty()) {
+            if (o.name == "Headphones") s.chain = "HD 650";
+            else if (o.name == "Monitors B") s.chain = "Room B";
+        }
+        s.latencyMs = ms(base + pluginLat);
+        s.volumeDb = keys ? app::Core::volumeDb(core.masterVolume()) : o.gainDb;
+        s.muted = keys ? core.masterMuted() : o.muted;
         s.listenKey = true;
+        s.drawerLabel = tr("output_2f6b") + u8(" · ") + who + ", " + pair;
+        finishDevice(s, who, tail);
+        next.push_back(std::move(s));
+    }
+    if (core.isPreview()) {
+        // The virtual mic, as its own strip on the console (the design's ZH Mic).
+        Strip s;
+        s.kind = Strip::Output;
+        s.name = "ZH Mic";
+        s.device = u8("Virtual · Zoom, Discord");
+        s.routeLabel = tr("from_5a3c");
+        s.routeValue = "Mic";
+        s.route = s.routeLabel + " " + s.routeValue;
+        s.chain = tr("no_chain_41c2");
+        s.drawerLabel = tr("output_2f6b") + u8(" · Virtual");
+        s.latencyMs = 2.83;
+        s.meters = 1;
+        s.listenKey = false;
+        s.hasFader = true;
+        s.key = "zh-mic";
         next.push_back(std::move(s));
     }
     // Levels that are not measured per endpoint yet stay at rest; the main output and System have the engine's meters.
     for (size_t i = 0; i < next.size() && i < strips.size(); ++i)
-        if (next[i].name == strips[i].name) {
+        if (next[i].kind == strips[i].kind && next[i].key == strips[i].key) {
             next[i].peakL = strips[i].peakL;
             next[i].peakR = strips[i].peakR;
             next[i].maxPeakDb = strips[i].maxPeakDb;
+            next[i].holdL = strips[i].holdL;
+            next[i].holdR = strips[i].holdR;
             next[i].lufs = strips[i].lufs;
+            next[i].hist = strips[i].hist;
+            next[i].histPos = strips[i].histPos;
+            next[i].holdAgeL = strips[i].holdAgeL;
+            next[i].holdAgeR = strips[i].holdAgeR;
+            next[i].recentPeak = strips[i].recentPeak;
         }
-    for (auto& s : next) s.bypassed = core.bypass() || core.endpointBypassed(s.key);
+    for (auto& s : next) {
+        s.bypassed = core.bypass() || core.endpointBypassed(s.key);
+        if (s.bypassed && !core.bypass() && !s.altered) {
+            s.device = tr("bypassed_4d19");
+            s.deviceHead = {};
+            s.deviceTail = {};
+        }
+    }
     strips = std::move(next);
     repaint();
 }
 
 void ConsoleView::timerCallback() {
-    if (++ticks % 8 == 0) rebuild();
+    pollMatch();
+    constexpr float kRelease = 0.955f;   // 10^(-12/20/30): about 12 dB/s at this 30 Hz timer
+    if (preview) {
+        appLevels["com.spotify.client"] = 0.20f;
+        appLevels["com.brave.Browser"] = 0.08f;
+        appLevels["org.mozilla.firefox"] = 0.03f;
+    } else {
+        for (auto& [k, v] : appLevels) v *= kRelease;
+        for (auto& [k, v] : core.takeAppPeaks()) appLevels[k] = std::max(appLevels[k], v);
+    }
+    if (++ticks % 8 == 0 && !dragging()) rebuild();
     auto& m = core.engine().meters();
     if (!preview) m.askLoudness();
-    auto decay = [](float& v, float now) { v = std::max(now, v * 0.86f); };
+    const auto ms = core.meterSettings();
+    const int win = juce::jlimit(1, Strip::kHist, int(std::lround(ms.diffWindowSeconds * 30.0)));
+    const int holdTicks = ms.holdSeconds >= 1000.0 ? 1000000000 : std::max(0, int(std::lround(ms.holdSeconds * 30.0)));
     for (auto& s : strips) {
         float l = 0, r = 0, lufs = -200.f;
         if (preview) {
-            const float t = float(ticks) * 0.21f + float(&s - strips.data());
-            l = s.muted ? 0.f : 0.32f + 0.18f * std::sin(t);
-            r = s.muted ? 0.f : 0.30f + 0.17f * std::sin(t * 1.3f);
-            lufs = -16.4f;
+            // Fixed artboard levels: meter fill, peak tick and loudness, so the offline render matches the boards.
+            float fillL = -17.4f, fillR = -18.6f, pkL = -3.2f, pkR = -3.8f, loud = -16.4f;
+            struct Lv { const char* name; float fillL, fillR, pkL, pkR, lufs; };
+            static const Lv table[] = {
+                {"Mic", -28.8f, -28.8f, -21.f, -21.f, -200.f},
+                {"Monitors A", -13.8f, -15.f, -5.8f, -6.4f, -13.9f},
+                {"Monitors B", -60.f, -60.f, -10.1f, -10.8f, -14.2f},
+                {"Headphones", -12.f, -13.2f, -5.8f, -6.4f, -13.1f},
+                {"Analyzer", -17.4f, -18.6f, -3.2f, -4.f, -16.4f},
+                {"ZH Mic", -23.4f, -23.4f, -16.2f, -16.2f, -19.8f},
+            };
+            if (s.kind != Strip::System)
+                for (auto& e : table)
+                    if (s.name == e.name) { fillL = e.fillL; fillR = e.fillR; pkL = e.pkL; pkR = e.pkR; loud = e.lufs; }
+            auto lin = [](float db) { return db <= -80.f ? 0.f : std::pow(10.f, db / 20.f); };
+            s.peakL = s.muted ? 0.f : lin(fillL);
+            s.peakR = s.muted ? 0.f : lin(fillR);
+            s.holdL = s.muted ? 0.f : lin(pkL);
+            s.holdR = s.muted ? 0.f : lin(pkR);
+            s.maxPeakDb = std::max(pkL, pkR);
+            s.lufs = loud;
+            // 20*log10(lin(a)/lin(b)) is a-b, so the artboard delta still falls out of these peaks.
+            s.recentPeak = s.muted ? 0.f : lin(std::max(pkL, pkR));
+            if (s.kind == Strip::System) inLufs = loud;
+            continue;
         } else if (s.kind == Strip::System) {
             l = m.inL.exchange(0.f); r = m.inR.exchange(0.f); lufs = m.lufsIn.load();
         } else if (s.kind == Strip::Main) {
@@ -177,10 +416,25 @@ void ConsoleView::timerCallback() {
         } else {
             std::tie(l, r) = core.takePathPeak(s.key);
         }
-        if (s.kind == Strip::System) { inPeakDb = toDb(std::max(l, r)) > inPeakDb ? toDb(std::max(l, r)) : inPeakDb - 0.5f; inLufs = lufs; }
-        decay(s.peakL, l);
-        decay(s.peakR, r);
+        if (s.kind == Strip::System) inLufs = lufs;
+        auto glide = [&](float& level, float& hold, int& age, float now) {
+            level = std::max(now, level * kRelease);
+            if (now >= hold) { hold = now; age = 0; }
+            else if (++age > holdTicks) hold = std::max(now, hold * kRelease);
+        };
+        glide(s.peakL, s.holdL, s.holdAgeL, l);
+        glide(s.peakR, s.holdR, s.holdAgeR, r);
         s.maxPeakDb = std::max(s.maxPeakDb, toDb(std::max(l, r)));
+        s.hist[size_t(s.histPos)] = std::max(l, r);
+        s.histPos = (s.histPos + 1) % Strip::kHist;
+        float mx = 0.f;
+        for (int k = 0; k < win; ++k) {
+            int i = s.histPos - 1 - k;
+            i %= Strip::kHist;
+            if (i < 0) i += Strip::kHist;
+            mx = std::max(mx, s.hist[size_t(i)]);
+        }
+        s.recentPeak = mx;
         s.lufs = lufs;
     }
     repaint(stripsArea());
@@ -189,29 +443,80 @@ void ConsoleView::timerCallback() {
 // ------------------------------------------------------------------ layout
 
 juce::Rectangle<int> ConsoleView::stripsArea() const {
-    return getLocalBounds().withTrimmedTop(kHeaderH + bannerSpace + stateBanners() * 48).withTrimmedBottom(kFooterH);
+    // Bypass and altered listening are drawn in the header. A bar here would move every strip under the cursor.
+    return getLocalBounds().withTrimmedTop(kHeaderH + bannerSpace).withTrimmedBottom(kFooterH);
 }
 
-void ConsoleView::resized() { rebuild(); }
+void ConsoleView::resized() { if (!dragging()) rebuild(); }
 
 // ------------------------------------------------------------------ painting
 
 void ConsoleView::paint(Graphics& g) {
+    stripWidthHit = {};
+    drawerTitle = {};
+    footerHit = {};
+    drawerReadout = {};
+    backToFull = {};
+    for (auto& s : strips) s.readout = {};
     if (mini) { paintMini(g); return; }
     g.fillAll(bg);
     paintHeader(g, getLocalBounds().removeFromTop(kHeaderH));
-    paintStateBanners(g, getLocalBounds().withTrimmedTop(kHeaderH + bannerSpace).withHeight(stateBanners() * 48));
     auto area = stripsArea();
-    if (open >= 0 && size_t(open) < strips.size()) {
-        // Compact row of every strip, then the open one's drawer.
+    addInput = {};
+    addOutput = {};
+    int nIn = 0;
+    for (auto& s : strips) if (s.kind == Strip::System || s.kind == Strip::Input) ++nIn;
+    const int nOut = int(strips.size()) - nIn;
+    const bool compact = open >= 0 && size_t(open) < strips.size();
+    // Every strip is the same width. Past the design width the window stays empty, unless the gap between the
+    // groups is dragged. When the design width cannot fit, the strips shrink together down to 64.
+    struct Col { int x, w, strip; bool addIn, addOut; };
+    std::vector<Col> cols;
+    int gap = 20, gapX = 0;
+    {
+        const int width = area.getWidth(), right = 16;
+        const int addW = compact ? 28 : 30;
+        gap = compact ? 16 : 20;
+        const int n = std::max(1, nIn + nOut);
+        const int avail = width - right - addW - gap - addW;
+        const int natural = avail / n;
+        const int saved = dragWidth ? stripWidth : core.uiPrefs().stripWidth;
+        const int preferred = juce::jlimit(kStripMin, kStripMax, saved > 0 ? saved : kStripDesign);
+        int w = std::min(preferred, std::max(kStripMin, natural));
+        if (w * n > avail) w = std::max(64, natural);
+        if (w < 1) w = 1;
+        int x = 0;
+        for (int i = 0; i < nIn; ++i) { cols.push_back({x, w, i, false, false}); x += w; }
+        cols.push_back({x, addW, -1, true, false});
+        gapX = x + addW;
+        x += addW + gap;
+        for (int i = 0; i < nOut; ++i) { cols.push_back({x, w, nIn + i, false, false}); x += w; }
+        cols.push_back({x, addW, -1, false, true});
+    }
+    auto paintAdd = [&](Col c, juce::Rectangle<int> r, bool textPlus) {
+        g.setColour(panelLine);
+        g.fillRect(c.x, r.getY(), 1, r.getHeight());
+        auto hit = juce::Rectangle<int>(c.x, r.getY(), c.w, r.getHeight());
+        if (c.addIn) addInput = hit; else addOutput = hit;
+        if (textPlus) {
+            g.setFont(fonts::sans(16.f));
+            g.setColour(faint);
+            g.drawText("+", hit, juce::Justification::centred);
+        } else {
+            icon(g, icons::plus, hit.withSizeKeepingCentre(14, 14).withY(r.getY() + 14).toFloat(), faint, 2.f);
+        }
+    };
+    if (compact) {
         auto row = area.removeFromTop(kCompactH);
-        int x = row.getX();
-        for (size_t i = 0; i < strips.size(); ++i) {
-            paintCompact(g, strips[i], {x, row.getY(), kStripW, row.getHeight()}, int(i) == open);
-            x += kStripW;
-            g.setColour(panelLine);
-            g.fillRect(x, row.getY(), 1, row.getHeight());
-            x += 1;
+        stripWidthHit = {gapX, row.getY(), std::max(gap, 12), row.getHeight()};
+        for (auto& c : cols) {
+            if (c.strip >= 0 && size_t(c.strip) < strips.size()) {
+                if (c.strip > 0) { g.setColour(panelLine); g.fillRect(c.x, row.getY(), 1, row.getHeight()); }
+                paintCompact(g, strips[size_t(c.strip)], {c.x, row.getY(), c.w, row.getHeight()}, c.strip == open);
+            } else if (c.addIn || c.addOut) {
+                paintAdd(c, row, true);
+                if (c.addIn) { g.setColour(panelLine); g.fillRect(c.x + c.w, row.getY(), 1, row.getHeight()); }
+            }
         }
         g.setColour(line);
         g.fillRect(area.removeFromTop(1));
@@ -225,27 +530,26 @@ void ConsoleView::paint(Graphics& g) {
         paintFooter(g, getLocalBounds().removeFromBottom(kFooterH));
         return;
     }
-    int x = area.getX();
-    bool dividerDone = false;
-    for (auto& s : strips) {
-        if (!dividerDone && (s.kind == Strip::Main || s.kind == Strip::Output)) {
-            // "+" column for inputs, then the divider between inputs and outputs.
-            addInput = {x, area.getY(), kAddW, area.getHeight()};
-            icon(g, icons::plus, addInput.withSizeKeepingCentre(16, 16).withY(area.getY() + 18).toFloat(), accent, 2.f);
-            x += kAddW;
-            g.setColour(line);
-            g.fillRect(x, area.getY(), 1, area.getHeight());
-            x += 1;
-            dividerDone = true;
+    auto labels = area.removeFromTop(30);
+    stripWidthHit = {gapX, area.getY(), std::max(gap, 12), area.getHeight()};
+    int outX = labels.getX();
+    for (auto& c : cols)
+        if (c.strip >= 0 && size_t(c.strip) < strips.size() && strips[size_t(c.strip)].kind != Strip::System && strips[size_t(c.strip)].kind != Strip::Input) {
+            outX = c.x;
+            break;
         }
-        paintStrip(g, s, {x, area.getY(), kStripW, area.getHeight()});
-        x += kStripW;
-        g.setColour(panelLine);
-        g.fillRect(x, area.getY(), 1, area.getHeight());
-        x += 1;
+    g.setFont(fonts::sans(12.f, 500));
+    g.setColour(faint);
+    g.drawText(tr("inputs_5c71"), labels.getX() + 16, labels.getY() + 8, 120, 16, juce::Justification::centredLeft);
+    g.drawText(tr("outputs_3a9e"), outX + 12, labels.getY() + 8, 120, 16, juce::Justification::centredLeft);
+    for (auto& c : cols) {
+        if (c.strip >= 0 && size_t(c.strip) < strips.size()) {
+            if (c.strip > 0) { g.setColour(panelLine); g.fillRect(c.x, area.getY(), 1, area.getHeight()); }
+            paintStrip(g, strips[size_t(c.strip)], {c.x, area.getY(), c.w, area.getHeight()});
+        } else if (c.addIn || c.addOut) {
+            paintAdd(c, area, false);
+        }
     }
-    addOutput = {x, area.getY(), kAddW, area.getHeight()};
-    icon(g, icons::plus, addOutput.withSizeKeepingCentre(16, 16).withY(area.getY() + 18).toFloat(), accent, 2.f);
     paintFooter(g, getLocalBounds().removeFromBottom(kFooterH));
 }
 
@@ -255,192 +559,243 @@ void ConsoleView::paintHeader(Graphics& g, juce::Rectangle<int> r) {
     g.setColour(panelLine);
     g.fillRect(r.removeFromBottom(1));
     r = r.withTrimmedLeft(headerInset).withTrimmedRight(16);
-    // Scene picker with the state lamp in front.
+    // Settings and Bypass stay on the right. The notice, when there is one, uses the gap and does not grow the header.
     const bool bypassed = core.bypass();
+    const String ch = core.monitorChannel(), band = core.monitorBand();
+    const bool notice = bypassed || ch.isNotEmpty() || band.isNotEmpty();
+    g.setFont(fonts::sans(13.f, 600));
+    const int bypassW = bypassed ? textWidth(g.getCurrentFont(), tr("bypassed_4d19")) + 20 : 28;
+    const int clusterLeft = r.getRight() - (bypassW + 8 + 28);
+    settingsButton = juce::Rectangle<int>(clusterLeft + bypassW + 8, r.getY(), 28, r.getHeight()).withSizeKeepingCentre(28, 28);
+    bypassButton = juce::Rectangle<int>(clusterLeft, r.getY(), bypassW, r.getHeight()).withSizeKeepingCentre(bypassW, bypassed ? 24 : 28);
+    // Scene picker with the state lamp in front. A long scene name gives way while a notice is up.
     lamp(g, juce::Rectangle<float>(float(r.getX()), float(r.getCentreY() - 4), 8.f, 8.f), bypassed ? bypass : green, !bypassed);
     const String scene = core.currentScene().isNotEmpty() ? core.currentScene() : tr("no_scene_6b0f");
-    g.setFont(fonts::sans(15.f, 600));
+    g.setFont(fonts::sans(14.f, 600));
     g.setColour(core.currentScene().isNotEmpty() ? text : faint);
     const int sw = textWidth(g.getCurrentFont(), scene);
-    scenePicker = {r.getX(), r.getY(), 16 + sw + 22, r.getHeight()};
-    g.drawText(scene, r.getX() + 16, r.getY(), sw + 2, r.getHeight(), juce::Justification::centredLeft);
-    icon(g, icons::chevron, juce::Rectangle<float>(float(r.getX() + 20 + sw), float(r.getCentreY() - 6), 12.f, 12.f), dim, 2.f);
-    // Problem count.
+    int sceneW = 16 + sw + 22;
+    if (notice) sceneW = std::min(sceneW, std::max(64, clusterLeft - r.getX() - 200));
+    scenePicker = {r.getX(), r.getY(), sceneW, r.getHeight()};
+    g.drawText(scene, r.getX() + 16, r.getY(), std::max(0, sceneW - 36), r.getHeight(), juce::Justification::centredLeft, true);
+    icon(g, icons::chevron, juce::Rectangle<float>(float(r.getX() + sceneW - 16), float(r.getCentreY() - 6), 12.f, 12.f), dim, 2.f);
+    int left = scenePicker.getRight();
     if (const int problems = problemCount(); problems > 0) {
         const String t = u8("✕ ") + String(problems) + " " + (problems == 1 ? tr("problem_2e4a") : tr("problems_9c71"));
         g.setFont(fonts::sans(13.f, 500));
-        g.setColour(danger);
-        g.drawText(t, scenePicker.getRight() + 16, r.getY(), 200, r.getHeight(), juce::Justification::centredLeft);
+        const int pw = textWidth(g.getCurrentFont(), t);
+        if (left + 16 + pw + 12 < clusterLeft - (notice ? 80 : 0)) {
+            g.setColour(danger);
+            g.drawText(t, left + 16, r.getY(), pw + 2, r.getHeight(), juce::Justification::centredLeft);
+            left += 16 + pw;
+        }
     }
-    // Settings, then Bypass all (an icon; a yellow pill when on).
-    settingsButton = r.removeFromRight(28).withSizeKeepingCentre(28, 28);
-    icon(g, kGear, settingsButton.reduced(6).toFloat(), dim, 1.8f);
-    r.removeFromRight(8);
+    paintStatusNotice(g, {left + 12, r.getY(), std::max(0, clusterLeft - 12 - (left + 12)), r.getHeight()});
+    icon(g, icons::sliders, settingsButton.reduced(6).toFloat(), dim, 1.8f);
     if (bypassed) {
-        g.setFont(fonts::sans(13.f, 600));
-        const int w = textWidth(g.getCurrentFont(), tr("bypassed_4d19")) + 20;
-        bypassButton = r.removeFromRight(w).withSizeKeepingCentre(w, 24);
         g.setColour(bypass);
         g.fillRoundedRectangle(bypassButton.toFloat(), 12.f);
+        g.setFont(fonts::sans(13.f, 600));
         g.setColour(onBypass);
         g.drawText(tr("bypassed_4d19"), bypassButton, juce::Justification::centred);
     } else {
-        bypassButton = r.removeFromRight(28).withSizeKeepingCentre(28, 28);
         g.setColour(dim);
-        g.drawRect(bypassButton.withSizeKeepingCentre(12, 12).toFloat(), 1.6f);
+        g.drawRect(bypassButton.withSizeKeepingCentre(8, 8).toFloat(), 1.5f);
     }
 }
 
 void ConsoleView::paintStrip(Graphics& g, Strip& s, juce::Rectangle<int> r) {
     const bool bypassed = s.bypassed;
-    auto col = r.reduced(12, 0);
+    const auto full = r;
+    if (r.getX() == 0) r = r.withTrimmedLeft(4);   // the first strip's extra inset on the artboard
+    g.setColour(panelLine);
+    g.fillRect(full.getX(), full.getBottom() - 1, full.getWidth(), 1);
+    auto col = r;
+    auto cell = [&](int h) {
+        auto row = col.removeFromTop(h);
+        g.setColour(panelLine);
+        g.fillRect(full.getX(), row.getBottom() - 1, full.getWidth(), 1);
+        return row.reduced(12, 0);
+    };
     // 1. Header: lamp, name, device line. Clicking it opens the drawer.
-    s.header = r.withHeight(56);
-    auto h = col.removeFromTop(56);
+    s.header = full.withHeight(52);
     {
-        auto top = h.withTrimmedTop(12).withHeight(20);
+        auto h = cell(52);
+        auto top = h.removeFromTop(22).withTrimmedTop(2);
         const auto lampR = juce::Rectangle<float>(float(top.getX()), float(top.getCentreY() - 4), 8.f, 8.f);
         if (s.muted) lamp(g, lampR, faint, false);
         else if (s.altered) lamp(g, lampR, altered, true, true);
+        else if (bypassed && !core.bypass()) lamp(g, lampR, bypass, false);
         else lamp(g, lampR, green, true);
         g.setFont(fonts::sans(14.f, 600));
-        g.setColour(s.muted ? faint : text);
+        g.setColour(s.muted ? dim : text);
         g.drawFittedText(s.name, top.withTrimmedLeft(16), juce::Justification::centredLeft, 1, 0.9f);
         g.setFont(fonts::sans(12.f));
-        g.setColour(s.altered ? altered : (s.bypassed && !core.bypass()) ? bypass : faint);
-        String line2 = s.device;
-        if (s.muted) line2 = tr("muted_8b3e") + u8(" · ") + line2;
-        if (s.bypassed && !core.bypass()) line2 = tr("bypassed_4d19") + u8(" · ") + line2;
-        if (s.altered) line2 = core.monitorChannel().isNotEmpty() || core.monitorBand().isNotEmpty() ? tr("altered_44f0") : line2;
-        g.drawFittedText(line2, h.withTrimmedTop(34).withHeight(16), juce::Justification::centredLeft, 1, 0.9f);
+        g.setColour(s.altered ? altered : (bypassed && !core.bypass()) ? bypass : faint);
+        drawDeviceLine(g, h.withHeight(16), s.deviceHead, s.deviceTail, s.device);
     }
-    g.setColour(panelLine);
-    g.fillRect(r.getX(), col.getY(), r.getWidth(), 1);
-    // 2. Route and 3. chain picker.
-    auto rowText = [&](juce::Rectangle<int> row, const String& t, juce::Colour c) {
-        g.setFont(fonts::sans(13.f, 500));
-        g.setColour(c);
-        g.drawFittedText(t, row.withTrimmedRight(16), juce::Justification::centredLeft, 1, 0.9f);
-        icon(g, icons::chevron, juce::Rectangle<float>(float(row.getRight() - 12), float(row.getCentreY() - 5), 10.f, 10.f), faint, 2.f);
-    };
-    s.routeHit = col.removeFromTop(30);
-    rowText(s.routeHit, s.route, dim);
-    const bool noChain = s.slots.empty() && s.kind != Strip::System;
-    s.chainHit = col.removeFromTop(30);
-    rowText(s.chainHit, s.chain, noChain || s.kind == Strip::System ? faint : text);
-    // 4. Four plug-in slots.
+    // 2. Route: a faint "From"/"To", then the value with a solid underline and a chevron.
+    {
+        auto row = cell(30);
+        s.routeHit = row;
+        g.setFont(fonts::sans(12.f, 500));
+        g.setColour(faint);
+        const String lab = s.routeLabel + " ";
+        const int lw = textWidth(g.getCurrentFont(), lab);
+        g.drawText(lab, row.getX(), row.getY(), lw + 2, row.getHeight(), juce::Justification::centredLeft);
+        g.setFont(fonts::sans(12.f));
+        g.setColour(dim);
+        const String val = s.routeValue + u8(" ▾");
+        const int vw = std::min(row.getWidth() - lw, textWidth(g.getCurrentFont(), val));
+        g.drawText(val, row.getX() + lw, row.getY(), vw + 2, row.getHeight(), juce::Justification::centredLeft, true);
+        g.setColour(line);
+        g.fillRect(row.getX() + lw, row.getCentreY() + 7, vw, 1);
+    }
+    // 3. Chain picker.
+    {
+        auto row = cell(30);
+        s.chainHit = row;
+        const bool noChain = s.slots.empty();
+        const bool measuring = matchingStrip(s);
+        g.setFont(fonts::sans(13.f, noChain || measuring ? 500 : 600));
+        g.setColour(noChain || measuring ? faint : text);
+        const String t = measuring ? matchReadout() : s.chain + u8(" ▾");
+        g.drawFittedText(t, row, juce::Justification::centredLeft, 1, 0.9f);
+    }
+    // 4. Four plug-in slots. The add mark sits at the left of the first empty one.
     s.checks.clear();
     s.add = {};
     bool addShown = false;
+    const double slotRate = core.deviceInfo().sampleRate > 0 ? core.deviceInfo().sampleRate : 48000.0;
     for (int i = 0; i < kSlots; ++i) {
-        auto row = col.removeFromTop(kSlotH);
+        auto rowFull = col.removeFromTop(kSlotH);
+        const bool has = size_t(i) < s.slots.size();
+        const bool hot = has && (hoveredSlot == s.slots[size_t(i)].id
+                                 || (preview && hoveredSlot == 0 && s.slots[size_t(i)].name == "Pro-L 2"));
+        if (hot) {
+            g.setColour(control);
+            g.fillRect(rowFull.withTrimmedBottom(1));
+        }
         g.setColour(panelLine);
-        g.fillRect(row.getX(), row.getY(), row.getWidth(), 1);
-        if (size_t(i) < s.slots.size()) {
+        g.fillRect(full.getX(), rowFull.getBottom() - 1, full.getWidth(), 1);
+        auto row = rowFull.reduced(12, 0);
+        if (has) {
             const auto& v = s.slots[size_t(i)];
-            auto mark = row.removeFromLeft(20);
-            if (v.failed) {
-                icon(g, kReload, mark.withSizeKeepingCentre(13, 13).toFloat(), danger, 2.f);
-            } else if (v.active) {
-                icon(g, kCheck, mark.withSizeKeepingCentre(14, 14).toFloat(), bypassed ? fainter : accent, 2.4f);
-            }
+            auto mark = row.removeFromLeft(14);
+            row.removeFromLeft(7);
+            if (v.failed) icon(g, kReload, mark.withSizeKeepingCentre(13, 13).toFloat(), danger, 2.f);
+            else if (v.active && !bypassed) icon(g, kCheck, mark.withSizeKeepingCentre(12, 12).toFloat(), accent, 2.4f);
             s.checks.push_back({v.id, mark.withHeight(kSlotH)});
-            const String name = u8(v.name);
+            if (hot) {
+                const double ms = 1000.0 * v.latency / slotRate;
+                const String lt = num(ms, ms < 10.0 ? 2 : 1);
+                g.setFont(fonts::mono(11.f));
+                const int lw = textWidth(g.getCurrentFont(), lt);
+                g.setColour(dim);
+                g.drawText(lt, row.getRight() - lw, row.getY(), lw + 2, row.getHeight(), juce::Justification::centredRight);
+                row.setWidth(std::max(0, row.getWidth() - lw - 6));
+            }
+            const bool measuring = measuringSlot(v.id);
+            const String name = measuring ? matchReadout() : u8(v.name);
             g.setFont(fonts::sans(13.f, 500));
-            g.setColour(v.failed ? danger : (!v.active || bypassed) ? fainter : soft);
+            const auto ink = (v.failed && !measuring) ? danger : ((measuring || !v.active || bypassed) ? faint : text);
+            g.setColour(ink);
             g.drawFittedText(name, row, juce::Justification::centredLeft, 1, 0.9f);
             if (!v.active && !v.failed) {
                 const int w = std::min(row.getWidth(), textWidth(g.getCurrentFont(), name));
+                g.setColour(faint);
                 g.fillRect(row.getX(), row.getCentreY(), w, 1);
             }
-        } else if (!addShown && s.kind != Strip::System) {
-            s.add = row;
-            icon(g, icons::plus, row.withSizeKeepingCentre(14, 14).toFloat(), accent, 2.f);
+        } else if (!addShown) {
+            s.add = row.withHeight(kSlotH);
+            icon(g, icons::plus, row.withSizeKeepingCentre(14, 14).withX(row.getX()).toFloat(), accent, 2.f);
             addShown = true;
         }
     }
-    g.setColour(panelLine);
-    g.fillRect(r.getX(), col.getY(), r.getWidth(), 1);
-    // 5. Latency (dotted underline: hover explains it).
+    // 5. Latency, including System. Dotted underline, then "ms".
     {
-        auto row = col.removeFromTop(30);
-        if (s.kind != Strip::System) {
-            const String n = num(s.latencyMs, s.latencyMs < 10 ? 2 : 1);
-            g.setFont(fonts::mono(13.f, 500));
-            g.setColour(bypassed ? bypass : text);
-            const int w = textWidth(g.getCurrentFont(), n);
-            g.drawText(n, row.withWidth(w + 2), juce::Justification::centredLeft);
-            s.latency = row.withWidth(w + 30);
-            for (int dx = 0; dx < w; dx += 3) g.fillRect(row.getX() + dx, row.getCentreY() + 9, 1, 1);
-            g.setFont(fonts::sans(12.f));
-            g.setColour(faint);
-            g.drawText("ms", row.withTrimmedLeft(w + 6), juce::Justification::centredLeft);
-        }
+        auto row = cell(36);
+        const String n = num(s.latencyMs, s.latencyMs < 10 ? 2 : 1);
+        g.setFont(fonts::mono(20.f, 300));
+        g.setColour(bypassed ? bypass : s.muted ? dim : text);
+        const int w = textWidth(g.getCurrentFont(), n);
+        g.drawText(n, row.getX(), row.getY(), w + 2, row.getHeight(), juce::Justification::centredLeft);
+        dots(g, row.getX(), row.getBottom() - 6, w, faint);
+        s.latency = row.withWidth(w + 28);
+        g.setFont(fonts::sans(12.f, 500));
+        g.setColour(faint);
+        g.drawText("ms", row.getX() + w + 4, row.getY() + 2, 28, row.getHeight(), juce::Justification::centredLeft);
     }
-    // 8. Keys (bottom), 7. readout above them, 6. meter and fader in what is left.
-    auto keys = col.removeFromBottom(40).withSizeKeepingCentre(col.getWidth(), 24);
-    auto readout = col.removeFromBottom(52);
+    // 8. Keys, 7. readout, 6. meter and fader in what is left.
+    auto keys = col.removeFromBottom(42).reduced(12, 0).withTrimmedTop(8).withHeight(24);
+    auto readout = col.removeFromBottom(49);
     g.setColour(panelLine);
     g.fillRect(r.getX(), readout.getY(), r.getWidth(), 1);
     {
-        // Small stack top-left: max peak over LUFS; the volume large on the right.
+        auto inn = readout.reduced(12, 0);
         g.setFont(fonts::mono(12.f));
-        g.setColour(faint);
-        g.drawText(dbText(s.maxPeakDb), readout.getX(), readout.getY() + 8, 60, 14, juce::Justification::centredLeft);
+        g.setColour(dim);
+        const int rw = std::min(56, std::max(28, inn.getWidth() / 2));
+        s.readout = {inn.getX(), inn.getY(), rw, inn.getHeight()};
+        g.drawText(dbText(s.maxPeakDb), inn.getX(), inn.getY() + 4, rw, 14, juce::Justification::centredLeft);
         if (s.showLufs)
-            g.drawText(s.lufs > -100.f ? num(s.lufs, 1) : u8("—"), readout.getX(), readout.getY() + 24, 60, 14, juce::Justification::centredLeft);
+            g.drawText(s.lufs > -100.f ? num(s.lufs, 1) : u8("—"), inn.getX(), inn.getY() + 20, rw, 14, juce::Justification::centredLeft);
         g.setFont(fonts::mono(24.f, 300));
-        g.setColour(s.muted ? faint : text);
-        g.drawText(s.hasFader ? dbText(s.volumeDb) : u8("0,0").replace(",", String(decimalSeparator())), readout.withTrimmedTop(4),
-                   juce::Justification::centredRight);
+        g.setColour(s.muted ? dim : text);
+        g.drawText(s.hasFader ? dbText(s.volumeDb) : dbText(0.f), inn.withTrimmedTop(6), juce::Justification::centredRight);
     }
     {
-        auto mf = col.reduced(0, 12);
-        // Meters: one per channel, text-coloured fill, 1 px peak tick.
-        auto meters = mf.removeFromLeft(22);
-        for (int ch = 0; ch < 2; ++ch) {
-            auto m = meters.removeFromLeft(9);
-            meters.removeFromLeft(4);
-            g.setColour(control);
+        auto mf = col.withTrimmedLeft(14).withTrimmedRight(16).withTrimmedTop(14).withTrimmedBottom(8);
+        auto faderCol = mf.removeFromRight(20);
+        mf.removeFromRight(12);
+        const int nCh = std::max(1, s.meters);
+        const int mw = nCh * 5 + (nCh - 1) * 3;
+        auto meters = mf.withTrimmedLeft(std::max(0, mf.getWidth() - mw));
+        const juce::Colour ink = s.muted ? dim : text;
+        for (int ch = 0; ch < nCh; ++ch) {
+            auto m = meters.removeFromLeft(5);
+            if (ch + 1 < nCh) meters.removeFromLeft(3);
+            g.setColour(panelLine);
             g.fillRect(m);
-            const float p = meterPos(ch == 0 ? s.peakL : s.peakR);
-            const int fh = int(float(m.getHeight()) * p);
-            g.setColour((ch == 0 ? s.peakL : s.peakR) >= 1.f ? danger : (s.muted ? fainter : text));
-            g.fillRect(m.withTrimmedTop(m.getHeight() - fh));
+            const float lin = ch == 0 ? s.peakL : s.peakR;
+            const int fh = int(float(m.getHeight()) * meterPos(s.muted ? 0.f : lin));
+            g.setColour(lin >= 1.f && !s.muted ? danger : ink);
+            if (fh > 0) g.fillRect(m.getX(), m.getBottom() - fh, m.getWidth(), fh);
+            const float hold = ch == 0 ? s.holdL : s.holdR;
+            if (hold > 1e-4f && !s.muted) {
+                const int ty = m.getBottom() - int(float(m.getHeight()) * meterPos(hold));
+                g.setColour(text);
+                g.fillRect(m.getX() - 1, ty, m.getWidth() + 2, 1);
+            }
         }
-        // Fader: a track and a 2 px handle.
-        mf.removeFromLeft(18);
-        s.fader = mf.withWidth(36);
-        if (s.hasFader) {
-            auto track = s.fader.withSizeKeepingCentre(2, s.fader.getHeight());
-            g.setColour(line);
-            g.fillRect(track);
-            const int y = track.getBottom() - int(float(track.getHeight()) * faderPos(s.volumeDb));
-            g.setColour(text);
-            g.fillRect(s.fader.getX() + 4, y - 1, s.fader.getWidth() - 8, 2);
-            // 0 dB tick.
-            g.setColour(faint);
-            const int y0 = track.getBottom() - int(float(track.getHeight()) * faderPos(0.f));
-            g.fillRect(s.fader.getRight() + 2, y0, 6, 1);
-        } else {
-            s.fader = {};
-        }
+        auto track = faderCol.withTrimmedLeft(9).withWidth(1);
+        g.setColour(line);
+        g.fillRect(track);
+        const float pos = faderPos(s.hasFader ? s.volumeDb : 0.f);
+        const int y = track.getBottom() - int(float(track.getHeight()) * pos);
+        g.setColour(s.muted ? dim : text);
+        g.fillRect(track.getX() - 1, y, 3, std::max(0, track.getBottom() - y));
+        g.fillRect(faderCol.getX() + 1, y - 1, 18, 2);
+        s.fader = s.hasFader ? faderCol : juce::Rectangle<int>();
     }
-    // Keys: M, B, and L on outputs.
     auto key = [&](juce::Rectangle<int> k, const char* t, bool lit, juce::Colour on, juce::Colour onText) {
-        g.setColour(lit ? on : control);
-        g.fillRoundedRectangle(k.toFloat(), 4.f);
-        g.setFont(fonts::sans(12.f, 600));
+        if (lit) {
+            g.setColour(on);
+            g.fillRoundedRectangle(k.toFloat(), 4.f);
+        }
+        g.setColour(lit ? on : line);
+        g.drawRoundedRectangle(k.toFloat().reduced(0.5f), 4.f, 1.f);
+        g.setFont(fonts::mono(11.f, 500));
         g.setColour(lit ? onText : dim);
         g.drawText(t, k, juce::Justification::centred);
     };
-    const int kw = 32;
+    const int kw = 26;
     s.keyM = keys.removeFromLeft(kw);
     key(s.keyM, "M", s.muted, text, bg);
-    keys.removeFromLeft(6);
+    keys.removeFromLeft(4);
     s.keyB = keys.removeFromLeft(kw);
     key(s.keyB, "B", bypassed, bypass, onBypass);
-    keys.removeFromLeft(6);
+    keys.removeFromLeft(4);
     s.keyL = {};
     if (s.listenKey) {
         s.keyL = keys.removeFromLeft(kw);
@@ -457,7 +812,10 @@ void ConsoleView::paintFooter(Graphics& g, juce::Rectangle<int> r) {
                    + u8(" · ") + String(int64_t(dropouts)) + " " + tr("dropouts_5e8c");
     g.setFont(fonts::mono(11.f));
     g.setColour(faint);
-    g.drawText(t, r.reduced(16, 0), juce::Justification::centredLeft);
+    auto textR = r.reduced(16, 0);
+    g.drawText(t, textR, juce::Justification::centredLeft);
+    const int tw = textWidth(g.getCurrentFont(), t);
+    footerHit = {textR.getX(), r.getY(), std::min(textR.getWidth(), tw + 6), r.getHeight()};
 }
 
 int ConsoleView::problemCount() const {
@@ -469,110 +827,176 @@ int ConsoleView::problemCount() const {
 
 void ConsoleView::paintCompact(Graphics& g, Strip& s, juce::Rectangle<int> r, bool selected) {
     if (selected) { g.setColour(navOn); g.fillRect(r); }
-    s.header = r.withTrimmedBottom(36);
     auto c = r.reduced(12, 10);
     auto top = c.removeFromTop(18);
+    s.header = r.withTrimmedBottom(28);
     const auto lampR = juce::Rectangle<float>(float(top.getX()), float(top.getCentreY() - 4), 8.f, 8.f);
-    if (s.muted) lamp(g, lampR, faint, false); else if (s.altered) lamp(g, lampR, altered, true, true); else lamp(g, lampR, green, true);
-    g.setFont(fonts::sans(13.f, 600));
-    g.setColour(s.muted ? faint : text);
+    if (s.muted) lamp(g, lampR, faint, false);
+    else if (s.altered) lamp(g, lampR, altered, true, true);
+    else if (s.bypassed && !core.bypass()) lamp(g, lampR, bypass, false);
+    else lamp(g, lampR, green, true);
+    g.setFont(fonts::sans(14.f, 600));
+    g.setColour(s.muted ? dim : text);
     g.drawFittedText(s.name, top.withTrimmedLeft(16), juce::Justification::centredLeft, 1, 0.9f);
-    auto l2 = c.removeFromTop(18);
+    c.removeFromTop(7);
+    auto l2 = c.removeFromTop(16);
+    const String chainLine = s.kind == Strip::System && s.slots.empty()
+        ? (selected ? s.device + u8(" · ") + tr("no_chain_41c2").toLowerCase() : tr("no_chain_41c2"))
+        : (s.slots.empty() ? s.chain : s.chain + u8(" · ") + String(int(s.slots.size())));
+    const String lat = num(s.latencyMs, s.latencyMs < 10 ? 2 : 1);
     g.setFont(fonts::sans(12.f));
-    g.setColour(faint);
-    const String chainLine = s.kind == Strip::System ? s.device : s.chain + u8(" · ") + String(int(s.slots.size()));
-    const String lat = s.kind == Strip::System ? String() : num(s.latencyMs, s.latencyMs < 10 ? 2 : 1);
-    g.drawFittedText(chainLine, l2.withTrimmedRight(44), juce::Justification::centredLeft, 1, 0.9f);
+    g.setColour(selected ? text : dim);
+    if (matchingStrip(s)) {
+        g.setColour(faint);
+        g.drawText(matchReadout(), l2.withTrimmedRight(textWidth(fonts::mono(12.f), lat) + 8), juce::Justification::centredLeft, true);
+        g.setColour(selected ? text : dim);
+    } else {
+        // The artboard lets a long chain line run up to the latency figure instead of ellipsizing it.
+        g.drawText(chainLine, l2, juce::Justification::centredLeft, false);
+    }
     g.setFont(fonts::mono(12.f));
     g.drawText(lat, l2, juce::Justification::centredRight);
-    // Mini meter and keys.
-    auto bottom = c.removeFromBottom(24);
-    auto keys = bottom.removeFromRight(s.listenKey ? 3 * 26 : 2 * 26);
+    c.removeFromTop(7);
+    auto meter = c.removeFromTop(3);
+    g.setColour(selected ? line : panelLine);
+    g.fillRect(meter);
+    if (!s.muted) {
+        g.setColour(text);
+        const float lin = s.meters == 1 ? s.peakL : std::max(s.peakL, s.peakR);
+        g.fillRect(meter.withWidth(int(float(meter.getWidth()) * meterPos(lin))));
+    }
+    c.removeFromTop(7);
+    auto keys = c.removeFromTop(22);
     auto key = [&](juce::Rectangle<int> k, const char* t, bool lit, juce::Colour on, juce::Colour onText) {
-        k = k.withTrimmedLeft(4);
-        g.setColour(lit ? on : control);
-        g.fillRoundedRectangle(k.toFloat(), 4.f);
-        g.setFont(fonts::sans(11.f, 600));
+        if (lit) { g.setColour(on); g.fillRoundedRectangle(k.toFloat(), 4.f); }
+        g.setColour(lit ? on : line);
+        g.drawRoundedRectangle(k.toFloat().reduced(0.5f), 4.f, 1.f);
+        g.setFont(fonts::mono(10.f, 500));
         g.setColour(lit ? onText : dim);
         g.drawText(t, k, juce::Justification::centred);
     };
-    s.keyM = keys.removeFromLeft(26); key(s.keyM, "M", s.muted, text, bg);
-    s.keyB = keys.removeFromLeft(26); key(s.keyB, "B", s.bypassed, bypass, onBypass);
+    const int kw = 24;
+    s.keyM = keys.removeFromLeft(kw); key(s.keyM, "M", s.muted, text, bg);
+    keys.removeFromLeft(4);
+    s.keyB = keys.removeFromLeft(kw); key(s.keyB, "B", s.bypassed, bypass, onBypass);
     s.keyL = {};
-    if (s.listenKey) { s.keyL = keys.removeFromLeft(26); key(s.keyL, "L", s.altered, altered, onAltered); }
-    auto meter = bottom.withSizeKeepingCentre(bottom.getWidth() - 8, 6).withX(bottom.getX());
-    for (int ch = 0; ch < 2; ++ch) {
-        auto m = ch == 0 ? meter.removeFromTop(2) : meter.removeFromBottom(2);
-        g.setColour(control); g.fillRect(m);
-        g.setColour(s.muted ? fainter : text);
-        g.fillRect(m.withWidth(int(float(m.getWidth()) * meterPos(ch == 0 ? s.peakL : s.peakR))));
-    }
+    if (s.listenKey) { keys.removeFromLeft(4); s.keyL = keys.removeFromLeft(kw); key(s.keyL, "L", s.altered, altered, onAltered); }
     s.fader = {};
     s.checks.clear();
     s.add = {};
+    s.routeHit = {};
+    s.chainHit = {};
 }
 
 int ConsoleView::section(Graphics& g, juce::Rectangle<int>& area, const String& label, int height) {
     auto r = area.removeFromTop(height);
-    g.setColour(panelLine);
+    g.setColour(line);
     g.fillRect(r.getX(), r.getY(), r.getWidth(), 1);
     g.setFont(fonts::label());
     g.setColour(faint);
-    g.drawText(label, r.getX(), r.getY() + 14, kLabelW, 16, juce::Justification::centredLeft);
-    return r.getX() + kLabelW;
+    g.drawText(label, r.getX(), r.getY() + 16, kLabelW, 16, juce::Justification::centredLeft);
+    return r.getX() + kLabelW + 20;
 }
 
 void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) {
     const bool bypassed = s.bypassed;
     const int top = area.getY();
-    area = area.reduced(40, 24);
+    area = area.withTrimmedLeft(40).withTrimmedRight(40).withTrimmedTop(18);
     drawerChecks.clear();
     drawerNames.clear();
     drawerMore.clear();
     listenHits.clear();
-    // Header: label line, title, latency on the right, × in the corner.
-    drawerClose = area.withSize(24, 24).withX(area.getRight() - 24);
-    icon(g, icons::close, drawerClose.reduced(4).toFloat(), dim, 2.f);
-    auto head = area.removeFromTop(84).withTrimmedRight(40);
-    const String kind = s.kind == Strip::Input ? tr("input_6c2d") : s.kind == Strip::System ? tr("input_6c2d") : tr("output_2f6b");
+    channelHits.clear();
+    routeFaders.clear();
+    routeConnects.clear();
+    toMicRow = toMixRow = {};
+    // Close sits just above the title, into the right padding.
+    drawerClose = {area.getRight() - 4, area.getY() - 8, 16, 16};
+    icon(g, icons::close, drawerClose.toFloat(), dim, 1.8f);
+    auto head = area.removeFromTop(64);
+    // The close control occupies the corner. The latency block stops short of it, with the artboard's gap.
+    auto latCol = head.removeFromRight(240).withTrimmedRight(36).withTrimmedBottom(14);
+    auto title = head.withTrimmedRight(28).withTrimmedBottom(14);
     g.setFont(fonts::label());
     g.setColour(faint);
-    g.drawText(kind + u8(" · ") + s.device, head.getX(), head.getY(), head.getWidth() - 200, 16, juce::Justification::centredLeft);
-    g.setFont(fonts::sans(32.f, 700));
-    g.setColour(text);
-    g.drawFittedText(s.name, head.getX(), head.getY() + 22, head.getWidth() - 200, 40, juce::Justification::centredLeft, 1, 0.9f);
-    if (s.kind != Strip::System) {
-        auto lat = head.removeFromRight(180);
+    const String lab = s.drawerLabel + (s.kind == Strip::System ? String() : u8(" ▾"));
+    g.drawText(lab, title.getX(), title.getY(), title.getWidth(), 16, juce::Justification::centredLeft);
+    drawerTitle = {title.getX(), title.getY() + 20, title.getWidth(), 32};
+    const bool editing = renaming && renameIndex == open;
+    if (editing && nameEdit.getBounds() != drawerTitle) nameEdit.setBounds(drawerTitle);
+    else if (!editing && nameEdit.isVisible() && wantRename < 0) nameEdit.setVisible(false);
+    if (!editing) {
+        g.setFont(fonts::sans(28.f, 700));
+        g.setColour(text);
+        const String titleText = s.kind == Strip::System ? tr("system_sound_c8e2") : s.name;
+        g.drawFittedText(titleText, drawerTitle, juce::Justification::centredLeft, 1, 0.9f);
+    }
+    if (wantRename == open && !renaming && renamable(s)) {
+        const int strip = wantRename;
+        wantRename = -2;
+        juce::Component::SafePointer<ConsoleView> safe(this);
+        juce::MessageManager::callAsync([safe, strip] { if (safe) safe->armRename(strip); });
+    }
+    {
         g.setFont(fonts::label());
         g.setColour(faint);
-        g.drawText(tr("latency_1b5e"), lat.withHeight(16), juce::Justification::centredRight);
+        g.drawText(tr("latency_1b5e"), latCol.getX(), latCol.getY(), latCol.getWidth(), 16, juce::Justification::centredRight);
         const String n = num(s.latencyMs, s.latencyMs < 10 ? 2 : 1);
-        g.setFont(fonts::mono(36.f, 300));
-        g.setColour(bypassed ? bypass : text);
-        const int w = textWidth(g.getCurrentFont(), n);
-        auto numR = lat.withTrimmedTop(20).withHeight(44).withTrimmedRight(28);
-        drawerLatency = numR.withLeft(numR.getRight() - w).withRight(lat.getRight());
-        g.drawText(n, numR, juce::Justification::centredRight);
-        for (int dx = 0; dx < w; dx += 4) g.fillRect(numR.getRight() - w + dx, numR.getBottom() + 1, 2, 1);
+        g.setFont(fonts::mono(32.f, 300));
+        const int nw = textWidth(g.getCurrentFont(), n);
         g.setFont(fonts::sans(13.f));
-        g.setColour(faint);
-        g.drawText("ms", lat.withTrimmedTop(20).withHeight(44), juce::Justification::centredRight);
+        const int mw = textWidth(g.getCurrentFont(), "ms");
+        const int gap = 6;
+        const int block = nw + gap + mw;
+        const int bx = latCol.getRight() - block;
+        const int by = latCol.getY() + 20;
+        g.setFont(fonts::mono(32.f, 300));
+        g.setColour(bypassed ? bypass : text);
+        g.drawText(n, bx, by, nw + 2, 30, juce::Justification::centredLeft);
+        g.setFont(fonts::sans(13.f));
+        g.setColour(dim);
+        g.drawText("ms", bx + nw + gap, by + 11, mw + 2, 16, juce::Justification::centredLeft);
+        dots(g, bx, by + 30, block, dim);
+        drawerLatency = {bx, by, block, 32};
     }
-    // Mute and Bypass.
+    // Mute and Bypass, outlined. Bypass carries a hollow square.
     {
         auto row = area.removeFromTop(44).withHeight(28);
-        auto button = [&](juce::Rectangle<int> b, const String& t, bool lit, juce::Colour on, juce::Colour onText) {
-            g.setColour(lit ? on : control);
-            g.fillRoundedRectangle(b.toFloat(), 4.f);
+        auto button = [&](juce::Rectangle<int> b, const String& t, bool lit, juce::Colour on, juce::Colour onText, bool square) {
+            if (lit) {
+                g.setColour(on);
+                g.fillRoundedRectangle(b.toFloat(), 4.f);
+            }
+            g.setColour(lit ? on : line);
+            g.drawRoundedRectangle(b.toFloat().reduced(0.5f), 4.f, 1.f);
+            auto inn = b;
+            if (square) {
+                auto sq = inn.removeFromLeft(26).withTrimmedLeft(10).withSizeKeepingCentre(8, 8);
+                g.setColour(lit ? onText : dim);
+                g.drawRect(sq.toFloat(), 1.5f);
+                inn = inn.withTrimmedRight(4);
+            }
             g.setFont(fonts::sans(13.f, 500));
             g.setColour(lit ? onText : text);
-            g.drawText(t, b, juce::Justification::centred);
+            g.drawText(t, inn, juce::Justification::centred);
         };
-        drawerMute = row.removeFromLeft(84);
-        button(drawerMute, tr("mute_3d6a"), s.muted, text, bg);
+        g.setFont(fonts::sans(13.f, 500));
+        const String mt = tr("mute_3d6a");
+        const String bt = bypassed ? tr("bypassed_4d19") : tr("bypass_0a5c");
+        drawerMute = row.removeFromLeft(textWidth(g.getCurrentFont(), mt) + 20);
+        button(drawerMute, mt, s.muted, text, bg, false);
         row.removeFromLeft(8);
-        drawerBypass = row.removeFromLeft(96);
-        button(drawerBypass, bypassed ? tr("bypassed_4d19") : tr("bypass_0a5c"), bypassed, bypass, onBypass);
+        drawerBypass = row.removeFromLeft(textWidth(g.getCurrentFont(), bt) + 20 + 16);
+        button(drawerBypass, bt, bypassed, bypass, onBypass, true);
+        drawerRemove = {};
+        if (removable(s)) {
+            row.removeFromLeft(16);
+            const String rt = s.kind == Strip::Output ? tr("remove_output_4c8e") : tr("remove_input_2b5d");
+            g.setFont(fonts::sans(13.f));
+            drawerRemove = row.removeFromLeft(textWidth(g.getCurrentFont(), rt) + 4);
+            g.setColour(dim);
+            g.drawText(rt, drawerRemove, juce::Justification::centredLeft);
+        }
     }
     // Sections by endpoint kind.
     auto rowLine = [&](int x, int y, int w) { g.setColour(panelLine); g.fillRect(x, y, w, 1); };
@@ -581,93 +1005,202 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
     appFaders.clear();
     appMutes.clear();
     appSolos.clear();
+    // A routed send: live square, name, fader and a readout. Unrouted: a hollow square and Connect.
+    auto sendRow = [&](juce::Rectangle<int> row, const String& name, bool on, float db, const String& dragName,
+                       const String& connectKey, bool unitDb, const String& note) {
+        auto sq = juce::Rectangle<float>(float(row.getX()), float(row.getCentreY() - 4), 8.f, 8.f);
+        if (on) lamp(g, sq, green, true);
+        else { g.setColour(line); g.drawRect(sq, 1.5f); }
+        g.setFont(fonts::sans(14.f, on ? 500 : 400));
+        g.setColour(on ? text : faint);
+        g.drawFittedText(name, row.getX() + 20, row.getY(), 100, row.getHeight(), juce::Justification::centredLeft, 1, 0.9f);
+        if (!on) {
+            g.setFont(fonts::sans(13.f, 600));
+            g.setColour(accent);
+            const String c = tr("connect_6b0a");
+            auto act = juce::Rectangle<int>(row.getX() + 132, row.getY(), textWidth(g.getCurrentFont(), c) + 4, row.getHeight());
+            g.drawText(c, act, juce::Justification::centredLeft);
+            if (connectKey.isNotEmpty()) routeConnects.push_back({connectKey, act});
+            return;
+        }
+        auto fader = juce::Rectangle<int>(row.getX() + 132, row.getCentreY() - 7, 220, 14);
+        hFader(g, fader, faderPos(db), text);
+        if (dragName.isNotEmpty()) routeFaders.push_back({dragName, fader.expanded(0, 8)});
+        g.setFont(fonts::mono(13.f));
+        g.setColour(text);
+        g.drawText(dbText(db) + (unitDb ? " dB" : String()), fader.getRight() + 8, row.getY(), 64, row.getHeight(), juce::Justification::centredRight);
+        if (note.isNotEmpty()) {
+            g.setFont(fonts::label());
+            g.setColour(faint);
+            g.drawText(note, fader.getRight() + 80, row.getY(), std::max(0, row.getRight() - fader.getRight() - 80), row.getHeight(), juce::Justification::centredLeft);
+        }
+    };
+    auto dbScale = [&](juce::Rectangle<int> r) {
+        g.setFont(fonts::mono(10.f));
+        g.setColour(faint);
+        int floorDb = 0, topDb = 0;
+        meterScale(floorDb, topDb);
+        const int span = std::max(1, topDb - floorDb);
+        const int step = span <= 36 ? 6 : (span <= 72 ? 12 : 18);
+        auto label = [](int db) -> String {
+            if (db > 0) return "+" + String(db);
+            if (db < 0) return String(u8("−")) + String(-db);
+            return "0";
+        };
+        const int edge = 22;
+        auto drawInside = [&](int db) {
+            const int at = r.getX() + int(float(r.getWidth()) * float(db - floorDb) / float(span));
+            if (at - r.getX() < edge || r.getRight() - at < edge) return;
+            g.drawText(label(db), at - 14, r.getY(), 28, r.getHeight(), juce::Justification::centred);
+        };
+        g.drawText(label(floorDb), r.getX(), r.getY(), 28, r.getHeight(), juce::Justification::centredLeft);
+        g.drawText(label(topDb), r.getRight() - 28, r.getY(), 28, r.getHeight(), juce::Justification::centredRight);
+        int db = (floorDb / step) * step;
+        if (db <= floorDb) db += step;
+        for (; db < topDb; db += step) drawInside(db);
+        if (floorDb < 0 && 0 < topDb) drawInside(0);
+    };
     if (s.kind == Strip::System) {
         const auto rows = core.appRows();
         const auto info = core.deviceInfo();
         const double rate = info.sampleRate > 0 ? info.sampleRate : 48000.0;
-        int h = 48 + int(rows.size()) * kRowH;
-        for (auto& a : rows)
-            if (openApps.count(a.key)) h += (int(core.appSlots(a.key).size()) + 1) * 34;
+        constexpr int kAppH = 36;
+        int h = 12;
+        for (auto& a : rows) {
+            h += kAppH;
+            if (openApps.count(a.key)) {
+                const int n = int(core.appSlots(a.key).size());
+                h += n == 0 ? 60 : n * 30 + 30;
+            }
+        }
         const int x = section(g, area, tr("apps_b71c"), h);
-        int y = area.getY() - h + 6;
+        const int right = area.getRight();
+        int y = area.getY() - h + 8;
         for (auto& a : rows) {
             const auto slots = core.appSlots(a.key);
             const bool isOpen = openApps.count(a.key) > 0;
-            auto chev = juce::Rectangle<int>(x - 4, y, 24, kRowH);
-            appChevrons.push_back({a.key, chev});
             {
-                juce::Graphics::ScopedSaveState st(g);
-                const auto c = chev.withSizeKeepingCentre(12, 12).toFloat();
-                if (!isOpen) g.addTransform(juce::AffineTransform::rotation(-juce::MathConstants<float>::halfPi, c.getCentreX(), c.getCentreY()));
-                icon(g, icons::chevron, c, slots.empty() ? fainter : accent, 2.f);
-            }
-            drawAppIcon(g, a.bundleID, a.name, juce::Rectangle<float>(float(x + 22), float(y + 8), 22.f, 22.f));
-            g.setFont(fonts::sans(14.f, 500));
-            g.setColour(a.playing ? text : faint);
-            g.drawText(a.name, x + 54, y, 220, kRowH - 2, juce::Justification::centredLeft);
-            g.setFont(fonts::mono(13.f));
-            g.setColour(dim);
-            {   // fader, value, M and S
-                const int R = area.getRight();
-                const auto solo = juce::Rectangle<int>(R - 24, y + 8, 24, 22), mute = juce::Rectangle<int>(R - 52, y + 8, 24, 22);
+                juce::Graphics::ScopedSaveState dimRow(g);
+                if (!a.playing) g.setOpacity(0.55f);
+                auto chev = juce::Rectangle<int>(x, y, 28, kAppH);
+                appChevrons.push_back({a.key, chev});
+                {
+                    juce::Graphics::ScopedSaveState st(g);
+                    const auto c = chev.withSizeKeepingCentre(12, 12).toFloat();
+                    if (!isOpen) g.addTransform(juce::AffineTransform::rotation(-juce::MathConstants<float>::halfPi, c.getCentreX(), c.getCentreY()));
+                    icon(g, icons::chevron, c, isOpen ? accent : faint, 2.f);
+                }
+                drawAppIcon(g, a.bundleID, a.name, juce::Rectangle<float>(float(x + 28), float(y + 8), 20.f, 20.f));
+                const int nameX = x + 60;
+                g.setFont(fonts::sans(14.f));
+                g.setColour(text);
+                const int nw = textWidth(g.getCurrentFont(), a.name);
+                g.drawText(a.name, nameX, y, nw + 2, kAppH, juce::Justification::centredLeft);
+                int nameEnd = nameX + nw;
+                if (!a.playing) {
+                    g.setFont(fonts::label());
+                    g.setColour(faint);
+                    const String idle = tr("idle_4c18");
+                    g.drawText(idle, nameEnd + 6, y, 70, kAppH, juce::Justification::centredLeft);
+                    nameEnd += 6 + textWidth(g.getCurrentFont(), idle);
+                }
+                // chevron 16, icon 20, name 120, then the 200 px fader. A long name pushes the fader right.
+                const int faderX = std::max(nameEnd + 16, x + 192);
+                const auto fader = juce::Rectangle<int>(faderX, y + 11, 200, 14);
+                appFaders.push_back({a.key, fader});
+                const float pos = juce::jlimit(0.f, 1.f, ((a.muted ? app::Core::kAppMinDb : a.gainDb) - app::Core::kAppMinDb) / (app::Core::kAppMaxDb - app::Core::kAppMinDb));
+                hFader(g, fader, pos, text);
+                g.setFont(fonts::mono(13.f));
+                g.setColour(text);
+                g.drawText(dbText(a.muted ? -100.f : a.gainDb), fader.getRight() + 12, y, 56, kAppH, juce::Justification::centredRight);
+                const auto mute = juce::Rectangle<int>(fader.getRight() + 12 + 56 + 12, y + 7, 24, 22);
+                const auto solo = mute.withX(mute.getRight() + 4);
                 appMutes.push_back({a.key, mute});
                 appSolos.push_back({a.key, solo});
                 auto key = [&](juce::Rectangle<int> b, const char* t, bool lit) {
-                    g.setColour(lit ? text : control);
-                    g.fillRoundedRectangle(b.toFloat(), 4.f);
-                    g.setFont(fonts::sans(12.f, 600));
+                    if (lit) { g.setColour(text); g.fillRoundedRectangle(b.toFloat(), 4.f); }
+                    g.setColour(lit ? text : line);
+                    g.drawRoundedRectangle(b.toFloat().reduced(0.5f), 4.f, 1.f);
+                    g.setFont(fonts::mono(10.f, 500));
                     g.setColour(lit ? bg : dim);
                     g.drawText(t, b, juce::Justification::centred);
                 };
                 key(mute, "M", a.muted);
                 key(solo, "S", a.soloed);
-                g.setFont(fonts::mono(13.f));
-                g.setColour(dim);
-                g.drawText(fmtGain(a.gainDb, a.muted), R - 128, y, 70, kRowH - 2, juce::Justification::centredRight);
-                const auto fader = juce::Rectangle<int>(R - 288, y + 8, 150, 22);
-                appFaders.push_back({a.key, fader});
-                const float pos = juce::jlimit(0.f, 1.f, ((a.muted ? app::Core::kAppMinDb : a.gainDb) - app::Core::kAppMinDb) / (app::Core::kAppMaxDb - app::Core::kAppMinDb));
-                g.setColour(a.playing ? line : panelLine);
-                g.fillRect(fader.getX(), fader.getCentreY(), fader.getWidth(), 1);
-                g.setColour(a.playing ? text : faint);
-                g.fillRect(fader.getX() + int(pos * float(fader.getWidth() - 2)), fader.getCentreY() - 6, 2, 12);
+                if (core.uiPrefs().appLevel) {
+                    float lin = 0.f;
+                    if (auto it = appLevels.find(a.key); it != appLevels.end()) lin = it->second;
+                    auto bar = juce::Rectangle<int>(nameX, y + kAppH - 5, std::max(24, fader.getX() - nameX - 12), 3);
+                    g.setColour(panelLine);
+                    g.fillRect(bar);
+                    if (!a.muted && lin > 1e-4f) {
+                        g.setColour(text);
+                        g.fillRect(bar.withWidth(std::max(0, int(float(bar.getWidth()) * meterPos(lin)))));
+                    }
+                }
+                if (!slots.empty()) {
+                    int lat = 0;
+                    for (auto& v : slots) lat += v.active ? v.latency : 0;
+                    const double ms = 1000.0 * lat / rate;
+                    g.setFont(fonts::sans(12.f));
+                    g.setColour(dim);
+                    g.drawText(String(int(slots.size())) + " " + (slots.size() == 1 ? tr("plug_in_lc_3f2e") : tr("plug_ins_4a10"))
+                               + u8(" · ") + num(ms, ms < 10.0 ? 2 : 1) + " ms",
+                               solo.getRight() + 12, y, std::max(0, right - solo.getRight() - 12), kAppH, juce::Justification::centredLeft);
+                }
             }
-            if (!slots.empty()) {
-                int lat = 0;
-                for (auto& v : slots) lat += v.active ? v.latency : 0;
-                g.setFont(fonts::sans(12.f));
-                g.setColour(faint);
-                g.drawText(String(int(slots.size())) + " " + (slots.size() == 1 ? tr("plug_in_lc_3f2e") : tr("plug_ins_4a10")) + u8(" · ") + num(1000.0 * lat / rate, 2) + " ms",
-                           x + 280, y, 220, kRowH - 2, juce::Justification::centredLeft);
-            }
-            y += kRowH;
-            rowLine(x, y, area.getRight() - x);
+            y += kAppH;
+            rowLine(x, y, right - x);
             if (!isOpen) continue;
-            // The app's own plug-ins, in the chain row style, then its add action.
+            const int plugX = x + 86;
+            const int msX = right - 90 - 64;
+            if (slots.empty()) {
+                g.setFont(fonts::label());
+                g.setColour(faint);
+                g.drawText(tr("no_plug_ins_on_3c18") + a.name, plugX, y, right - plugX, 30, juce::Justification::centredLeft);
+                y += 30;
+            }
             for (auto& v : slots) {
-                auto mark = juce::Rectangle<int>(x + 22, y, 24, 34);
+                auto mark = juce::Rectangle<int>(x + 60, y, 22, 30);
                 if (v.failed) icon(g, kReload, mark.withSizeKeepingCentre(13, 13).toFloat(), danger, 2.f);
                 else if (v.active) icon(g, kCheck, mark.withSizeKeepingCentre(14, 14).toFloat(), accent, 2.4f);
                 drawerChecks.push_back({v.id, mark});
-                g.setFont(fonts::sans(13.f, 500));
+                g.setFont(fonts::sans(13.f));
                 g.setColour(v.failed ? danger : v.active ? text : fainter);
                 const String nm = u8(v.name);
                 const int nw = textWidth(g.getCurrentFont(), nm);
-                g.drawText(nm, x + 54, y, nw + 2, 34, juce::Justification::centredLeft);
-                drawerNames.push_back({v.id, {x + 54, y, nw, 34}});
-                g.setFont(fonts::mono(12.f));
-                g.setColour(dim);
-                g.drawText(num(1000.0 * v.latency / rate, 2), area.getRight() - 120, y, 120, 34, juce::Justification::centredRight);
-                y += 34;
+                g.drawText(nm, plugX, y, nw + 2, 30, juce::Justification::centredLeft);
+                drawerNames.push_back({v.id, {plugX, y, nw, 30}});
+                g.setFont(fonts::sans(12.f));
+                g.setColour(faint);
+                String fmt = u8(v.format);
+                if (fmt == "AudioUnit") fmt = "AU";
+                String sub = u8(v.maker) + u8(" · ") + fmt;
+                if (!v.pluginName.empty() && u8(v.pluginName) != nm) sub = u8(v.pluginName) + u8(" · ") + sub;
+                if (measuringSlot(v.id)) sub = matchReadout();
+                g.drawText(v.failed ? tr("plug_in_error_6f31") : sub, plugX + nw + 8, y, std::max(0, msX - plugX - nw - 16), 30, juce::Justification::centredLeft);
+                const double ms = 1000.0 * v.latency / rate;
+                g.setFont(fonts::mono(13.f));
+                g.setColour(text);
+                g.drawText(num(ms, ms < 10.0 ? 2 : 1), msX, y, 64, 30, juce::Justification::centredRight);
+                if (!v.failed) {
+                    if (hoveredSlot == v.id) {
+                        g.setFont(fonts::sans(16.f));
+                        g.setColour(dim);
+                        g.drawText(u8("⋯"), right - 28, y, 20, 30, juce::Justification::centredRight);
+                    }
+                    drawerMore.push_back({v.id, {right - 28, y, 24, 30}});
+                }
+                y += 30;
             }
-            g.setFont(fonts::sans(13.f, 500));
+            g.setFont(fonts::sans(13.f, 600));
             g.setColour(accent);
             const String addT = "+ " + tr("add_plug_in_a669");
-            auto add = juce::Rectangle<int>(x + 54, y, textWidth(g.getCurrentFont(), addT) + 8, 34);
+            auto add = juce::Rectangle<int>(plugX, y, textWidth(g.getCurrentFont(), addT) + 8, 28);
             g.drawText(addT, add, juce::Justification::centredLeft);
             appAdds.push_back({a.key, add});
-            y += 34;
-            rowLine(x, y, area.getRight() - x);
+            y += 30;
+            rowLine(x, y, right - x);
         }
         // Apps playing outside Zero Hijack, named, with the way to route them.
         juce::StringArray outside;
@@ -675,7 +1208,7 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
         outsideNames = outside.joinIntoString(", ");
         routeHelp = {};
         if (!outside.isEmpty()) {
-            auto note = area.removeFromTop(36);
+            auto note = area.removeFromTop(28);
             g.setFont(fonts::sans(12.f));
             g.setColour(faint);
             const String t = outsideNames + " " + (outside.size() == 1 ? tr("plays_outside_zero_hijack_5e2a") : tr("play_outside_zero_hijack_8c1b"));
@@ -687,49 +1220,125 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
             routeHelp = {x + tw + 12, note.getY() + 8, textWidth(g.getCurrentFont(), how) + 4, 20};
             g.drawText(how, routeHelp, juce::Justification::centredLeft);
         }
-    } else {
-        const String from = s.kind == Strip::Input ? tr("source_8e57") : tr("from_5a3c");
-        const int x = section(g, area, from, 48);
-        g.setFont(fonts::sans(14.f, 500));
+    } else if (s.kind == Strip::Input) {
+        const int h = 124;
+        const int x = section(g, area, tr("source_8e57"), h);
+        int y = area.getY() - h + 14;
+        const String labels[] = {"In 1", "In 2", "In 1+2", "In 3+4", u8("…")};
+        const int codes[] = {0, 1, 0x100, 2 | 0x100, -1};
+        const int cur = s.channel | (s.mono ? 0 : 0x100);
+        g.setFont(fonts::sans(13.f, 500));
+        int widths[5], total = 4;
+        for (int i = 0; i < 5; ++i) {
+            widths[i] = textWidth(g.getCurrentFont(), labels[i]) + 20;
+            total += widths[i] + (i ? 2 : 0);
+        }
+        g.setColour(line);
+        g.drawRoundedRectangle(juce::Rectangle<float>(float(x), float(y), float(total), 28.f).reduced(0.5f), 4.f, 1.f);
+        int sx = x + 2;
+        for (int i = 0; i < 5; ++i) {
+            auto b = juce::Rectangle<int>(sx, y + 2, widths[i], 24);
+            const bool on = codes[i] == cur;
+            if (on) {
+                g.setColour(control);
+                g.fillRoundedRectangle(b.toFloat(), 3.f);
+                g.setFont(fonts::sans(13.f, 600));
+                g.setColour(text);
+            } else {
+                g.setFont(fonts::sans(13.f));
+                g.setColour(dim);
+            }
+            g.drawText(labels[i], b, juce::Justification::centred);
+            if (codes[i] >= 0) channelHits.push_back({codes[i], b});
+            sx += widths[i] + 2;
+        }
+        y += 40;
+        const int mw = std::min(520, area.getRight() - x - 76);
+        dbScale({x, y, mw, 12});
+        g.setFont(fonts::label());
+        g.setColour(faint);
+        g.drawText(tr("peak_2a70"), x + mw + 12, y, 64, 12, juce::Justification::centredRight);
+        y += 18;
+        auto meter = juce::Rectangle<int>(x, y, mw, 6);
+        g.setColour(panelLine);
+        g.fillRect(meter);
+        const float lin = s.peakL;
+        g.setColour(lin >= 1.f ? danger : text);
+        g.fillRect(meter.withWidth(int(float(meter.getWidth()) * meterPos(lin))));
+        if (s.holdL > 1e-4f) {
+            const int tx = meter.getX() + int(float(meter.getWidth()) * meterPos(s.holdL));
+            g.setColour(text);
+            g.fillRect(tx, meter.getY() - 3, 1, 12);
+        }
+        g.setFont(fonts::mono(13.f));
         g.setColour(text);
-        g.drawText(s.kind == Strip::Input ? s.device : tr("system_5f1a"), x, area.getY() - 48, 300, 44, juce::Justification::centredLeft);
-        if (s.kind == Strip::Input) {
-            // Peak meter of the incoming signal, between the channel and the note.
-            auto well = juce::Rectangle<int>(x + 120, area.getY() - 48 + 18, 220, 8);
-            g.setColour(control);
-            g.fillRect(well);
-            const float lin = std::max(s.peakL, s.peakR);
-            g.setColour(lin >= 1.f ? danger : text);
-            g.fillRect(well.withWidth(int(float(well.getWidth()) * meterPos(lin))));
-            g.setFont(fonts::sans(12.f));
-            g.setColour(faint);
-            g.drawText(tr("gain_is_set_on_the_interface_7d4b"), x + 360, area.getY() - 48, area.getRight() - x - 360, 44, juce::Justification::centredRight);
+        g.drawText(dbText(toDb(s.holdL)), meter.getRight() + 12, y - 4, 64, 16, juce::Justification::centredRight);
+        g.setFont(fonts::label());
+        g.setColour(faint);
+        g.drawText(tr("gain_is_set_on_the_interface_7d4b"), x, y + 16, area.getRight() - x, 16, juce::Justification::centredLeft);
+    } else {
+        int nIn = 0;
+        for (auto& in : core.inputPaths()) ++nIn;
+        const bool micOut = s.key == "zh-mic";
+        const String dest = micOut ? String("zh-mic") : s.kind == Strip::Main ? String("main") : s.name;
+        const int rowsN = (micOut ? 0 : 1) + nIn;
+        const int h = 16 + rowsN * 36 + 8;
+        const int x = section(g, area, tr("from_5a3c"), h);
+        int y = area.getY() - h + 12;
+        if (!micOut) {
+            const float sysDb = core.systemSendDb(dest);
+            sendRow({x, y, area.getRight() - x, 28}, tr("system_5f1a"), true, sysDb, "sys:" + dest, {}, true, {});
+            y += 36;
+        }
+        for (auto& in : core.inputPaths()) {
+            const bool on = core.routeOn(in.name, dest);
+            const String key = routeKey(in.name, dest);
+            sendRow({x, y, area.getRight() - x, 28}, in.name, on, core.routeDb(in.name, dest), on ? key : String(), key, true, {});
+            y += 36;
         }
     }
     // Chain: Plug-in | ms | smp.
     if (s.kind != Strip::System) {
-        const int h = 56 + int(s.slots.size()) * kRowH + kRowH;
+        const int h = 88 + int(s.slots.size()) * kRowH;
         auto chainArea = area.withHeight(h);
         const int x = section(g, area, tr("chain_7d22"), h);
         const auto info = core.deviceInfo();
         const double rate = info.sampleRate > 0 ? info.sampleRate : 48000.0;
-        g.setFont(fonts::sans(13.f, 500));
+        g.setFont(fonts::sans(14.f, 600));
         g.setColour(text);
-        g.drawText(s.chain, chainArea.getX(), chainArea.getY() + 32, kLabelW - 12, 18, juce::Justification::centredLeft);
-        int y = chainArea.getY() + 8;
+        s.chainHit = {chainArea.getX(), chainArea.getY() + 34, kLabelW - 4, 20};
+        g.drawFittedText(s.chain + u8(" ▾"), s.chainHit, juce::Justification::centredLeft, 1, 0.9f);
+        int y = chainArea.getY() + 14;
+        const int right = chainArea.getRight();
+        constexpr int kMoreW = 120, kSmpW = 56, kMsW = 80;
+        const int moreX = right - kMoreW, smpX = moreX - kSmpW, msX = smpX - kMsW;
         g.setFont(fonts::label());
         g.setColour(faint);
-        g.drawText(tr("plug_in_1e9c"), x + 28, y, 200, 16, juce::Justification::centredLeft);
-        g.drawText("ms", chainArea.getRight() - 150, y, 60, 16, juce::Justification::centredRight);
-        g.drawText("smp", chainArea.getRight() - 80, y, 60, 16, juce::Justification::centredRight);
+        g.drawText(tr("plug_in_1e9c"), x + 22, y, 200, 16, juce::Justification::centredLeft);
+        if (matchingStrip(s)) {
+            const String msg = matchReadout();
+            const int used = textWidth(g.getCurrentFont(), tr("plug_in_1e9c"));
+            g.setColour(dim);
+            g.drawText(msg, x + 36 + used, y, std::max(0, msX - x - 44 - used), 16, juce::Justification::centredLeft, true);
+        }
+        g.drawText("ms", msX, y, kMsW, 16, juce::Justification::centredRight);
+        g.drawText("smp", smpX, y, kSmpW, 16, juce::Justification::centredRight);
         y += 24;
         if (bypassed) g.setOpacity(0.5f);
+        bool firstRow = true;
         for (auto& v : s.slots) {
-            rowLine(x, y, chainArea.getRight() - x);
+            g.setColour(firstRow ? line : panelLine);
+            g.fillRect(x, y, right - x, 1);
+            firstRow = false;
+            const bool hot = hoveredSlot == v.id || (preview && hoveredSlot == 0 && v.name == "Pro-L 2");
+            if (hot) {
+                g.setColour(control);
+                g.fillRoundedRectangle(juce::Rectangle<float>(float(x - 8), float(y + 1), float(right - x + 16), float(kRowH - 2)), 4.f);
+            }
             auto mark = juce::Rectangle<int>(x, y, 24, kRowH);
             if (v.failed) {
                 g.setColour(dangerBg);
-                g.fillRect(x, y + 1, chainArea.getRight() - x, kRowH - 1);
+                g.fillRect(x, y + 1, right - x, kRowH - 1);
                 icon(g, kReload, mark.withSizeKeepingCentre(14, 14).toFloat(), danger, 2.f);
             } else if (v.active) {
                 icon(g, kCheck, mark.withSizeKeepingCentre(16, 16).toFloat(), accent, 2.4f);
@@ -743,159 +1352,249 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
             drawerNames.push_back({v.id, {x + 28, y, nw, kRowH}});
             g.setFont(fonts::sans(12.f));
             g.setColour(faint);
-            g.drawText(v.failed ? tr("plug_in_error_6f31") : u8(v.maker) + u8(" · ") + u8(v.format), x + 40 + nw, y, 260, kRowH, juce::Justification::centredLeft);
-            g.setFont(fonts::mono(13.f));
-            g.setColour(dim);
-            g.drawText(num(1000.0 * v.latency / rate, 2), chainArea.getRight() - 150, y, 60, kRowH, juce::Justification::centredRight);
-            g.drawText(String(v.latency), chainArea.getRight() - 80, y, 60, kRowH, juce::Justification::centredRight);
-            icon(g, v.failed ? kTrash : icons::more, juce::Rectangle<float>(float(chainArea.getRight() - 16), float(y + 13), 14.f, 14.f), v.failed ? danger : faint, v.failed ? 1.8f : 2.f);
-            drawerMore.push_back({v.id, {chainArea.getRight() - 22, y, 26, kRowH}});
+            String fmt = u8(v.format);
+            if (fmt == "AudioUnit") fmt = "AU";
+            String sub = u8(v.maker) + u8(" · ") + fmt;
+            if (!v.pluginName.empty() && u8(v.pluginName) != nm) sub = u8(v.pluginName) + u8(" · ") + sub;
+            if (measuringSlot(v.id)) sub = matchReadout();
+            g.drawText(v.failed ? tr("plug_in_error_6f31") : sub, x + 36 + nw, y, std::max(0, msX - x - 44 - nw), kRowH, juce::Justification::centredLeft);
+            const double ms = 1000.0 * v.latency / rate;
+            g.setFont(fonts::mono(13.f, hot ? 600 : 400));
+            g.setColour(text);
+            g.drawText(num(ms, ms < 10.0 ? 2 : 1), msX, y, kMsW, kRowH, juce::Justification::centredRight);
+            g.setFont(fonts::mono(12.f));
+            g.setColour(faint);
+            g.drawText(String(v.latency), smpX, y, kSmpW, kRowH, juce::Justification::centredRight);
+            if (v.failed) icon(g, kTrash, juce::Rectangle<float>(float(right - 22), float(y + 13), 14.f, 14.f), danger, 1.8f);
+            else if (hot) {
+                g.setFont(fonts::sans(16.f));
+                g.setColour(dim);
+                g.drawText(u8("⋯"), moreX, y, kMoreW - 8, kRowH, juce::Justification::centredRight);
+            }
+            drawerMore.push_back({v.id, {moreX + kMoreW - 32, y, 28, kRowH}});
             y += kRowH;
         }
         g.setOpacity(1.f);
         rowLine(x, y, chainArea.getRight() - x);
-        g.setFont(fonts::sans(14.f, 500));
+        g.setFont(fonts::sans(13.f, 600));
         g.setColour(accent);
         const String addT = "+ " + tr("add_plug_in_a669");
-        drawerAdd = {x, y, textWidth(g.getCurrentFont(), addT) + 8, kRowH};
+        drawerAdd = {x + 22, y, textWidth(g.getCurrentFont(), addT) + 8, 36};
         g.drawText(addT, drawerAdd, juce::Justification::centredLeft);
     }
-    // System's own chain: empty, it is just the add button.
+    // System's own chain: the add action, then the saved-chain menu.
     if (s.kind == Strip::System) {
         const int x = section(g, area, tr("chain_7d22"), 48);
-        g.setFont(fonts::sans(14.f, 500));
+        const int by = area.getY() - 34;
+        g.setFont(fonts::sans(13.f, 600));
         g.setColour(accent);
         const String addT = "+ " + tr("add_plug_in_a669");
-        drawerAdd = {x, area.getY() - 48, textWidth(g.getCurrentFont(), addT) + 8, 48};
+        drawerAdd = {x + 22, by, textWidth(g.getCurrentFont(), addT) + 8, 28};
         g.drawText(addT, drawerAdd, juce::Justification::centredLeft);
+        g.setFont(fonts::sans(13.f));
+        g.setColour(dim);
+        const String saved = tr("use_a_saved_chain_7b24") + u8(" ▾");
+        const int sw = textWidth(g.getCurrentFont(), saved);
+        s.chainHit = {drawerAdd.getRight() + 16, by, sw + 2, 28};
+        g.drawText(saved, s.chainHit, juce::Justification::centredLeft);
+        g.fillRect(s.chainHit.getX(), s.chainHit.getBottom() - 6, sw, 1);
     }
-    // To (inputs, System): where it goes; "Connect" for the ones it does not reach.
-    toMicRow = toMixRow = {};
-    if (s.kind == Strip::Input || s.kind == Strip::System) {
-        bool toMic = false, toMix = true;
-        for (auto& in : core.inputPaths()) if (in.name == s.name) { toMic = in.toMic; toMix = in.toMix; }
-        std::vector<std::pair<String, bool>> rows;
-        if (s.kind == Strip::Input) rows.push_back({"ZH Mic", toMic});
+    // To. System fans out to the hardware outputs. An input reaches ZH Mic and, when connected, every output.
+    if (s.kind == Strip::System) {
+        std::vector<const Strip*> outs;
         for (auto& o : strips)
-            if (o.kind == Strip::Main || o.kind == Strip::Output) rows.push_back({o.name, toMix});
-        const int h = 24 + int(rows.size()) * 36;
+            if ((o.kind == Strip::Main || o.kind == Strip::Output) && o.key != "zh-mic") outs.push_back(&o);
+        const int rowsN = std::max(1, (int(outs.size()) + 1) / 2);
+        const int h = 16 + rowsN * 36 + 8;
         const int x = section(g, area, tr("to_8f3a"), h);
-        int y = area.getY() - h + 6;
-        for (size_t k = 0; k < rows.size(); ++k) {
-            auto row = juce::Rectangle<int>(x, y, area.getRight() - x, 36);
-            g.setFont(fonts::sans(14.f, 500));
-            g.setColour(rows[k].second ? text : faint);
-            g.drawText(rows[k].first, row, juce::Justification::centredLeft);
-            if (s.kind == Strip::Input) {
-                auto act = row.removeFromRight(120);
-                g.setFont(fonts::sans(13.f, 500));
-                g.setColour(rows[k].second ? dim : accent);
-                g.drawText(rows[k].second ? tr("disconnect_2e9f") : tr("connect_6b0a"), act, juce::Justification::centredRight);
-                if (k == 0) toMicRow = act; else if (k == 1) toMixRow = act;   // every output follows the same switch
-                if (k > 1) toMixRow = toMixRow.getUnion(act);
-            }
+        const int colW = std::max(200, (area.getRight() - x - 40) / 2);
+        const int y0 = area.getY() - h + 12;
+        for (size_t i = 0; i < outs.size(); ++i) {
+            const int col = int(i) / rowsN, row = int(i) % rowsN;
+            auto cell = juce::Rectangle<int>(x + col * (colW + 40), y0 + row * 36, colW, 28);
+            const String dest = outs[i]->kind == Strip::Main ? String("main") : outs[i]->name;
+            const float db = core.systemSendDb(dest);
+            const bool quiet = outs[i]->muted;
+            auto sq = juce::Rectangle<float>(float(cell.getX()), float(cell.getCentreY() - 4), 8.f, 8.f);
+            if (quiet) { g.setColour(faint); g.drawRect(sq, 1.5f); }
+            else lamp(g, sq, green, true);
+            g.setFont(fonts::sans(14.f));
+            g.setColour(quiet ? faint : text);
+            g.drawFittedText(outs[i]->name, cell.getX() + 20, cell.getY(), 100, cell.getHeight(), juce::Justification::centredLeft, 1, 0.9f);
+            auto fader = juce::Rectangle<int>(cell.getX() + 132, cell.getCentreY() - 7, std::max(40, cell.getWidth() - 132 - 58), 14);
+            routeFaders.push_back({"sys:" + dest, fader.expanded(0, 8)});
+            if (quiet) g.setOpacity(0.45f);
+            hFader(g, fader, faderPos(db), quiet ? dim : text);
+            g.setOpacity(1.f);
+            g.setFont(fonts::mono(13.f));
+            g.setColour(quiet ? faint : text);
+            g.drawText(dbText(db), cell.getRight() - 54, cell.getY(), 54, cell.getHeight(), juce::Justification::centredRight);
+        }
+    } else if (s.kind == Strip::Input) {
+        const bool toMic = core.routeOn(s.name, "zh-mic");
+        const float micDb = core.routeDb(s.name, "zh-mic");
+        const String micKey = routeKey(s.name, "zh-mic");
+        juce::StringArray ears;
+        for (auto& a : core.outsideApps()) if (!a.otherDevice.empty()) ears.add(u8(a.name));
+        String note;
+        if (ears.size() == 1) note = ears[0] + " " + tr("are_listening_2b91");
+        else if (ears.size() >= 2) note = ears[0] + tr("and_e44f") + ears[1] + " " + tr("are_listening_2b91");
+        std::vector<const Strip*> outs;
+        for (auto& o : strips)
+            if ((o.kind == Strip::Main || o.kind == Strip::Output) && o.key != "zh-mic") outs.push_back(&o);
+        const int rowsN = 1 + int(outs.size());
+        const int h = 12 + rowsN * 36 + 8;
+        const int x = section(g, area, tr("to_8f3a"), h);
+        int y = area.getY() - h + 10;
+        sendRow({x, y, area.getRight() - x, 28}, "ZH Mic", toMic, micDb, toMic ? micKey : String(), micKey, true, toMic ? note : String());
+        y += 36;
+        for (auto& o : outs) {
+            const String dest = o->kind == Strip::Main ? String("main") : o->name;
+            const bool on = core.routeOn(s.name, dest);
+            const String key = routeKey(s.name, dest);
+            sendRow({x, y, area.getRight() - x, 28}, o->name, on, core.routeDb(s.name, dest), on ? key : String(), key, true, {});
             y += 36;
-            rowLine(x, y, area.getRight() - x);
         }
     }
-    // Out (outputs): L/R meters with peak and LUFS, the Δ against what reaches the endpoint, volume, volume keys.
+    // Out: meters beside the volume. The number has no unit. The toggle comes before its words.
     drawerFader = volumeKeys = {};
     if (s.kind == Strip::Main || s.kind == Strip::Output) {
-        const int x = section(g, area, tr("out_4b19"), 132);
-        auto o = juce::Rectangle<int>(x, area.getY() - 132 + 14, area.getRight() - x, 112);
-        auto meters = o.removeFromTop(40);
-        auto readout = meters.removeFromRight(170);
-        for (int ch = 0; ch < 2; ++ch) {
-            auto m = meters.removeFromTop(14).withTrimmedBottom(6);
-            g.setFont(fonts::mono(11.f));
+        const int h = 150;
+        const int x = section(g, area, tr("out_4b19"), h);
+        auto block = juce::Rectangle<int>(x, area.getY() - h + 16, area.getRight() - x, h - 28);
+        auto volCol = block.removeFromRight(250);
+        block.removeFromRight(40);
+        int y = block.getY();
+        const int meterW = std::max(80, block.getWidth() - 16 - 10 - 50 - 10 - 64);
+        dbScale({block.getX() + 26, y, meterW, 12});
+        g.setFont(fonts::label());
+        g.setColour(faint);
+        g.drawText(tr("peak_2a70"), block.getX() + 26 + meterW + 10, y, 50, 12, juce::Justification::centredRight);
+        g.drawText("LUFS", block.getX() + 26 + meterW + 70, y, 64, 12, juce::Justification::centredRight);
+        y += 18;
+        float ref = 0.f;
+        for (auto& o : strips) if (o.kind == Strip::System) { ref = o.recentPeak; break; }
+        const bool havePeak = s.recentPeak > 1e-6f && ref > 1e-6f;
+        const float dPeak = havePeak ? 20.f * std::log10(s.recentPeak / ref) : 0.f;
+        const bool haveLufs = s.lufs > -100.f && inLufs > -100.f;
+        const float dLufs = haveLufs ? s.lufs - inLufs : 0.f;
+        juce::Rectangle<int> nums;
+        auto noteNum = [&](juce::Rectangle<int> n) { nums = nums.isEmpty() ? n : nums.getUnion(n); };
+        auto meterRow = [&](const char* lab, float lin, float hold, bool lufsCell) {
+            g.setFont(fonts::label());
             g.setColour(faint);
-            g.drawText(ch == 0 ? "L" : "R", m.removeFromLeft(16), juce::Justification::centredLeft);
-            m = m.withTrimmedRight(24);
-            g.setColour(control);
+            g.drawText(lab, block.getX(), y - 4, 16, 14, juce::Justification::centredLeft);
+            auto m = juce::Rectangle<int>(block.getX() + 26, y, meterW, 6);
+            g.setColour(panelLine);
             g.fillRect(m);
-            const float lin = ch == 0 ? s.peakL : s.peakR;
-            g.setColour(lin >= 1.f ? danger : text);
-            g.fillRect(m.withWidth(int(float(m.getWidth()) * meterPos(lin))));
-            // Scale ticks every 12 dB.
-            g.setColour(bg);
-            for (int db = -48; db < 0; db += 12) g.fillRect(m.getX() + int(float(m.getWidth()) * float(db + 60) / 60.f), m.getY(), 1, m.getHeight());
-        }
-        g.setFont(fonts::mono(13.f));
-        g.setColour(text);
-        g.drawText(dbText(s.maxPeakDb) + " dB", readout.removeFromTop(18), juce::Justification::centredRight);
-        g.setColour(dim);
-        g.drawText((s.lufs > -100.f ? num(s.lufs, 1) : u8("—")) + " LUFS", readout.removeFromTop(18), juce::Justification::centredRight);
-        // Δ: two-sided around the centre, peak and LUFS against what reaches the endpoint.
-        auto delta = o.removeFromTop(32).withTrimmedTop(6);
-        g.setFont(fonts::label());
-        g.setColour(faint);
-        g.drawText(u8("Δ"), delta.removeFromLeft(16), juce::Justification::centredLeft);
-        auto dreadout = delta.removeFromRight(170);
-        auto bar = delta.withTrimmedRight(24).withSizeKeepingCentre(delta.getWidth() - 24, 6);
-        g.setColour(control);
-        g.fillRect(bar);
-        const float dPeak = s.maxPeakDb > -99.f && inPeakDb > -99.f ? s.maxPeakDb - inPeakDb : 0.f;
-        const float dLufs = s.lufs > -100.f && inLufs > -100.f ? s.lufs - inLufs : 0.f;
-        const int cx = bar.getCentreX();
-        const int dw = int(float(bar.getWidth() / 2) * juce::jlimit(-1.f, 1.f, dLufs / 12.f));
-        g.setColour(text);
-        g.fillRect(dw >= 0 ? juce::Rectangle<int>(cx, bar.getY(), dw, bar.getHeight()) : juce::Rectangle<int>(cx + dw, bar.getY(), -dw, bar.getHeight()));
-        g.setColour(faint);
-        g.fillRect(cx, bar.getY() - 3, 1, bar.getHeight() + 6);
-        g.setFont(fonts::mono(12.f));
-        g.setColour(dim);
-        g.drawText(dbText(dPeak) + " / " + dbText(dLufs) + " LU", dreadout, juce::Justification::centredRight);
-        // Volume and the volume-keys toggle.
-        auto vol = o.removeFromTop(36).withTrimmedTop(6);
-        g.setFont(fonts::label());
-        g.setColour(faint);
-        const String vl = tr("volume_7e5a");
-        g.drawText(vl, vol.removeFromLeft(textWidth(fonts::label(), vl) + 12), juce::Justification::centredLeft);
-        auto keys = vol.removeFromRight(340);
-        drawerFader = vol.withTrimmedRight(24);
-        auto track = drawerFader.withSizeKeepingCentre(drawerFader.getWidth(), 2);
-        g.setColour(line);
-        g.fillRect(track);
-        const int hx = track.getX() + int(float(track.getWidth()) * faderPos(s.volumeDb));
-        g.setColour(text);
-        g.fillRect(hx - 1, drawerFader.getCentreY() - 8, 2, 16);
-        g.setFont(fonts::mono(13.f));
-        g.drawText(dbText(s.volumeDb) + " dB", keys.removeFromLeft(80), juce::Justification::centredRight);
-        keys.removeFromLeft(24);
-        // Toggle: only the main output follows the Mac's volume keys.
-        const bool on = s.kind == Strip::Main;
-        volumeKeys = keys.removeFromRight(34).withSizeKeepingCentre(30, 16);
-        g.setColour(on ? accent : control);
-        g.fillRoundedRectangle(volumeKeys.toFloat(), 8.f);
-        g.setColour(on ? onAccent : dim);
-        g.fillEllipse(juce::Rectangle<float>(float(on ? volumeKeys.getRight() - 14 : volumeKeys.getX() + 2), float(volumeKeys.getY() + 2), 12.f, 12.f));
-        g.setFont(fonts::sans(12.f));
-        g.setColour(dim);
-        g.drawFittedText(tr("mac_volume_keys_control_this_1d6c"), keys.withTrimmedRight(8), juce::Justification::centredRight, 1, 0.85f);
-    }
-    // Listen (outputs): two segmented controls, always visible.
-    if (s.listenKey) {
-        const int x = section(g, area, tr("listen_3e88"), 56);
-        const int y = area.getY() - 56 + 12;
-        auto segs = [&](int sx, std::initializer_list<std::pair<const char*, String>> items, const String& current) {
-            g.setFont(fonts::sans(13.f, 500));
-            for (auto& [name, label] : items) {
-                const int w = textWidth(g.getCurrentFont(), label) + 24;
-                juce::Rectangle<int> b(sx, y, w, 28);
-                const bool on = current == name;
-                g.setColour(on ? (String(name).isEmpty() ? control : altered) : bg);
-                g.fillRect(b);
-                g.setColour(line);
-                g.drawRect(b, 1);
-                g.setColour(on && String(name).isNotEmpty() ? onAltered : on ? text : dim);
-                g.drawText(label, b, juce::Justification::centred);
-                listenHits.push_back({String(name).isEmpty() ? (sx == x ? String("stereo") : String("full")) : String(name), b});
-                sx += w - 1;
+            if (!s.muted && lin > 1e-4f) {
+                g.setColour(lin >= 1.f ? danger : text);
+                g.fillRect(m.withWidth(std::max(0, int(float(m.getWidth()) * meterPos(lin)))));
             }
-            return sx;
+            if (!s.muted && hold > 1e-4f) {
+                const int tx = m.getX() + int(float(m.getWidth()) * meterPos(hold));
+                g.setColour(text);
+                g.fillRect(tx, m.getY() - 3, 1, 12);
+            }
+            g.setFont(fonts::mono(13.f));
+            g.setColour(text);
+            noteNum({m.getRight() + 10, y - 4, 50, 14});
+            g.drawText(dbText(toDb(hold)), m.getRight() + 10, y - 4, 50, 14, juce::Justification::centredRight);
+            if (lufsCell) {
+                g.setFont(fonts::mono(18.f, 300));
+                noteNum({m.getRight() + 70, y - 2, 64, 28});
+                g.drawText(s.lufs > -100.f ? num(s.lufs, 1) : u8("—"), m.getRight() + 70, y - 2, 64, 28, juce::Justification::centredRight);
+            }
+            y += 16;
         };
-        int sx = segs(x, {{"", tr("stereo_19a2")}, {"mono", tr("mono_2c8b")}, {"side", tr("side_5b07")}, {"left", tr("left_8d1f")}, {"right", tr("right_0e4c")}}, core.monitorChannel());
-        segs(sx + 16, {{"", tr("full_4f63")}, {"lows", tr("lows_7a30")}, {"lowmids", tr("low_mids_2d95")}, {"mids", tr("mids_6c48")}, {"highs", tr("highs_9b12")}}, core.monitorBand());
+        meterRow("L", s.peakL, s.holdL, true);
+        meterRow("R", s.meters == 1 ? 0.f : s.peakR, s.meters == 1 ? 0.f : s.holdR, false);
+        g.setFont(fonts::label());
+        g.setColour(faint);
+        g.drawText(u8("Δ"), block.getX(), y, 16, 12, juce::Justification::centredLeft);
+        auto bars = juce::Rectangle<int>(block.getX() + 26, y + 1, meterW, 9);
+        auto one = [&](juce::Rectangle<int> bar, float delta) {
+            g.setColour(control);
+            g.fillRect(bar);
+            const int cx = bar.getCentreX();
+            const int dw = int(float(bar.getWidth() / 2) * juce::jlimit(-1.f, 1.f, delta / 12.f));
+            g.setColour(text);
+            if (dw > 0) g.fillRect(cx, bar.getY(), dw, bar.getHeight());
+            else if (dw < 0) g.fillRect(cx + dw, bar.getY(), -dw, bar.getHeight());
+            g.setColour(dim);
+            g.fillRect(cx, bar.getY() - 2, 1, bar.getHeight() + 4);
+        };
+        one(bars.withHeight(3), havePeak ? dPeak : 0.f);
+        one(bars.withTrimmedTop(6).withHeight(3), haveLufs ? dLufs : 0.f);
+        g.setFont(fonts::mono(13.f));
+        g.setColour(text);
+        noteNum({block.getX() + 26 + meterW + 10, y - 2, 50, 14});
+        noteNum({block.getX() + 26 + meterW + 70, y - 2, 64, 14});
+        g.drawText(havePeak ? dbText(dPeak) : String(u8("—")), block.getX() + 26 + meterW + 10, y - 2, 50, 14, juce::Justification::centredRight);
+        g.drawText(haveLufs ? dbText(dLufs) : String(u8("—")), block.getX() + 26 + meterW + 70, y - 2, 64, 14, juce::Justification::centredRight);
+        drawerReadout = nums.expanded(4, 4);
+        g.setFont(fonts::label());
+        g.setColour(faint);
+        g.drawText(tr("volume_7e5a"), volCol.getX(), volCol.getY(), 56, 16, juce::Justification::centredLeft);
+        drawerFader = {volCol.getX() + 66, volCol.getY(), std::max(40, volCol.getWidth() - 66 - 48), 14};
+        hFader(g, drawerFader, faderPos(s.volumeDb), text);
+        g.setFont(fonts::mono(13.f));
+        g.setColour(text);
+        g.drawText(dbText(s.volumeDb), volCol.getRight() - 44, volCol.getY(), 44, 16, juce::Justification::centredRight);
+        if (s.key != "zh-mic") {
+            const bool on = keysOn(s);
+            auto pill = juce::Rectangle<int>(volCol.getX(), volCol.getY() + 30, 28, 16);
+            g.setColour(on ? accent : line);
+            g.fillRoundedRectangle(pill.toFloat(), 8.f);
+            g.setColour(on ? onAccent : dim);
+            g.fillEllipse(juce::Rectangle<float>(float(on ? pill.getRight() - 14 : pill.getX() + 2), float(pill.getY() + 2), 12.f, 12.f));
+            g.setFont(fonts::sans(13.f));
+            g.setColour(dim);
+            auto label = juce::Rectangle<int>(pill.getRight() + 10, pill.getY() - 2, std::max(0, volCol.getRight() - pill.getRight() - 10), 20);
+            g.drawFittedText(tr("mac_volume_keys_control_this_1d6c"), label, juce::Justification::centredLeft, 1, 0.85f);
+            volumeKeys = pill.getUnion(label);
+        }
+    }
+    // Listen: two groups. The selected segment is filled; a non-default choice is pink.
+    if (s.listenKey) {
+        const int h = 52;
+        const int x = section(g, area, tr("listen_3e88"), h);
+        const int y = area.getY() - h + 12;
+        auto group = [&](int sx, std::initializer_list<std::pair<const char*, String>> items, const String& current, bool channel) {
+            g.setFont(fonts::sans(13.f, 500));
+            std::vector<int> ws;
+            int total = 4;
+            for (auto& [name, label] : items) {
+                ws.push_back(textWidth(g.getCurrentFont(), label) + 20);
+                total += ws.back() + 2;
+            }
+            total -= 2;
+            g.setColour(line);
+            g.drawRoundedRectangle(juce::Rectangle<float>(float(sx), float(y), float(total), 28.f).reduced(0.5f), 4.f, 1.f);
+            int ax = sx + 2;
+            size_t i = 0;
+            for (auto& [name, label] : items) {
+                const bool def = String(name).isEmpty();
+                const bool on = def ? current.isEmpty() : current == name;
+                auto b = juce::Rectangle<int>(ax, y + 2, ws[i], 24);
+                if (on) {
+                    g.setColour(def ? control : altered);
+                    g.fillRoundedRectangle(b.toFloat(), 3.f);
+                    g.setFont(fonts::sans(13.f, 600));
+                    g.setColour(def ? text : onAltered);
+                } else {
+                    g.setFont(fonts::sans(13.f));
+                    g.setColour(dim);
+                }
+                g.drawText(label, b, juce::Justification::centred);
+                listenHits.push_back({def ? String(channel ? "stereo" : "full") : String(name), b});
+                ax += ws[i] + 2;
+                ++i;
+            }
+            return sx + total;
+        };
+        const int sx = group(x, {{"", tr("stereo_19a2")}, {"mono", tr("mono_2c8b")}, {"side", tr("side_5b07")}, {"left", tr("left_8d1f")}, {"right", tr("right_0e4c")}}, core.monitorChannel(), true);
+        group(sx + 24, {{"", tr("full_4f63")}, {"lows", tr("lows_7a30")}, {"lowmids", tr("low_mids_2d95")}, {"mids", tr("mids_6c48")}, {"highs", tr("highs_9b12")}}, core.monitorBand(), false);
     }
     drawerContentH = area.getY() - top + 48;
 }
@@ -906,58 +1605,44 @@ void ConsoleView::mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWhe
     repaint();
 }
 
-// ------------------------------------------------------------------ state banners (docs/DESIGN.md §6)
+// Bypass and altered listening, as one line in the header. The strips underneath do not move.
 
-int ConsoleView::stateBanners() const {
-    if (mini) return 0;
-    const bool altered = core.monitorChannel().isNotEmpty() || core.monitorBand().isNotEmpty();
-    return (core.bypass() ? 1 : 0) + (altered ? 1 : 0);
-}
-
-void ConsoleView::paintStateBanners(Graphics& g, juce::Rectangle<int> r) {
+void ConsoleView::paintStatusNotice(Graphics& g, juce::Rectangle<int> area) {
     backToFull = {};
-    auto banner = [&](juce::Colour fill, juce::Colour edge, juce::Colour ink, bool diamond, const String& bold, const String& rest) {
-        auto b = r.removeFromTop(48).reduced(16, 4);
-        g.setColour(fill);
-        g.fillRoundedRectangle(b.toFloat(), 6.f);
-        g.setColour(edge.withAlpha(0.5f));
-        g.drawRoundedRectangle(b.toFloat().reduced(0.5f), 6.f, 1.f);
-        auto in = b.reduced(14, 0);
-        lamp(g, juce::Rectangle<float>(float(in.getX()), float(in.getCentreY() - 4), 8.f, 8.f), edge, true, diamond);
-        in.removeFromLeft(18);
-        g.setFont(fonts::sans(13.f, 600));
-        g.setColour(edge);
-        const int bw = textWidth(g.getCurrentFont(), bold);
-        g.drawText(bold, in.removeFromLeft(bw + 6), juce::Justification::centredLeft);
-        g.setFont(fonts::sans(13.f));
-        g.setColour(ink);
-        return std::make_pair(in, rest);
-    };
-    if (core.bypass()) {
-        auto [in, rest] = banner(bypassBg, bypass, text, false, tr("bypassed_dot_8e21"), tr("every_chain_is_off_3f70"));
-        g.drawText(rest, in, juce::Justification::centredLeft);
-    }
+    if (area.getWidth() < 24) return;
+    const bool bypassed = core.bypass();
     const String ch = core.monitorChannel(), band = core.monitorBand();
-    if (ch.isNotEmpty() || band.isNotEmpty()) {
-        String mode;
-        for (auto& k : {ch, band})
-            if (k.isNotEmpty()) mode += (mode.isEmpty() ? String() : u8(" · ")) + tr("monitor_badge_" + k.toStdString());
-        String where;
-        for (auto& s : strips) if (s.kind == Strip::Main) where = s.name;
-        auto [in, rest] = banner(alteredBg, altered, text, true, tr("altered_dot_5d02"),
-                                 where + " " + tr("plays_9b40") + " " + mode + tr("not_what_its_chain_sends_61c7"));
-        g.setFont(fonts::sans(13.f, 600));
-        const String back = tr("back_to_stereo_full_2a8e");
-        const int w = textWidth(g.getCurrentFont(), back) + 20;
-        backToFull = in.removeFromRight(w).withSizeKeepingCentre(w, 26);
-        g.setColour(altered);
-        g.fillRoundedRectangle(backToFull.toFloat(), 4.f);
-        g.setColour(onAltered);
-        g.drawText(back, backToFull, juce::Justification::centred);
-        g.setFont(fonts::sans(13.f));
-        g.setColour(text);
-        g.drawFittedText(rest, in.withTrimmedRight(12), juce::Justification::centredLeft, 1, 0.9f);
+    const bool alteredOn = ch.isNotEmpty() || band.isNotEmpty();
+    if (!bypassed && !alteredOn) return;
+    String mode;
+    for (auto& k : {ch, band})
+        if (k.isNotEmpty()) mode += (mode.isEmpty() ? String() : u8(" · ")) + tr("monitor_badge_" + k.toStdString());
+    String where;
+    for (auto& s : strips) if (s.kind == Strip::Main) where = s.name;
+    String msg;
+    if (bypassed)
+        msg = tr("bypassed_dot_8e21") + " " + tr("every_chain_is_off_3f70");
+    if (alteredOn) {
+        const String listen = tr("altered_dot_5d02") + " " + where + " " + tr("plays_9b40") + " " + mode
+                             + tr("not_what_its_chain_sends_61c7");
+        msg = msg.isEmpty() ? listen : msg + u8("  ·  ") + listen;
     }
+    auto textR = area;
+    if (alteredOn) {
+        g.setFont(fonts::sans(12.f, 600));
+        const String back = tr("back_to_stereo_full_2a8e");
+        const int bw = textWidth(g.getCurrentFont(), back);
+        if (bw + 8 < area.getWidth()) {
+            backToFull = textR.removeFromRight(bw).withTrimmedTop(2).withTrimmedBottom(2);
+            textR.removeFromRight(10);
+            g.setColour(altered);
+            g.drawText(back, backToFull, juce::Justification::centredRight);
+        }
+    }
+    g.setFont(fonts::sans(12.f));
+    const auto ink = (bypassed && !alteredOn) ? bypass : (alteredOn && !bypassed) ? altered : text;
+    g.setColour(ink);
+    g.drawText(msg, textR, juce::Justification::centredLeft, true);
 }
 
 // ------------------------------------------------------------------ mini console (menu bar)
@@ -989,7 +1674,7 @@ void ConsoleView::paintMini(Graphics& g) {
         } else {
             bypassButton = h.removeFromRight(28).withSizeKeepingCentre(28, 28);
             g.setColour(dim);
-            g.drawRect(bypassButton.withSizeKeepingCentre(12, 12).toFloat(), 1.6f);
+            g.drawRect(bypassButton.withSizeKeepingCentre(8, 8).toFloat(), 1.5f);
         }
     }
     g.setColour(panelLine);
@@ -1031,8 +1716,8 @@ void ConsoleView::paintMini(Graphics& g) {
     const int lw = std::min(textWidth(g.getCurrentFont(), lbl) + 4, head.getWidth() * 45 / 100);
     g.drawText(lbl, head.removeFromLeft(lw), juce::Justification::centredLeft, true);
     g.setFont(fonts::sans(13.f, 500));
-    g.setColour(s.slots.empty() ? faint : text);
-    g.drawText(s.chain, head.withTrimmedLeft(12), juce::Justification::centredLeft, true);
+    g.setColour(matchingStrip(s) || s.slots.empty() ? faint : text);
+    g.drawText(matchingStrip(s) ? matchReadout() : s.chain, head.withTrimmedLeft(12), juce::Justification::centredLeft, true);
     const auto info = core.deviceInfo();
     const double rate = info.sampleRate > 0 ? info.sampleRate : 48000.0;
     for (auto& v : s.slots) {
@@ -1051,7 +1736,9 @@ void ConsoleView::paintMini(Graphics& g) {
         g.drawText(num(1000.0 * v.latency / rate, 2), row.removeFromRight(56), juce::Justification::centredRight);
         g.setFont(fonts::sans(13.f, 500));
         g.setColour(v.failed ? danger : v.active ? text : fainter);
-        const String nm = u8(v.name);
+        const bool measuring = measuringSlot(v.id);
+        const String nm = measuring ? matchReadout() : u8(v.name);
+        if (measuring) g.setColour(faint);
         const int nw = std::min(row.getWidth(), textWidth(g.getCurrentFont(), nm));
         g.drawFittedText(nm, row, juce::Justification::centredLeft, 1, 0.9f);
         drawerNames.push_back({v.id, row.withWidth(nw)});
@@ -1117,23 +1804,105 @@ void ConsoleView::paintMiniStrip(Graphics& g, Strip& s, juce::Rectangle<int> r, 
 }
 
 void ConsoleView::openDrawer(int strip) {
+    if (renaming && renameIndex != strip) commitRename();
+    if (wantRename >= 0 && wantRename != strip) wantRename = -1;
+    if (strip < 0) {
+        if (renaming || nameEdit.isVisible()) cancelRename();
+        else wantRename = -1;
+    }
     open = strip;
     drawerScroll = 0;
     rebuild();
 }
 
 bool ConsoleView::keyPressed(const juce::KeyPress& k) {
+    if (k == juce::KeyPress::escapeKey && renaming) { cancelRename(); return true; }
     if (k == juce::KeyPress::escapeKey && open >= 0) { openDrawer(-1); return true; }
     return false;
 }
 
 // ------------------------------------------------------------------ interaction
 
+void ConsoleView::showFooterMenu() {
+    juce::PopupMenu m;
+    const auto buffers = core.bufferSizes();
+    const uint32_t chosen = core.engineConfig().bufferFrames;
+    const int actual = int(core.deviceInfo().bufferFrames);
+    m.addSectionHeader(tr("buffer_size_7b3e"));
+    if (!buffers.empty()) {
+        for (size_t i = 0; i < buffers.size(); ++i)
+            m.addItem(int(i) + 1, String(int(buffers[i])) + tr("samples_fce1"), true, buffers[i] == chosen);
+        m.addItem(1000, tr("buffer_default_4d1a"), true, chosen == 0);
+    } else if (core.bufferSetByDevice()) {
+        m.addItem(-1, String(actual) + tr("samples_fce1") + u8(" · ") + tr("buffer_set_by_device_5b21"), false, false);
+    } else if (actual > 0) {
+        m.addItem(-1, String(actual) + tr("samples_fce1"), false, false);
+    }
+    m.addSeparator();
+    m.addItem(2000, tr("reset_dropouts_b49a"));
+    m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this).withTargetScreenArea(localAreaToGlobal(footerHit)),
+                    [this, buffers](int r) {
+                        if (r == 1000) core.setBuffer(0);
+                        else if (r == 2000) core.resetCounters();
+                        else if (r > 0 && r <= int(buffers.size())) core.setBuffer(buffers[size_t(r - 1)]);
+                    });
+}
+
+void ConsoleView::resetMeasurements(Strip& s) {
+    s.maxPeakDb = -100.f;
+    s.holdL = 0.f;
+    s.holdR = 0.f;
+    s.hist.fill(0.f);
+    s.histPos = 0;
+    s.holdAgeL = s.holdAgeR = 0;
+    s.recentPeak = 0.f;
+    // System's numbers are the input. The main strip's loudness is the output. Other strips keep their own peaks.
+    if (s.kind == Strip::System) {
+        inLufs = -200.f;
+        s.lufs = -200.f;
+        core.resetLoudness(true, false);
+    } else if (s.kind == Strip::Main) {
+        s.lufs = -200.f;
+        core.resetLoudness(false, true);
+    }
+    repaint();
+}
+
 void ConsoleView::mouseDown(const juce::MouseEvent& e) {
     const auto p = e.getPosition();
     dragStrip = -1;
     dragDrawerFader = false;
     dragApp = {};
+    dragRoute = {};
+    dragWidth = false;
+    if (renaming && !nameEdit.getBounds().contains(p)) commitRename();
+    if (e.mods.isPopupMenu()) {
+        for (size_t i = 0; i < strips.size(); ++i) {
+            auto& s = strips[i];
+            const bool onTitle = open == int(i) && p.y >= stripsArea().getY() + kCompactH && drawerTitle.contains(p);
+            if (!s.header.contains(p) && !onTitle) continue;
+            if (!removable(s) && !renamable(s)) continue;
+            juce::PopupMenu m;
+            if (renamable(s)) m.addItem(2, tr("rename_4e18"));
+            if (removable(s)) m.addItem(1, s.kind == Strip::Output ? tr("remove_output_4c8e") : tr("remove_input_2b5d"));
+            const auto kind = s.kind;
+            const String name = s.name;
+            const auto area = onTitle ? drawerTitle : s.header.withHeight(28);
+            m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this).withTargetScreenArea(localAreaToGlobal(area)),
+                            [this, kind, name](int r) {
+                                if (r == 2) {
+                                    for (size_t n = 0; n < strips.size(); ++n)
+                                        if (strips[n].kind == kind && strips[n].name == name) { beginRename(int(n)); break; }
+                                } else if (r == 1) {
+                                    if (kind == Strip::Output) core.removeOutputPath(name);
+                                    else core.removeInputPath(name);
+                                    openDrawer(-1);
+                                }
+                            });
+            return;
+        }
+        return;
+    }
     if (bypassButton.contains(p)) { core.setBypass(!core.bypass()); rebuild(); return; }
     if (backToFull.contains(p)) { core.toggleMonitor("off"); rebuild(); return; }
     if (settingsButton.contains(p)) { if (onSettings) onSettings(); return; }
@@ -1142,25 +1911,78 @@ void ConsoleView::mouseDown(const juce::MouseEvent& e) {
         if (onLatency) onLatency(localAreaToGlobal(open >= 0 ? drawerLatency : strips[size_t(at)].latency), strips[size_t(at)].slots, true);
         return;
     }
-    if (!mini && addOutput.contains(p) && open < 0) { showAddOutputMenu(); return; }
-    if (!mini && addInput.contains(p) && open < 0) { showAddInputMenu(); return; }
+    if (!mini && addOutput.contains(p)) { showAddOutputMenu(); return; }
+    if (!mini && addInput.contains(p)) { showAddInputMenu(); return; }
+    if (!mini && stripWidthHit.contains(p)) {
+        const int saved = core.uiPrefs().stripWidth;
+        widthDragOrigin = juce::jlimit(kStripMin, kStripMax, saved > 0 ? saved : kStripDesign);
+        stripWidth = widthDragOrigin;
+        dragWidth = true;
+        setMouseCursor(juce::MouseCursor::LeftRightResizeCursor);
+        return;
+    }
     if (p.y < kHeaderH) { if (onDragWindow) onDragWindow(e.getNumberOfClicks() == 2); return; }
     if (open >= 0 && size_t(open) < strips.size()) {
         auto& s = strips[size_t(open)];
         if (drawerClose.contains(p)) { openDrawer(-1); return; }
+        if (p.y >= stripsArea().getY() + kCompactH && drawerTitle.contains(p) && e.getNumberOfClicks() == 2) { beginRename(open); return; }
+        if (volumeKeys.contains(p)) {
+            if (s.kind == Strip::Main || keysOn(s)) core.setVolumeKeysTarget({});
+            else core.setVolumeKeysTarget(s.name);
+            rebuild();
+            return;
+        }
+        if (drawerRemove.contains(p)) {
+            if (s.kind == Strip::Output) core.removeOutputPath(s.name);
+            else if (s.kind == Strip::Input) core.removeInputPath(s.name);
+            openDrawer(-1);
+            return;
+        }
         if (!mini && drawerMute.contains(p)) { toggleMute(s); return; }
         if (!mini && drawerBypass.contains(p)) { core.setEndpointBypassed(s.key, !core.endpointBypassed(s.key)); rebuild(); return; }
-        if (drawerAdd.contains(p)) { if (onAddPlugin) onAddPlugin(s.key); return; }
-        if (routeHelp.contains(p)) { if (onRoutingHelp) onRoutingHelp(outsideNames); return; }
-        if (toMicRow.contains(p) || toMixRow.contains(p))
-            for (auto& in : core.inputPaths())
-                if (in.name == s.name) {
-                    const bool mic = toMicRow.contains(p);
-                    core.setInputPath(in.name, in.gainDb, in.muted, mic ? in.toMix : !in.toMix, mic ? !in.toMic : in.toMic);
+        for (auto& [code, r] : channelHits)
+            if (r.contains(p)) {
+                core.setInputChannel(s.name, code & 0xff, (code & 0x100) == 0);
+                rebuild();
+                return;
+            }
+        for (auto& [key, r] : routeConnects)
+            if (r.contains(p)) {
+                String input, dest;
+                if (splitRoute(key, input, dest)) {
+                    core.setRouteOn(input, dest, !core.routeOn(input, dest));
+                    core.broadcast();
+                    rebuild();
+                }
+                return;
+            }
+        for (auto& [name, r] : routeFaders)
+            if (r.contains(p)) {
+                if (e.getNumberOfClicks() == 2) {
+                    if (name.startsWith("sys:")) core.setSystemSendDb(name.fromFirstOccurrenceOf(":", false, false), 0.f);
+                    else {
+                        String input, dest;
+                        if (splitRoute(name, input, dest)) core.setRouteDb(input, dest, 0.f);
+                    }
+                    core.broadcast();
                     rebuild();
                     return;
                 }
-        if (!mini && drawerFader.contains(p)) { dragStrip = open; dragDrawerFader = true; mouseDrag(e); return; }
+                dragRoute = name;
+                mouseDrag(e);
+                return;
+            }
+        if (s.chainHit.contains(p)) { showChainMenu(open, s.chainHit); return; }
+        if (drawerAdd.contains(p)) { if (onAddPlugin) onAddPlugin(s.key); return; }
+        if (routeHelp.contains(p)) { if (onRoutingHelp) onRoutingHelp(outsideNames); return; }
+        if (drawerReadout.contains(p)) { resetMeasurements(s); return; }
+        if (!mini && drawerFader.contains(p)) {
+            if (e.getNumberOfClicks() == 2) { zeroStrip(s); return; }
+            dragStrip = open;
+            dragDrawerFader = true;
+            mouseDrag(e);
+            return;
+        }
         for (auto& [id, r] : drawerChecks)
             if (r.contains(p)) {
                 bool failed = false;
@@ -1183,7 +2005,12 @@ void ConsoleView::mouseDown(const juce::MouseEvent& e) {
         for (auto& [key, r] : appSolos)
             if (r.contains(p)) { for (auto& a : core.appRows()) if (a.key == key) core.setAppSoloed(key, !a.soloed); repaint(); return; }
         for (auto& [key, r] : appFaders)
-            if (r.expanded(0, 6).contains(p)) { dragApp = key; mouseDrag(e); return; }
+            if (r.expanded(0, 6).contains(p)) {
+                if (e.getNumberOfClicks() == 2) { core.setAppGain(key, 0.f); rebuild(); return; }
+                dragApp = key;
+                mouseDrag(e);
+                return;
+            }
         for (auto& [key, r] : appChevrons)
             if (r.contains(p)) { if (!openApps.erase(key)) openApps.insert(key); repaint(); return; }
         for (auto& [key, r] : appAdds)
@@ -1192,12 +2019,15 @@ void ConsoleView::mouseDown(const juce::MouseEvent& e) {
             if (r.contains(p)) {
                 const bool channel = name == "stereo" || name == "mono" || name == "side" || name == "left" || name == "right";
                 const String cur = channel ? core.monitorChannel() : core.monitorBand();
+                // Stereo and Full clear the group. Pressing the active segment again does the same: mono returns to stereo,
+                // a band returns to full, and the other group stays as it is.
                 if (name == "stereo" || name == "full") { if (cur.isNotEmpty()) core.toggleMonitor(cur); }
-                else if (cur != name) core.toggleMonitor(name);
+                else core.toggleMonitor(name);
                 rebuild();
                 return;
             }
     }
+    if (!mini && footerHit.contains(p)) { showFooterMenu(); return; }
     for (size_t i = 0; i < strips.size(); ++i) {
         auto& s = strips[i];
         for (auto& [id, r] : s.checks)
@@ -1214,19 +2044,45 @@ void ConsoleView::mouseDown(const juce::MouseEvent& e) {
         if (s.keyM.contains(p)) { toggleMute(s); return; }
         if (s.keyB.contains(p)) { core.setEndpointBypassed(s.key, !core.endpointBypassed(s.key)); rebuild(); return; }
         if (s.keyL.contains(p)) { if (s.altered) core.toggleMonitor("off"); else openDrawer(int(i)); return; }
+        if (open < 0 && !mini && s.readout.contains(p)) { resetMeasurements(s); return; }
         if (s.header.contains(p)) { openDrawer(open == int(i) ? -1 : int(i)); if (onOpen) onOpen(int(i)); return; }
-        if (s.fader.contains(p) && s.hasFader) { dragStrip = int(i); mouseDrag(e); return; }
+        if (s.fader.contains(p) && s.hasFader) {
+            if (e.getNumberOfClicks() == 2) { zeroStrip(s); return; }
+            dragStrip = int(i);
+            mouseDrag(e);
+            return;
+        }
     }
 }
 
 void ConsoleView::mouseDrag(const juce::MouseEvent& e) {
+    if (dragWidth) {
+        stripWidth = juce::jlimit(kStripMin, kStripMax, widthDragOrigin + e.getDistanceFromDragStartX());
+        setMouseCursor(juce::MouseCursor::LeftRightResizeCursor);
+        repaint();
+        return;
+    }
+    if (dragRoute.isNotEmpty()) {
+        for (auto& [name, r] : routeFaders)
+            if (name == dragRoute) {
+                const float pos = juce::jlimit(0.f, 1.f, float(e.getPosition().x - r.getX()) / float(std::max(1, r.getWidth())));
+                const float db = faderDb(pos);
+                if (name.startsWith("sys:")) core.setSystemSendDb(name.fromFirstOccurrenceOf(":", false, false), db);
+                else {
+                    String input, dest;
+                    if (splitRoute(name, input, dest)) core.setRouteDb(input, dest, db);
+                }
+                repaint();
+            }
+        return;
+    }
     if (dragApp.isNotEmpty()) {
         for (auto& [key, r] : appFaders)
             if (key == dragApp) {
                 const float pos = juce::jlimit(0.f, 1.f, float(e.getPosition().x - r.getX()) / float(std::max(1, r.getWidth() - 2)));
                 const float db = app::Core::kAppMinDb + pos * (app::Core::kAppMaxDb - app::Core::kAppMinDb);
                 for (auto& a : core.appRows()) if (a.key == key && a.muted) core.setAppMuted(key, false);
-                core.setAppGain(key, db);
+                core.setAppGainLive(key, db);
                 repaint();
             }
         return;
@@ -1236,32 +2092,160 @@ void ConsoleView::mouseDrag(const juce::MouseEvent& e) {
     const float pos = dragDrawerFader ? float(e.getPosition().x - drawerFader.getX()) / float(std::max(1, drawerFader.getWidth()))
                                       : 1.f - float(e.getPosition().y - s.fader.getY()) / float(std::max(1, s.fader.getHeight()));
     s.volumeDb = faderDb(juce::jlimit(0.f, 1.f, pos));
-    if (s.kind == Strip::Main) {
-        // The master volume is the driver's 0..1 scalar (it attenuates only).
-        const float db = std::min(0.f, s.volumeDb);
-        core.setMasterVolume(db <= -64.f ? 0.f : std::pow((db + 64.f) / 64.f, 2.f));
-    } else if (s.kind == Strip::Output) {
-        for (auto& o : core.outputPaths())
-            if (o.name == s.name) core.setOutputPath(o.name, o.pair, s.volumeDb, o.muted);
+    if (keysOn(s)) {
+        // The device's volume control is slow. Paint every move and push it a few times a second.
+        const auto now = juce::Time::getMillisecondCounter();
+        if (now - lastMasterMs >= 16) { lastMasterMs = now; pushMaster(core, s.volumeDb); }
+    } else if (s.kind == Strip::Main) {
+        core.setMainGainDb(s.volumeDb);
+    } else if (s.kind == Strip::Output && s.key != "zh-mic") {
+        core.setOutputGainDb(s.name, s.volumeDb);
     } else if (s.kind == Strip::Input) {
-        for (auto& in : core.inputPaths())
-            if (in.name == s.name) core.setInputPath(in.name, s.volumeDb, in.muted, in.toMix, in.toMic);
+        core.setInputGainDb(s.name, s.volumeDb);
     }
     repaint();
 }
 
-void ConsoleView::mouseUp(const juce::MouseEvent&) { dragStrip = -1; dragDrawerFader = false; dragApp = {}; }
+void ConsoleView::mouseUp(const juce::MouseEvent& e) {
+    if (dragWidth) {
+        if (e.getDistanceFromDragStartX() != 0) {
+            auto prefs = core.uiPrefs();
+            prefs.stripWidth = juce::jlimit(kStripMin, kStripMax, stripWidth);
+            core.setUiPrefs(prefs);
+        }
+        dragWidth = false;
+    }
+    if (dragStrip >= 0 && size_t(dragStrip) < strips.size() && keysOn(strips[size_t(dragStrip)]))
+        pushMaster(core, strips[size_t(dragStrip)].volumeDb);
+    const bool was = dragStrip >= 0 || dragApp.isNotEmpty() || dragRoute.isNotEmpty();
+    dragStrip = -1;
+    dragDrawerFader = false;
+    dragApp = {};
+    dragRoute = {};
+    if (was) core.broadcast();
+}
+
+void ConsoleView::zeroStrip(Strip& s) {
+    if (keysOn(s)) pushMaster(core, 0.f);
+    else if (s.kind == Strip::Main) core.setMainGainDb(0.f);
+    else if (s.kind == Strip::Output && s.key != "zh-mic") core.setOutputGainDb(s.name, 0.f);
+    else if (s.kind == Strip::Input) core.setInputGainDb(s.name, 0.f);
+    else return;
+    core.broadcast();
+    rebuild();
+}
+
+bool ConsoleView::removable(const Strip& s) const {
+    if (s.kind == Strip::Input) return true;
+    if (s.kind == Strip::Output && s.key != "zh-mic") return core.outputRemovable(s.name);
+    return false;
+}
+
+bool ConsoleView::renamable(const Strip& s) const {
+    if (s.kind == Strip::System) return false;
+    if (s.kind == Strip::Output && s.key == "zh-mic") return false;
+    return s.kind == Strip::Input || s.kind == Strip::Main || s.kind == Strip::Output;
+}
+
+bool ConsoleView::keysOn(const Strip& s) const {
+    const auto who = core.volumeKeysTarget();
+    if (s.kind == Strip::Main) return who.isEmpty();
+    if (s.kind == Strip::Output && s.key != "zh-mic") return who == s.name;
+    return false;
+}
+
+void ConsoleView::beginRename(int strip) {
+    if (strip < 0 || size_t(strip) >= strips.size() || !renamable(strips[size_t(strip)])) return;
+    if (renaming && renameIndex == strip) {
+        nameEdit.grabKeyboardFocus();
+        nameEdit.selectAll();
+        return;
+    }
+    wantRename = strip;
+    if (open != strip) openDrawer(strip);
+    else repaint();
+}
+
+void ConsoleView::armRename(int strip) {
+    if (wantRename != -2 || strip != open || size_t(strip) >= strips.size() || !renamable(strips[size_t(strip)]) || drawerTitle.isEmpty()) {
+        if (wantRename == -2 && strip != open) wantRename = -1;
+        return;
+    }
+    nameEdit.setFont(fonts::sans(28.f, 700));
+    nameEdit.setText(strips[size_t(strip)].name, false);
+    nameEdit.setBounds(drawerTitle);
+    nameEdit.setVisible(true);
+    nameEdit.grabKeyboardFocus();
+    nameEdit.selectAll();
+    renaming = true;
+    renameIndex = strip;
+    wantRename = -1;
+}
+
+void ConsoleView::commitRename() {
+    if (!renaming) return;
+    const int pending = wantRename;
+    renaming = false;
+    const int idx = renameIndex;
+    renameIndex = -1;
+    const String typed = nameEdit.getText().trim();
+    nameEdit.setVisible(false);
+    wantRename = pending >= 0 && pending != idx ? pending : -1;
+    if (idx >= 0 && size_t(idx) < strips.size()) {
+        auto& s = strips[size_t(idx)];
+        if (s.kind == Strip::Main) {
+            if (typed != s.name) core.setMainName(typed);
+        } else if (s.kind == Strip::Output) {
+            if (typed.isNotEmpty() && typed != s.name) core.renameOutput(s.name, typed);
+        } else if (s.kind == Strip::Input) {
+            if (typed.isNotEmpty() && typed != s.name) core.renameInput(s.name, typed);
+        }
+    }
+    rebuild();
+}
+
+void ConsoleView::cancelRename() {
+    renaming = false;
+    renameIndex = -1;
+    wantRename = -1;
+    nameEdit.setVisible(false);
+    repaint();
+}
 
 int ConsoleView::latencyAt(juce::Point<int> p) const {
     if (open >= 0 && !mini && drawerLatency.contains(p)) return open;
     if (open >= 0 || mini) return -2;
     for (size_t i = 0; i < strips.size(); ++i)
-        if (strips[i].kind != Strip::System && strips[i].latency.contains(p)) return int(i);
+        if (strips[i].latency.contains(p)) return int(i);
     return -2;
 }
 
 void ConsoleView::mouseMove(const juce::MouseEvent& e) {
-    const int at = latencyAt(e.getPosition());
+    const auto p = e.getPosition();
+    bool onMeasure = footerHit.contains(p) || backToFull.contains(p) || drawerReadout.contains(p);
+    if (!onMeasure)
+        for (auto& s : strips)
+            if (s.readout.contains(p)) { onMeasure = true; break; }
+    if (dragWidth || (!mini && stripWidthHit.contains(p)))
+        setMouseCursor(juce::MouseCursor::LeftRightResizeCursor);
+    else if (!mini && open >= 0 && size_t(open) < strips.size() && p.y >= stripsArea().getY() + kCompactH
+             && drawerTitle.contains(p) && renamable(strips[size_t(open)]))
+        setMouseCursor(juce::MouseCursor::IBeamCursor);
+    else if (onMeasure)
+        setMouseCursor(juce::MouseCursor::PointingHandCursor);
+    else
+        setMouseCursor(juce::MouseCursor::NormalCursor);
+    int slot = 0;
+    if (open >= 0) {
+        for (auto& [id, r] : drawerChecks)
+            if (p.y >= r.getY() && p.y < r.getBottom() && p.x >= r.getX() - 8) slot = id;
+    } else {
+        for (auto& s : strips)
+            for (auto& [id, r] : s.checks)
+                if (p.x >= s.header.getX() && p.x < s.header.getRight() && p.y >= r.getY() && p.y < r.getBottom()) slot = id;
+    }
+    if (slot != hoveredSlot) { hoveredSlot = slot; repaint(); }
+    const int at = latencyAt(p);
     if (at == hoveredLatency) return;
     hoveredLatency = at;
     if (at < 0) { if (onLatencyLeave) onLatencyLeave(); return; }
@@ -1270,12 +2254,15 @@ void ConsoleView::mouseMove(const juce::MouseEvent& e) {
 }
 
 void ConsoleView::mouseExit(const juce::MouseEvent&) {
+    if (!dragWidth) setMouseCursor(juce::MouseCursor::NormalCursor);
     if (hoveredLatency >= 0 && onLatencyLeave) onLatencyLeave();
     hoveredLatency = -2;
+    if (hoveredSlot != 0) { hoveredSlot = 0; repaint(); }
 }
 
 void ConsoleView::toggleMute(Strip& s) {
-    if (s.kind == Strip::Main) core.setMasterMuted(!s.muted);
+    if (keysOn(s)) core.setMasterMuted(!s.muted);
+    else if (s.kind == Strip::Main) core.setMainOwnMuted(!s.muted);
     else if (s.kind == Strip::Output) {
         for (auto& o : core.outputPaths())
             if (o.name == s.name) core.setOutputPath(o.name, o.pair, o.gainDb, !o.muted);
@@ -1298,7 +2285,11 @@ void ConsoleView::showAddOutputMenu() {
                     [this](int r) {
                         if (r <= 0) return;
                         const int pair = r - 1;
-                        core.addOutputPath(tr("output_2f6b") + " " + String(pair + 1) + "/" + String(pair + 2), pair);
+                        const String base = tr("output_2f6b") + " " + String(pair + 1) + "/" + String(pair + 2);
+                        if (!core.addOutputPath(base, pair)) {
+                            for (int n = 2; n <= 8; ++n)
+                                if (core.addOutputPath(base + " " + String(n), pair)) break;
+                        }
                         rebuild();
                     });
 }
@@ -1336,16 +2327,125 @@ void ConsoleView::showAddInputMenu() {
                     });
 }
 
+juce::String ConsoleView::matchReadout() const {
+    return tr("match_measuring") + String(int(std::ceil(5.f * (1.f - matchProgress)))) + " s";
+}
+
+bool ConsoleView::matchingStrip(const Strip& s) const {
+    if (!matchOn || !matchChain) return false;
+    if (matchMain) return s.kind == Strip::Main;
+    for (auto& v : s.slots)
+        if (v.id == matchSlot || v.id == matchLast) return true;
+    return false;
+}
+
+bool ConsoleView::slotCanMatch(int id) const {
+    if (!core.running() || core.isPreview() || matchOn) return false;
+    auto usable = [](const app::SlotView& v) { return v.active && !v.failed; };
+    for (auto& s : strips)
+        for (auto& v : s.slots)
+            if (v.id == id) return usable(v);
+    for (auto& a : core.appRows())
+        for (auto& v : core.appSlots(a.key))
+            if (v.id == id) return usable(v);
+    return false;
+}
+
+void ConsoleView::startPluginMatch(int id) {
+    if (!slotCanMatch(id)) return;
+    matchOn = true;
+    matchChain = false;
+    matchMain = false;
+    matchSlot = id;
+    matchLast = -1;
+    matchTicks = 0;
+    matchProgress = 0.f;
+    core.startSlotMatch(id);
+    repaint();
+}
+
+void ConsoleView::startChainMatch(bool main, std::vector<int> slotIds) {
+    if (matchOn || !core.running() || core.isPreview() || slotIds.empty()) return;
+    matchOn = true;
+    matchChain = true;
+    matchTicks = 0;
+    matchProgress = 0.f;
+    if (main) {
+        matchMain = true;
+        matchSlot = matchLast = -1;
+        core.startChainMatch();
+    } else {
+        // The engine's chain match hears only the monitor chain. An input or output chain is the first slot's input
+        // against the last slot's output, measured on the same pass.
+        matchMain = false;
+        matchSlot = slotIds.front();
+        matchLast = slotIds.back();
+        core.startSlotMatch(matchSlot);
+        if (matchLast != matchSlot) core.startSlotMatch(matchLast);
+    }
+    repaint();
+}
+
+void ConsoleView::stopMatch() {
+    if (matchMain) core.stopChainMatch();
+    if (matchSlot >= 0) core.stopSlotMatch(matchSlot);
+    if (matchLast >= 0 && matchLast != matchSlot) core.stopSlotMatch(matchLast);
+    matchOn = matchChain = matchMain = false;
+    matchSlot = matchLast = -1;
+    matchTicks = 0;
+    matchProgress = 0.f;
+}
+
+void ConsoleView::pollMatch() {
+    if (!matchOn) return;
+    app::Core::SlotMatch m;
+    if (matchMain) {
+        m = core.chainMatch();
+    } else if (matchLast >= 0 && matchLast != matchSlot) {
+        const auto a = core.slotMatch(matchSlot);
+        const auto b = core.slotMatch(matchLast);
+        m.progress = std::min(a.progress, b.progress);
+        m.inLufs = a.inLufs;
+        m.outLufs = b.outLufs;
+    } else {
+        m = core.slotMatch(matchSlot);
+    }
+    if (m.progress < 1.f && ++matchTicks < 600) {   // 20 s without audio: give up
+        matchProgress = m.progress;
+        repaint();
+        return;
+    }
+    const bool chain = matchChain;
+    const int after = matchMain ? -1 : (matchChain ? matchLast : matchSlot);
+    stopMatch();
+    repaint();
+    if (m.progress < 1.f || !std::isfinite(m.inLufs) || !std::isfinite(m.outLufs)) return;
+    if (m.inLufs <= -150.f || m.outLufs <= -150.f) {
+        juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::InfoIcon, tr("match_no_signal_title"),
+                                                chain ? tr("match_no_signal_chain_body") : tr("match_no_signal_body"));
+        return;
+    }
+    const float db = std::round((m.inLufs - m.outLufs) * 2.f) / 2.f;   // the Gain moves in 0.5 dB steps
+    if (std::abs(db) < 0.5f) {
+        juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::InfoIcon, tr("match_even_title"),
+                                                chain ? tr("match_even_chain_body") : tr("match_even_body"));
+        return;
+    }
+    core.addGainAfter(after, db);
+}
+
 void ConsoleView::showSlotMenu(int id, juce::Rectangle<int> at) {
     juce::PopupMenu m;
     m.addItem(1, tr("move_up_aff4"));
     m.addItem(2, tr("move_down_98ff"));
+    m.addItem(4, tr("match_loudness_menu"), slotCanMatch(id));
     m.addSeparator();
     m.addItem(3, tr("remove_from_chain_e896"));
     m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this).withTargetScreenArea(localAreaToGlobal(at)), [this, id](int r) {
         if (r == 1) core.moveSlot(id, -1);
         else if (r == 2) core.moveSlot(id, 1);
         else if (r == 3) core.removeSlot(id);
+        else if (r == 4) startPluginMatch(id);
         rebuild();
     });
 }
@@ -1356,11 +2456,10 @@ void ConsoleView::showRouteMenu(int strip, juce::Rectangle<int> at) {
     const auto& s = strips[size_t(strip)];
     juce::PopupMenu m;
     if (s.kind == Strip::Input) {
-        for (auto& in : core.inputPaths())
-            if (in.name == s.name) {
-                m.addItem(1, "ZH Mic", true, in.toMic);
-                m.addItem(2, tr("to_all_outputs_9d04"), true, in.toMix);
-            }
+        m.addItem(1, "ZH Mic", true, core.routeOn(s.name, "zh-mic"));
+        bool all = core.routeOn(s.name, "main");
+        for (auto& o : core.outputPaths()) all = all && core.routeOn(s.name, o.name);
+        m.addItem(2, tr("to_all_outputs_9d04"), true, all);
     } else if (s.kind == Strip::Main || s.kind == Strip::Output) {
         m.addItem(-1, tr("system_5f1a"), false, true);
         for (auto& in : core.inputPaths()) m.addItem(-1, in.name, false, in.toMix);
@@ -1369,10 +2468,16 @@ void ConsoleView::showRouteMenu(int strip, juce::Rectangle<int> at) {
     }
     const String name = s.name;
     m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this).withTargetScreenArea(localAreaToGlobal(at)), [this, name](int r) {
-        if (r <= 0) return;
-        for (auto& in : core.inputPaths())
-            if (in.name == name) core.setInputPath(in.name, in.gainDb, in.muted, r == 2 ? !in.toMix : in.toMix, r == 1 ? !in.toMic : in.toMic);
-        rebuild();
+        if (r == 1) core.setRouteOn(name, "zh-mic", !core.routeOn(name, "zh-mic"));
+        else if (r == 2) {
+            bool all = core.routeOn(name, "main");
+            for (auto& o : core.outputPaths()) all = all && core.routeOn(name, o.name);
+            core.setRouteOn(name, "main", !all);
+            for (auto& o : core.outputPaths()) core.setRouteOn(name, o.name, !all);
+            for (auto& in : core.inputPaths())
+                if (in.name == name) core.setInputPath(in.name, in.gainDb, in.muted, !all, in.toMic);
+        }
+        if (r > 0) { core.broadcast(); rebuild(); }
     });
 }
 
@@ -1382,22 +2487,33 @@ void ConsoleView::showChainMenu(int strip, juce::Rectangle<int> at) {
     const auto& s = strips[size_t(strip)];
     juce::PopupMenu m;
     const auto chains = core.chainInfos();
+    const bool endpoint = s.kind == Strip::Main || s.kind == Strip::Output || s.kind == Strip::Input;
+    const bool canMatch = endpoint && core.running() && !core.isPreview() && !matchOn && !s.slots.empty();
+    std::vector<int> ids;
+    for (auto& v : s.slots) ids.push_back(v.id);
     if (s.kind == Strip::Main) {
         for (int i = 0; i < int(chains.size()); ++i) m.addItem(i + 1, chains[size_t(i)].name, true, chains[size_t(i)].name == core.currentChain());
         if (chains.empty()) m.addItem(-1, tr("no_saved_chains_yet_2234"), false);
+        if (!chains.empty()) m.addSeparator();
+        m.addItem(2001, tr("match_chain_menu"), canMatch);
     } else if (s.kind == Strip::Output || s.kind == Strip::Input) {
+        m.addItem(2001, tr("match_chain_menu"), canMatch);
         m.addItem(1001, tr("clear_chain_6a1f"), !s.slots.empty());
-        m.addSeparator();
-        m.addItem(1002, s.kind == Strip::Output ? tr("remove_output_4c8e") : tr("remove_input_2b5d"));
+        if (removable(s)) {
+            m.addSeparator();
+            m.addItem(1002, s.kind == Strip::Output ? tr("remove_output_4c8e") : tr("remove_input_2b5d"));
+        }
     } else {
         return;
     }
     const auto kind = s.kind;
     const String name = s.name;
     const auto slots = s.slots;
+    const bool mainChain = s.kind == Strip::Main;
     m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this).withTargetScreenArea(localAreaToGlobal(at)),
-                    [this, kind, name, slots, chains](int r) {
-                        if (r > 0 && r <= int(chains.size())) core.loadChain(chains[size_t(r - 1)].name);
+                    [this, kind, name, slots, chains, mainChain, ids](int r) {
+                        if (r == 2001) startChainMatch(mainChain, ids);
+                        else if (r > 0 && r <= int(chains.size())) core.loadChain(chains[size_t(r - 1)].name);
                         else if (r == 1001) for (auto& v : slots) core.removeSlot(v.id);
                         else if (r == 1002) {
                             if (kind == Strip::Output) core.removeOutputPath(name);

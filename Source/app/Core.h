@@ -29,7 +29,8 @@ struct MeterSettings {
     double holdSeconds = 1.2;         // how long the peak marker stays before falling; >= 1000 = never
     double diffWindowSeconds = 1.0;   // the out-in peak difference looks at this much recent signal
     double lufsWindowSeconds = 3.0;   // how much signal the LUFS readings average (0.4 = momentary, 3 = short-term)
-    int rangeDb = 60;                 // the bars span -rangeDb .. 0 dBFS
+    int rangeDb = 60;                 // bars span -rangeDb .. topDb
+    int topDb = 6;                    // highest scale mark, dBFS
 };
 
 // What the interface shows: everything by default, each piece can be hidden in Settings. Hiding something never
@@ -40,6 +41,7 @@ struct UiPrefs {
     bool driverHealth = false, rawCopyInChain = true, crossovers = false, formatMaker = true, trayFull = true;
     bool trayMeter = true;   // the menu-bar icon's bars follow the output level
     bool trayLatency = true;   // the total latency as the menu-bar item's title
+    int stripWidth = 0;   // 0: the design width. A drag on the gap between inputs and outputs sets it.
 };
 
 // An app in the volume list: pinned ones stay listed while silent; others show while they play.
@@ -118,7 +120,10 @@ public:
     std::vector<SlotView> outputSlots(const juce::String& name) const { return appSlots(outputOwner(name)); }
     bool addOutputPath(const juce::String& name, int pair, const juce::String& deviceUID = {});   // false when the name or the pair is taken
     void removeOutputPath(const juce::String& name);
+    bool outputRemovable(const juce::String& name) const;   // device channels 1/2 stay
+    bool renameOutput(const juce::String& from, const juce::String& to);
     void setOutputPath(const juce::String& name, int pair, float gainDb, bool muted);
+    void setOutputGainDb(const juce::String& name, float gainDb);   // live, while a fader moves: no chain publish
     static juce::String outputOwner(const juce::String& name) { return "out:" + name; }
     static bool isOutputOwner(const juce::String& owner) { return owner.startsWith("out:"); }
 
@@ -136,7 +141,30 @@ public:
     std::vector<SlotView> inputSlots(const juce::String& name) const { return appSlots(inputOwner(name)); }
     bool addInputPath(const juce::String& name, const juce::String& deviceUID, int channel, bool mono = false);   // false when the name is taken
     void removeInputPath(const juce::String& name);
+    bool renameInput(const juce::String& from, const juce::String& to);
     void setInputPath(const juce::String& name, float gainDb, bool muted, bool toMix, bool toMic);
+    void setInputGainDb(const juce::String& name, float gainDb);   // live, while a fader moves
+    // A send from one input to one destination: "main", an output's name, or "zh-mic".
+    // Missing custom state follows the legacy toMix / toMic flags at 0 dB.
+    bool routeOn(const juce::String& input, const juce::String& dest) const;
+    float routeDb(const juce::String& input, const juce::String& dest) const;
+    void setRouteDb(const juce::String& input, const juce::String& dest, float db);
+    void setRouteOn(const juce::String& input, const juce::String& dest, bool on);
+    // How much system sound a destination receives. "main" is the listening pair; otherwise an output's name.
+    float systemSendDb(const juce::String& dest) const;
+    void setSystemSendDb(const juce::String& dest, float db);
+    void broadcast();   // one refresh after a live drag, so the other views catch up
+    // The listening pair's name. Empty stored name shows "Output 1/2" (the pair in use). Preview keeps its own label.
+    juce::String mainStripName() const;
+    void setMainName(const juce::String& name);   // empty restores the default
+    // "" is the listening pair. Otherwise the output whose fader the Mac volume keys move.
+    juce::String volumeKeysTarget() const;
+    void setVolumeKeysTarget(const juce::String& outputName);   // "" or "main" gives them back to the listening pair
+    float mainGainDb() const;
+    void setMainGainDb(float gainDb);   // the listening pair's own fader, while the keys sit on another output
+    bool mainOwnMuted() const;
+    void setMainOwnMuted(bool muted);
+    void setInputChannel(const juce::String& name, int channel, bool mono);
     static juce::String inputOwner(const juce::String& name) { return "in:" + name; }
     // Bypass of one endpoint's chain: "" the main output, "system" every app chain, or an output/input owner key.
     bool endpointBypassed(const juce::String& owner) const;
@@ -194,6 +222,7 @@ public:
     std::vector<AppRow> appRows() const;                    // pinned first, then other apps playing into Zero Hijack
     std::vector<platform::AudioApp> outsideApps() const;    // playing, but not through Zero Hijack
     void setAppGain(const juce::String& key, float db);
+    void setAppGainLive(const juce::String& key, float db);   // while a fader moves: no view refresh
     void setAppMuted(const juce::String& key, bool muted);
     void setAppSoloed(const juce::String& key, bool soloed);   // not saved: every session starts with nothing soloed
     void setAppPinned(const juce::String& key, const juce::String& name, const juce::String& bundleID, bool pinned);
@@ -316,6 +345,7 @@ public:
     int bufferQuietTicks_ = 0;
     uint64_t bufferSignal_ = 0;
     void resetCounters();   // cuts (late callbacks), silent frames and the margin readout, to measure again from zero
+    void resetLoudness(bool input, bool output);   // start the short-term loudness window over. Message thread.
 
     // The window's visibility, mirrored in the diagnostics.
     std::function<void(bool light)> onTheme;   // the effective theme changed (the user's choice, or macOS' appearance)
@@ -383,17 +413,37 @@ private:
         juce::String name; int pair = 2; float gainDb = 0.f; bool muted = false; std::vector<engine::SlotPtr> slots;
         juce::String deviceUID;                         // empty: the main interface
         bool bypass = false;
+        float fromSystemDb = 0.f;                      // how much system sound this pair receives
+        std::shared_ptr<std::atomic<float>> gainLin, fromSystemLin;
         std::shared_ptr<engine::SideOutput> side;       // open while the engine runs, for another device
         engine::PathMeterPtr meter = std::make_shared<engine::PathMeter>();
     };
     void reopenOutputSides();   // message thread: after the engine (re)starts
+    struct RouteSend {
+        bool custom = false;   // set once this destination has been edited on its own
+        bool on = false;
+        float db = 0.f;
+        std::shared_ptr<std::atomic<float>> lin;
+    };
     struct InputPathState {
         juce::String name, deviceUID; int channel = 0; float gainDb = 0.f; bool muted = false, toMix = false, toMic = true, bypass = false, mono = false;
         engine::PathMeterPtr meter = std::make_shared<engine::PathMeter>();
         std::vector<engine::SlotPtr> slots;
         std::shared_ptr<engine::SideInput> source;   // open while the engine runs
+        std::shared_ptr<std::atomic<float>> gainLin;
+        std::map<juce::String, RouteSend> sends;     // "main", an output name, or "zh-mic"
     };
+    void storeGain(std::shared_ptr<std::atomic<float>>& slot, float linear);
+    float sendLinear(const InputPathState& in, const juce::String& dest) const;
     std::vector<InputPathState> inputs_;   // under lock_
+    float mainFromSystemDb_ = 0.f;
+    std::shared_ptr<std::atomic<float>> mainFromSystem_;
+    juce::String mainName_;                  // empty: the strip is called "Output 1/2"
+    float mainGainDb_ = 0.f;                 // own fader while the volume keys sit on another output
+    bool mainMuted_ = false;
+    std::shared_ptr<std::atomic<float>> mainGainLin_;
+    juce::String volumeKeysTarget_;          // empty: the listening pair. Otherwise an output's name.
+    bool endpointNameTaken(const juce::String& name, bool againstMainLabel) const;   // caller holds lock_
     InputPathState* findInput(const juce::String& owner);   // under lock_
     std::vector<OutputPathState> outputs_;   // under lock_
     OutputPathState* findOutput(const juce::String& owner);   // by owner key; under lock_   // the driver lane of each app chain; kept while it exists so audio never jumps

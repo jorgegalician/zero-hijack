@@ -110,7 +110,7 @@ juce_add_gui_app(ZeroHijackApp
 # Schibsted Grotesk and Spline Sans Mono (SIL Open Font License, Resources/Fonts/OFL-*.txt), embedded.
 juce_add_binary_data(ZHFonts SOURCES
     Resources/Fonts/SchibstedGrotesk-Regular.ttf Resources/Fonts/SchibstedGrotesk-Medium.ttf Resources/Fonts/SchibstedGrotesk-SemiBold.ttf Resources/Fonts/SchibstedGrotesk-Bold.ttf
-    Resources/Fonts/SplineSansMono-Regular.ttf Resources/Fonts/SplineSansMono-Medium.ttf Resources/Fonts/SplineSansMono-SemiBold.ttf)
+    Resources/Fonts/SplineSansMono-Light.ttf Resources/Fonts/SplineSansMono-Regular.ttf Resources/Fonts/SplineSansMono-Medium.ttf Resources/Fonts/SplineSansMono-SemiBold.ttf)
 
 # Shortcuts actions are App Intents, which only Swift can declare; Xcode extracts their metadata into the bundle.
 enable_language(Swift)

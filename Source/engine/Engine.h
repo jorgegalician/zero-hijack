@@ -80,6 +80,7 @@ public:
     ~Engine();
 
     static constexpr int kMaxBlock = 4096;
+    static constexpr int kMaxRoutedInputs = 16;
 
     // Locates the interface and returns its current sample rate; 0 if absent. Plugins must be prepared
     // with this rate before start().
@@ -120,6 +121,11 @@ public:
         return {float(chainMatchFilled_.load()) / float(Slot::kMatchBlocks), chainMatchIn_.load(), chainMatchOut_.load()};
     }
     void setLoudnessBlocks(int n) { loudBlocks_.store(n, std::memory_order_relaxed); }
+    // Message thread. The audio thread empties the loudness window on its next block.
+    void resetLoudness(bool input, bool output) {
+        const int bits = (input ? 1 : 0) | (output ? 2 : 0);
+        if (bits) resetLoudness_.fetch_or(bits, std::memory_order_release);
+    }
     Config config() const;
 
     void publishChain(std::shared_ptr<Chain> chain);
@@ -157,6 +163,8 @@ public:
     // Message thread, a few times a second: follows the device's buttons and the volume keys. `policy`: 0 automatic (the
     // device's own volume where it is trustworthy), 1 always the device's, 2 digital only.
     void syncVolume(int policy);
+    // Which pair of this interface the volume keys move. -1 keeps them on the listening pair. Message thread.
+    void setVolumeKeysPair(int pair);
 
     // Global bypass: every plugin is skipped (with its latency) without touching which ones are active. Any thread.
     void setBypass(bool on) { bypass_.store(on, std::memory_order_relaxed); }
@@ -274,6 +282,9 @@ private:
 
     // Config mirrored for the audio thread.
     std::atomic<int> mainOut_{0}, analyzerOut_{4};
+    std::atomic<int> keysPair_{-1};          // -1: volume keys follow mainOut_. Else that pair of this interface.
+    std::atomic<uint32_t> keysGen_{0};       // bumped when the keys move to another strip, so the ramp starts clean
+    uint32_t appliedKeysGen_ = 0;            // audio thread: the keysGen_ already snapped
     std::atomic<bool> analyzerOn_{true};
     std::atomic<uint32_t> readDelay_{0};
     std::atomic<int> loudBlocks_{30};
@@ -290,6 +301,7 @@ private:
 
     // Audio-thread scratch.
     std::vector<float> mainL_, mainR_, rawL_, rawR_, laneL_, laneR_, pathL_, pathR_;
+    std::vector<float> inStoreL_, inStoreR_;   // kMaxRoutedInputs captures, so each output can take its own send
     bool wasRunning_ = false;          // margin readings are meaningless right after the driver (re)starts
     int64_t prevWriteEnd_ = 0, settleFrames_ = 0;
     double rate_ = 48000;
@@ -323,6 +335,7 @@ private:
     uint32_t edgeApplied_ = 0;               // audio thread only
     uint64_t loudHoldTicks_ = 0;             // how long one askLoudness() keeps the meters running
     bool loudWasWanted_ = false;             // audio thread only
+    std::atomic<int> resetLoudness_{0};      // bit 0 input, bit 1 output; the audio thread consumes it
     Health health_;
 };
 

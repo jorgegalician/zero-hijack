@@ -226,18 +226,14 @@ public:
     explicit AudioPage(app::Core& c) : Page(c) {
         maxWidth = 1100;
         for (auto* s : {&readDelay}) { addAndMakeVisible(*s); s->setStyle(Seg::Style::Mono); s->setFontSize(12.f); }
-        for (auto* s : {&mainPair, &rawPair, &device, &rawDevice, &buffer}) addAndMakeVisible(*s);
+        for (auto* s : {&mainPair, &device, &buffer}) addAndMakeVisible(*s);
         addAndMakeVisible(hwVolume);
         makeSwitch(*this, adaptive);
         adaptive.onClick = [this] { if (!updating) core.setBufferAdaptive(adaptive.getToggleState()); };
-        rawDevice.onPick = [this](int i) { core.setAnalyzerDevice(i == 0 ? String() : rawDevices[size_t(i - 1)]); };
         device.onPick = [this](int i) { if (i >= 0 && i < int(devices.size())) core.setOutputDevice(devices[size_t(i)]); };
-        makeSwitch(*this, rawOn);
         buffer.onPick = [this](int i) { if (i >= 0 && i <= int(bufferSizes.size())) core.setBuffer(i < int(bufferSizes.size()) ? bufferSizes[size_t(i)] : 0); };
         readDelay.onClick = [this](int i) { static const int v[] = {0, 16, 32, 64, 128}; core.setReadDelay(uint32_t(v[i])); };
-        mainPair.onPick = [this](int i) { auto cfg = core.engineConfig(); core.setOutputs(i * 2, cfg.analyzerEnabled, cfg.analyzerOut); };
-        rawPair.onPick = [this](int i) { auto cfg = core.engineConfig(); core.setOutputs(cfg.mainOut, cfg.analyzerEnabled, i * 2); };
-        rawOn.onClick = [this] { if (!updating) { auto cfg = core.engineConfig(); core.setOutputs(cfg.mainOut, rawOn.getToggleState(), cfg.analyzerOut); } };
+        mainPair.onPick = [this](int i) { core.setOutputs(i * 2, false, 0); };
         makeSwitch(*this, hwVolume);
         hwVolume.onClick = [this] { if (!updating) core.setVolumeMode(hwVolume.getToggleState() ? 1 : 2); };
     }
@@ -283,39 +279,10 @@ public:
         pairs.clear();
         const uint32_t n = std::max(info.outChannels, 2u);
         for (uint32_t ch = 0; ch + 1 < n; ch += 2) pairs.add(tr("outputs_0f08") + String(ch + 1) + "/" + String(ch + 2));
-        // The copy can go out of another device: its pairs, and the same-pair rule only on a shared device.
-        const String copyDev = core.analyzerDevice();
-        shared = copyDev.isEmpty() || copyDev == core.activeDevice();
-        rawPairs.clear();
-        if (shared) rawPairs = pairs;
-        else
-            for (uint32_t ch = 0; ch + 1 < std::max(core.outputChannels(copyDev), 2u); ch += 2) rawPairs.add(tr("outputs_0f08") + String(ch + 1) + "/" + String(ch + 2));
-        juce::Array<int> offMain, offRaw;
-        if (cfg.analyzerEnabled && shared) offMain.add(cfg.analyzerOut / 2);
-        if (shared) offRaw.add(cfg.mainOut / 2);
-        mainPair.set(pairs, juce::jlimit(0, pairs.size() - 1, cfg.mainOut / 2), offMain);
-        rawPair.set(rawPairs, juce::jlimit(0, rawPairs.size() - 1, cfg.analyzerOut / 2), offRaw);
-        {
-            juce::StringArray names;
-            names.add(tr("same_as_listening_7dad"));
-            rawDevices.clear();
-            int sel = 0;
-            // Show what is stored: "same as listening" only when that was the choice, a device by name when it was chosen
-            // on purpose, even if it is the listening device right now.
-            for (auto& d : devices) {
-                rawDevices.push_back(d);
-                names.add(d);
-                if (copyDev.isNotEmpty() && (d == copyDev || d.startsWith(copyDev))) sel = names.size() - 1;
-            }
-            if (copyDev.isNotEmpty() && sel == 0) { rawDevices.push_back(copyDev); names.add(copyDev + tr("disconnected_c99a")); sel = names.size() - 1; }
-            rawDevice.set(names, sel);
-        }
-        rawDevice.setEnabled(cfg.analyzerEnabled);
-        rawOn.setToggleState(cfg.analyzerEnabled, juce::dontSendNotification);
+        mainPair.set(pairs, juce::jlimit(0, pairs.size() - 1, cfg.mainOut / 2), {});
         hwVolume.setToggleState(core.masterIsHardware(), juce::dontSendNotification);
         adaptive.setToggleState(core.bufferAdaptive(), juce::dontSendNotification);
         adaptive.setEnabled(cfg.bufferFrames != 0 && !core.bufferSetByDevice());
-        rawPair.setEnabled(cfg.analyzerEnabled);
         resized();
     }
     void build() override {
@@ -335,17 +302,6 @@ public:
         gap(22);
         section(tr("outputs_fc61"));
         mainPair.setBounds(opt(tr("what_you_hear_74c7"), tr("system_sound_after_the_chain_4f1f"), 200, 32));
-        rawPair.setVisible(cfg.analyzerEnabled);
-        {
-            rawOn.setBounds(opt(tr("unprocessed_copy_2b35"),
-                                tr("leaves_before_any_plug_in_a01b"), 34, 20));
-            rawDevice.setVisible(cfg.analyzerEnabled);
-            if (cfg.analyzerEnabled) {
-                rawDevice.setBounds(opt(tr("copy_device_b6f7"),
-                                        tr("it_can_be_another_one_4c49"), 300, 32, 16));
-                rawPair.setBounds(opt(tr("copy_output_4b01"), {}, 200, 32, 16));
-            }
-        }
         w = saveW;
         asideArea = {x0 + colW + 36, asideTop, asideW, 0};
     }
@@ -354,7 +310,7 @@ public:
         // Output map.
         if (pairs.isEmpty()) return;
         const int rowsN = (pairs.size() + 1) / 2;
-        auto a = asideArea.withHeight(16 + 12 + rowsN * 38 + 14 + 40 + 16);
+        auto a = asideArea.withHeight(16 + 12 + rowsN * 38 + 16);
         panelBox(g, a);
         auto in = a.reduced(16);
         drawLabel(g, core.statusLine() + tr("outputs_e5bc"), in.removeFromTop(14));
@@ -362,32 +318,25 @@ public:
         const int pw = (in.getWidth() - 8) / 2;
         for (int i = 0; i < pairs.size(); ++i) {
             auto p = juce::Rectangle<int>(in.getX() + (i % 2) * (pw + 8), in.getY() + (i / 2) * 38, pw, 30);
-            const bool main = i == cfg.mainOut / 2, raw = cfg.analyzerEnabled && shared && i == cfg.analyzerOut / 2;
-            const juce::Colour border = main ? green : raw ? themed(juce::Colour(0xff8e7ce0)) : ctlLine;
-            g.setColour(main ? themed(juce::Colour(0xff10241a)) : raw ? themed(juce::Colour(0xff1b1730)) : juce::Colours::transparentBlack);
+            const bool main = i == cfg.mainOut / 2;
+            g.setColour(main ? themed(juce::Colour(0xff10241a)) : juce::Colours::transparentBlack);
             g.fillRoundedRectangle(p.toFloat().reduced(0.5f), 6.f);
-            g.setColour(border);
+            g.setColour(main ? green : ctlLine);
             g.drawRoundedRectangle(p.toFloat().reduced(0.5f), 6.f, 1.f);
-            g.setColour(main || raw ? text : muted);
+            g.setColour(main ? text : muted);
             g.setFont(fonts::sans(12.f));
             String label = String(i * 2 + 1) + "/" + String(i * 2 + 2);
             if (main) label += tr("listen_6d87");
-            if (raw) label += tr("copy_58a2");
             g.drawText(label, p, juce::Justification::centred);
         }
-        in.removeFromTop(rowsN * 38 + 6);
-        wrapped(g, tr("the_same_pair_can_t_1773"), in, fonts::sans(12.f), muted);
     }
 
 private:
     Seg readDelay;
-    Select mainPair, rawPair, device, rawDevice, buffer;
+    Select mainPair, device, buffer;
     std::vector<uint32_t> bufferSizes;
-    std::vector<String> rawDevices;
-    bool shared = true;
-    juce::StringArray rawPairs;
     std::vector<String> devices;
-    juce::ToggleButton rawOn, hwVolume, adaptive;
+    juce::ToggleButton hwVolume, adaptive;
     juce::StringArray pairs;
     engine::Config cfg;
     engine::DeviceInfo info;
@@ -446,11 +395,14 @@ private:
 class MetersPage : public Page {
 public:
     explicit MetersPage(app::Core& c) : Page(c) {
-        for (auto* s : {&hold, &range, &window, &lufsWindow}) addAndMakeVisible(*s);
+        for (auto* s : {&hold, &range, &top, &window, &lufsWindow}) addAndMakeVisible(*s);
         range.setStyle(Seg::Style::Mono);
         range.setFontSize(12.f);
+        top.setStyle(Seg::Style::Mono);
+        top.setFontSize(12.f);
         hold.onClick = [this](int i) { auto m = core.meterSettings(); m.holdSeconds = kHold[i]; core.setMeterSettings(m); };
         range.onClick = [this](int i) { auto m = core.meterSettings(); m.rangeDb = kRange[i]; core.setMeterSettings(m); };
+        top.onClick = [this](int i) { auto m = core.meterSettings(); m.topDb = kTop[i]; core.setMeterSettings(m); };
         window.onClick = [this](int i) { auto m = core.meterSettings(); m.diffWindowSeconds = kWindow[i]; core.setMeterSettings(m); };
         lufsWindow.onClick = [this](int i) { auto m = core.meterSettings(); m.lufsWindowSeconds = kLufs[i]; core.setMeterSettings(m); };
     }
@@ -458,12 +410,16 @@ public:
         const auto m = core.meterSettings();
         hold.setItems({tr("none_a742"), num(0.5, 1) + " s", num(1.2, 1) + " s", "3 s", tr("until_next_peak_22c3")});
         range.setItems({"12", "18", "24", "36", "48", "60", "72", "90"});
+        top.setItems({"0", "+3", "+6", "+12", "+18", "+24"});
         window.setItems({num(0.5, 1) + " s", "1 s", "2 s", "3 s"});
         auto nearest = [](const double* v, int n, double x) { int b = 0; for (int i = 1; i < n; ++i) if (std::abs(v[i] - x) < std::abs(v[b] - x)) b = i; return b; };
         hold.setSelected(nearest(kHold, 5, m.holdSeconds));
         int ri = -1;
         for (int i = 0; i < 8; ++i) if (kRange[i] == m.rangeDb) ri = i;
         range.setSelected(ri);
+        int ti = 0;
+        for (int i = 1; i < 6; ++i) if (std::abs(kTop[i] - m.topDb) < std::abs(kTop[ti] - m.topDb)) ti = i;
+        top.setSelected(ti);
         window.setSelected(nearest(kWindow, 4, m.diffWindowSeconds));
         lufsWindow.setItems({num(0.4, 1) + " s", "1 s", "3 s", "5 s", "10 s", "30 s"});
         lufsWindow.setSelected(nearest(kLufs, 6, m.lufsWindowSeconds));
@@ -474,6 +430,7 @@ public:
         section(tr("bars_8bda"));
         hold.setBounds(opt(tr("peak_marker_cab7"), tr("how_long_each_bar_s_4bf5"), hold.preferredWidth(), 34));
         range.setBounds(opt(tr("range_db_1c85"), tr("how_many_db_below_0_f68e"), range.preferredWidth(), 34));
+        top.setBounds(opt(tr("meter_top_6d14"), tr("the_top_of_the_scale_7c21"), top.preferredWidth(), 34));
         gap(22);
         section(tr("difference_bed9"));
         window.setBounds(opt(tr("peak_window_2706"), tr("how_much_recent_signal_the_9b6f"), window.preferredWidth(), 34));
@@ -485,9 +442,10 @@ public:
 private:
     static inline const double kHold[5] = {0.0, 0.5, 1.2, 3.0, 1e6};
     static inline const int kRange[8] = {12, 18, 24, 36, 48, 60, 72, 90};
+    static inline const int kTop[6] = {0, 3, 6, 12, 18, 24};
     static inline const double kWindow[4] = {0.5, 1.0, 2.0, 3.0};
     static inline const double kLufs[6] = {0.4, 1.0, 3.0, 5.0, 10.0, 30.0};
-    Seg hold, range, window, lufsWindow;
+    Seg hold, range, top, window, lufsWindow;
 };
 
 // ------------------------------------------------------------------ Shortcuts
@@ -695,10 +653,10 @@ public:
         box(langBox, language, tr("language_6951"), tr("applies_at_once_including_the_735b"));    }
 
 private:
-    static constexpr int kSwitches = 13;
+    static constexpr int kSwitches = 12;
     static bool* flag(app::UiPrefs& p, int i) {
         bool* f[kSwitches] = {&p.latencyBreakdown, &p.samples, &p.delta, &p.lufs, &p.outsideRows, &p.appLevel,
-                              &p.driverHealth, &p.rawCopyInChain, &p.crossovers, &p.formatMaker, &p.trayFull, &p.trayMeter, &p.trayLatency};
+                              &p.driverHealth, &p.crossovers, &p.formatMaker, &p.trayFull, &p.trayMeter, &p.trayLatency};
         return f[i];
     }
     std::pair<String, String> switchText(int i) const {
@@ -710,11 +668,10 @@ private:
         case 4: return {tr("apps_outside_the_chain_6c37"), tr("as_rows_in_apps_not_294a")};
         case 5: return {tr("per_app_level_e365"), tr("a_thin_meter_under_each_8f07")};
         case 6: return {tr("driver_health_dc19"), tr("minimum_margin_safety_and_cycle_0444")};
-        case 7: return {tr("unprocessed_copy_in_the_chain_2c1d"), tr("shows_the_tap_to_the_9b9d")};
-        case 8: return {tr("crossover_frequencies_bc48"), tr("editable_in_the_monitor_bar_d820")};
-        case 9: return {tr("format_and_maker_3c13"), tr("au_vst3_and_brand_under_21b2")};
-        case 10: return {tr("plug_ins_apps_and_monitoring_615a"), tr("otherwise_the_menu_only_shows_000e")};
-        case 11: return {tr("animated_icon_bars_2bfd"), tr("the_menu_bar_bars_follow_af4c")};
+        case 7: return {tr("crossover_frequencies_bc48"), tr("editable_in_the_monitor_bar_d820")};
+        case 8: return {tr("format_and_maker_3c13"), tr("au_vst3_and_brand_under_21b2")};
+        case 9: return {tr("plug_ins_apps_and_monitoring_615a"), tr("otherwise_the_menu_only_shows_000e")};
+        case 10: return {tr("animated_icon_bars_2bfd"), tr("the_menu_bar_bars_follow_af4c")};
         default: return {tr("total_latency_in_the_menu_097d"), tr("next_to_the_icon_bypass_89ed")};
         }
     }

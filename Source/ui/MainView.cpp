@@ -109,16 +109,16 @@ public:
 
     void paint(juce::Graphics& g) override {
         auto b = getLocalBounds().toFloat().reduced(0.5f);
-        g.setColour(themed(juce::Colour(0xff15181c)));
-        g.fillRoundedRectangle(b, 10.f);
-        g.setColour(themed(juce::Colour(0xff2e333b)));
-        g.drawRoundedRectangle(b, 10.f, 1.f);
+        g.setColour(panel);
+        g.fillRoundedRectangle(b, 8.f);
+        g.setColour(line);
+        g.drawRoundedRectangle(b, 8.f, 1.f);
 
         const auto& d = data;
         const double output = d.info.safetyOffset + d.info.latency + d.info.streamLatency;
         const double total = d.chain + d.driver + d.buffer + output;
         auto ms = [&](double n) { return fmtMs(n, d.rate); };
-        const auto txt = themed(juce::Colour(0xffe6e9ed)), soft = themed(juce::Colour(0xffc9ced5)), dim = themed(juce::Colour(0xff8a919b));
+        const auto txt = text, soft = pal::soft, dim = pal::dim;
 
         auto r = getLocalBounds().reduced(16, 14);
         {
@@ -141,11 +141,11 @@ public:
         r.removeFromTop(6);
 
         // Proportional bar.
-        const juce::Colour colours[4] = {accent, green, warn, themed(juce::Colour(0xff6b7380))};
+        const juce::Colour colours[4] = {accent, green, warn, fainter};
         const double parts[4] = {d.chain, d.driver, d.buffer, output};
         {
             auto bar = r.removeFromTop(6).toFloat();
-            g.setColour(themed(juce::Colour(0xff0f1114)));
+            g.setColour(well);
             g.fillRoundedRectangle(bar, 3.f);
             float x = bar.getX();
             for (int i = 0; i < 4 && total > 0; ++i) {
@@ -218,7 +218,7 @@ public:
         sub(tr("stream_fcea"), d.info.streamLatency);
 
         r.removeFromTop(8);
-        g.setColour(themed(juce::Colour(0xff2e333b)));
+        g.setColour(panelLine);
         g.fillRect(r.removeFromTop(1));
         r.removeFromTop(8);
         auto foot = r.removeFromTop(20);
@@ -448,7 +448,7 @@ public:
 
     void refresh() {
         prefs = core.uiPrefs();
-        console.rebuild();
+        if (!console.dragging()) console.rebuild();
         rebuildBanners();
         nameButtons(*this);
         if (core.firstRun() && !setup) {
@@ -609,7 +609,7 @@ void MainWindow::snapshot(const juce::File& dir) {
         console.setSize(1100, 800);
         for (int i = 0; i < 12; ++i) console.timerTick();
         write(console, "1c-console");
-        console.openDrawer(2);
+        console.openDrawer(4);   // Headphones, the artboard's open output
         write(console, "1d-drawer-output");
         console.drawerScroll = 400;
         console.repaint();
@@ -617,7 +617,10 @@ void MainWindow::snapshot(const juce::File& dir) {
         console.openDrawer(1);
         write(console, "1e-drawer-input");
         console.openDrawer(0);
+        console.openApps.insert("com.apple.Music");
+        console.openApps.insert("com.brave.Browser");
         console.openApps.insert("com.spotify.client");
+        console.openApps.insert("org.mozilla.firefox");
         write(console, "1f-drawer-system");
         console.openDrawer(-1);
         core.setBypass(true);
@@ -635,7 +638,7 @@ void MainWindow::snapshot(const juce::File& dir) {
     {   // the total latency's hover card, with demo figures
         LatencyDetail card;
         LatencyDetail::Data d;
-        d.chain = 2880 + 256;
+        d.chain = 2880;
         d.driver = 72;
         d.buffer = 64;
         d.info.name = "USB Audio Interface";
@@ -643,7 +646,7 @@ void MainWindow::snapshot(const juce::File& dir) {
         d.info.latency = 32;
         d.info.streamLatency = 0;
         d.info.bufferFrames = 64;
-        d.plugins = {{"Pro-L 2", 2880}, {"Sonarworks SoundID Reference", 256}};
+        d.plugins = {{"Pro-L 2", 2880}};
         card.set(d);
         write(card, "1b-latency-card");
     }

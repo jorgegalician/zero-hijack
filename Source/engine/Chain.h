@@ -95,11 +95,18 @@ using SlotPtr = std::shared_ptr<Slot>;
 struct PathMeter { std::atomic<float> l{0.f}, r{0.f}; };
 using PathMeterPtr = std::shared_ptr<PathMeter>;
 
+// A gain the message thread can move while a fader is dragged, without publishing a new chain.
+inline float loadGain(const std::shared_ptr<std::atomic<float>>& a, float fallback = 0.f) {
+    return a ? a->load(std::memory_order_relaxed) : fallback;
+}
+
 struct OutputPath {
     int pair = 0;                  // first channel (0-based) of the pair on the interface
     std::vector<SlotPtr> slots;
-    float gain = 1.f;              // linear, after the chain
+    std::shared_ptr<std::atomic<float>> gain;        // linear, after the chain
+    std::shared_ptr<std::atomic<float>> fromSystem;  // linear amount of system sound this pair receives (1 = 0 dB)
     bool muted = false;
+    bool volumeKeys = false;      // the Mac volume keys (and their mute) move this pair instead of the main one
     bool bypass = false;           // this path's chain skipped (with its latency)
     // Set when the pair is on another device: the path goes out through it (resampled, its own clock) instead of a pair
     // of the interface. Opened on the message thread by Engine::openSideOutput.
@@ -107,25 +114,32 @@ struct OutputPath {
     PathMeterPtr meter;
 };
 
-// A hardware input with its own chain (docs/DESIGN.md §3). After its chain it joins the mix at `gain` when `toMix`, so
-// every output hears it; later it also feeds the ZH Mic virtual input.
+// A hardware input with its own chain (docs/DESIGN.md §3). After its chain, each destination takes its own send:
+// `toMain` and `toOutput` (parallel to Chain::outputs) into the mixes, `toMicGain` into the virtual mic.
 struct InputPath {
     std::shared_ptr<SideInput> source;
     std::vector<SlotPtr> slots;
-    float gain = 1.f;
-    bool toMix = false;
-    bool toMic = false;   // also plays into the virtual mic (the driver's input stream)
+    std::shared_ptr<std::atomic<float>> gain;       // the input's own fader, linear
+    bool toMix = false;                             // legacy: a destination with no send of its own is on at unity
+    bool toMic = false;
     bool muted = false;
     bool bypass = false;
     PathMeterPtr meter;
+    std::shared_ptr<std::atomic<float>> toMain;     // extra send into the main pair, linear; 0 is off
+    std::shared_ptr<std::atomic<float>> toMicGain;  // extra send into the virtual mic
+    std::vector<std::shared_ptr<std::atomic<float>>> toOutput;
 };
 
 struct Chain {
     bool mainBypass = false, appsBypass = false;   // the main output's chain / every app chain skipped
+    bool mainHasVolumeKeys = true;                 // false: an OutputPath::volumeKeys pair has them, and the main pair uses mainGain
+    bool mainMuted = false;                        // the main pair's own mute, while the volume keys sit on another output
     std::vector<SlotPtr> slots;
     std::vector<std::vector<SlotPtr>> lanes;
     std::vector<OutputPath> outputs;
     std::vector<InputPath> inputs;
+    std::shared_ptr<std::atomic<float>> mainFromSystem;  // how much system sound the main pair receives
+    std::shared_ptr<std::atomic<float>> mainGain;        // the main pair's own fader, while the volume keys sit elsewhere
 };
 
 }  // namespace zh::engine

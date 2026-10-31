@@ -35,10 +35,8 @@ public:
     }
     void paint(Graphics& g) override {
         if (sel) {
-            g.setColour(themed(juce::Colour(0xff16303a)));
-            g.fillRoundedRectangle(getLocalBounds().toFloat().reduced(0.5f), 8.f);
-            g.setColour(themed(juce::Colour(0xff2b5866)));
-            g.drawRoundedRectangle(getLocalBounds().toFloat().reduced(0.5f), 8.f, 1.f);
+            g.setColour(navOn);
+            g.fillRoundedRectangle(getLocalBounds().toFloat().reduced(4.f, 2.f), 4.f);
         }
         auto r = getLocalBounds().reduced(12, 0);
         starArea = r.removeFromLeft(28);
@@ -60,7 +58,7 @@ public:
         const String f = shortFormat(d.pluginFormatName);
         const int fw = textWidth(fonts::mono(11.f), f) + 12;
         auto fr = fmt.removeFromLeft(fw).withSizeKeepingCentre(fw, 18);
-        g.setColour(themed(juce::Colour(0xff1f2329)));
+        g.setColour(control);
         g.fillRoundedRectangle(fr.toFloat(), 4.f);
         g.setColour(dim);
         g.setFont(fonts::mono(11.f));
@@ -122,7 +120,7 @@ PluginBrowser::PluginBrowser(app::Core& c, int after, juce::String key, juce::St
     search.setWantsKeyboardFocus(true);
     for (auto* b : {&chipAll, &chipAU, &chipVST3}) {
         addAndMakeVisible(*b);
-        b->getProperties().set("radius", 13.0);
+        b->getProperties().set("radius", 4.0);
         b->getProperties().set("size", 12.0);
     }
     chipAll.setButtonText(tr("all_0219"));
@@ -134,7 +132,6 @@ PluginBrowser::PluginBrowser(app::Core& c, int after, juce::String key, juce::St
     for (auto* b : {&scan, &refresh, &close}) addAndMakeVisible(*b);
     makeGhost(scan);
     makeGhost(refresh);
-    scan.getProperties().set("textColour", int64_t(0xff8fd8ee));
     scan.setButtonText(tr("scan_vst3_c4bb"));
     refresh.setButtonText(tr("refresh_list_5eba"));
     close.setButtonText(tr("close_3c98"));
@@ -202,7 +199,7 @@ void PluginBrowser::refilter() {
     for (auto* b : {&chipAll, &chipAU, &chipVST3}) {
         const bool on = (b == &chipAll && format.isEmpty()) || (b == &chipAU && format == "AudioUnit") || (b == &chipVST3 && format == "VST3");
         if (on) b->getProperties().remove("textColour");
-        else b->getProperties().set("textColour", int64_t(0xffaeb4bd));
+        else b->getProperties().set("textColour", int64_t(dim.getARGB()));
         setKind(*b, on ? "light" : "ghost");
         b->setToggleState(false, juce::dontSendNotification);
         b->getProperties().set("chipOn", on);
@@ -275,21 +272,19 @@ juce::String PluginBrowser::countText() const {
 }
 
 void PluginBrowser::paint(Graphics& g) {
-    g.fillAll(themed(juce::Colour(0xff090a0c)).withAlpha(0.72f));
+    g.fillAll(bg.withAlpha(0.72f));
     auto d = dialog();
-    g.setColour(juce::Colours::black.withAlpha(0.45f));
-    g.fillRoundedRectangle(d.toFloat().translated(0, 18).expanded(10), 22.f);
-    panelBox(g, d, themed(juce::Colour(0xff131519)), ctlLine, 14.f);
-    g.setColour(themed(juce::Colour(0xff20242b)));
+    panelBox(g, d, panel, line, 8.f);
+    g.setColour(line);
     g.fillRect(d.getX() + 1, d.getY() + 72, d.getWidth() - 2, 1);
     g.fillRect(d.getX() + 1, d.getBottom() - 57, d.getWidth() - 2, 1);
     g.fillRect(navArea.getRight(), navArea.getY(), 1, navArea.getHeight());
 
     // Search box.
-    g.setColour(themed(juce::Colour(0xff0c0d10)));
-    g.fillRoundedRectangle(searchBox.toFloat(), 9.f);
-    g.setColour(accent);
-    g.drawRoundedRectangle(searchBox.toFloat().reduced(0.5f), 9.f, 1.f);
+    g.setColour(control);
+    g.fillRoundedRectangle(searchBox.toFloat(), 4.f);
+    g.setColour(search.hasKeyboardFocus(true) ? accent : line);
+    g.drawRoundedRectangle(searchBox.toFloat().reduced(0.5f), 4.f, 1.f);
     icon(g, icons::search, searchBox.withWidth(40).withSizeKeepingCentre(16, 16).toFloat().translated(-2, 0), muted, 2.f);
     g.setColour(faint);
     g.setFont(fonts::mono(11.f));
@@ -298,8 +293,8 @@ void PluginBrowser::paint(Graphics& g) {
     // Chips: the selected one is filled light.
     for (auto* b : {&chipAll, &chipAU, &chipVST3}) {
         if (b->getProperties()["chipOn"]) continue;
-        g.setColour(ctlLine);
-        g.drawRoundedRectangle(b->getBounds().toFloat().reduced(0.5f), 13.f, 1.f);
+        g.setColour(line);
+        g.drawRoundedRectangle(b->getBounds().toFloat().reduced(0.5f), 4.f, 1.f);
     }
 
     // Navigation.

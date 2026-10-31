@@ -27,6 +27,7 @@ public:
         ring_.fill(0.0);
         ringPos_ = 0;
         filled_ = 0;
+        lufs_ = kSilence;
     }
 
     // Window length in 100 ms blocks. Audio thread only; a change starts the window over.

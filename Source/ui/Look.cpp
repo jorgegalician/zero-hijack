@@ -13,16 +13,17 @@ using namespace pal;
 
 namespace {
 struct Faces {
-    juce::Typeface::Ptr sans[4], mono[3];   // 400 500 600 700 / 400 500 600
+    juce::Typeface::Ptr sans[4], mono[4];   // 400 500 600 700 / 300 400 500 600
     Faces() {
         auto load = [](const void* d, int n) { return juce::Typeface::createSystemTypefaceFor(d, size_t(n)); };
         sans[0] = load(BinaryData::SchibstedGroteskRegular_ttf, BinaryData::SchibstedGroteskRegular_ttfSize);
         sans[1] = load(BinaryData::SchibstedGroteskMedium_ttf, BinaryData::SchibstedGroteskMedium_ttfSize);
         sans[2] = load(BinaryData::SchibstedGroteskSemiBold_ttf, BinaryData::SchibstedGroteskSemiBold_ttfSize);
         sans[3] = load(BinaryData::SchibstedGroteskBold_ttf, BinaryData::SchibstedGroteskBold_ttfSize);
-        mono[0] = load(BinaryData::SplineSansMonoRegular_ttf, BinaryData::SplineSansMonoRegular_ttfSize);
-        mono[1] = load(BinaryData::SplineSansMonoMedium_ttf, BinaryData::SplineSansMonoMedium_ttfSize);
-        mono[2] = load(BinaryData::SplineSansMonoSemiBold_ttf, BinaryData::SplineSansMonoSemiBold_ttfSize);
+        mono[0] = load(BinaryData::SplineSansMonoLight_ttf, BinaryData::SplineSansMonoLight_ttfSize);
+        mono[1] = load(BinaryData::SplineSansMonoRegular_ttf, BinaryData::SplineSansMonoRegular_ttfSize);
+        mono[2] = load(BinaryData::SplineSansMonoMedium_ttf, BinaryData::SplineSansMonoMedium_ttfSize);
+        mono[3] = load(BinaryData::SplineSansMonoSemiBold_ttf, BinaryData::SplineSansMonoSemiBold_ttfSize);
     }
 };
 Faces& faces() {
@@ -30,6 +31,7 @@ Faces& faces() {
     return f;
 }
 int weightIndex(int w, int max) { return std::min(max, w >= 700 ? 3 : w >= 600 ? 2 : w >= 500 ? 1 : 0); }
+int monoIndex(int w) { return w >= 600 ? 3 : w >= 500 ? 2 : w >= 400 ? 1 : 0; }
 }  // namespace
 
 namespace fonts {
@@ -37,7 +39,7 @@ juce::Font sans(float px, int weight) {
     return juce::Font(juce::FontOptions(faces().sans[weightIndex(weight, 3)]).withPointHeight(px));
 }
 juce::Font mono(float px, int weight) {
-    return juce::Font(juce::FontOptions(faces().mono[weightIndex(weight, 2)]).withPointHeight(px));
+    return juce::Font(juce::FontOptions(faces().mono[monoIndex(weight)]).withPointHeight(px));
 }
 }  // namespace fonts
 

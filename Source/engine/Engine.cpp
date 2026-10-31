@@ -146,6 +146,8 @@ Engine::Engine() {
     pathL_.assign(kMaxBlock, 0.f);
     pathR_.assign(kMaxBlock, 0.f);
     laneR_.assign(kMaxBlock, 0.f);
+    inStoreL_.assign(size_t(kMaxRoutedInputs) * kMaxBlock, 0.f);
+    inStoreR_.assign(size_t(kMaxRoutedInputs) * kMaxBlock, 0.f);
 }
 
 Engine::~Engine() { stop(); }
@@ -478,9 +480,16 @@ void Engine::setMasterVolume(float scalar) {
     setControl(kAudioVolumeControlClassID, kAudioLevelControlPropertyScalarValue, &v, sizeof v);
 }
 
+void Engine::setVolumeKeysPair(int pair) {
+    keysPair_.store(pair, std::memory_order_relaxed);
+    keysGen_.fetch_add(1, std::memory_order_relaxed);
+    volPair_ = -999;   // the next syncVolume binds the device's own level to this pair
+}
+
 void Engine::syncVolume(int policy) {
     const AudioObjectID dev = state_.load() == State::Running ? device_ : kAudioObjectUnknown;
-    const int pair = mainOut_.load(std::memory_order_relaxed);
+    const int assigned = keysPair_.load(std::memory_order_relaxed);
+    const int pair = assigned >= 0 ? assigned : mainOut_.load(std::memory_order_relaxed);
     if (dev != volDevice_ || policy != volPolicy_ || pair != volPair_) {
         volDevice_ = dev;
         volPolicy_ = policy;
@@ -552,16 +561,9 @@ std::shared_ptr<SideOutput> Engine::openSideOutput(const std::string& uid, int f
 }
 
 void Engine::startSide() {
+    // The unprocessed copy is gone. Any output takes the system sound through its own send.
     sideOn_ = false;
     side_.stop();
-    const Config cfg = config();
-    // Never send the copy out of the main device unless that is the copy's device: another device's pair 5/6 may be
-    // something else entirely.
-    copyHere_ = cfg.analyzerDeviceUID.empty() || cfg.analyzerDeviceUID == cfg.deviceUID;
-    if (state_ != State::Running || !cfg.analyzerEnabled || cfg.analyzerDeviceUID.empty()) return;
-    const AudioObjectID dev = findDevice(cfg.analyzerDeviceUID);
-    if (dev == kAudioObjectUnknown || dev == device_) return;   // absent, or the main device after all: copy goes out there
-    if (!side_.start(dev, cfg.analyzerOut, rate_)) sideOn_ = true;
 }
 
 AudioObjectID Engine::driverDevice() const {
@@ -1211,33 +1213,49 @@ void Engine::process(AudioBufferList* out, const AudioTimeStamp* outTime) {
         for (int f = 0; f < frames; ++f) { mainL_[size_t(f)] += laneL_[size_t(f)]; mainR_[size_t(f)] += laneR_[size_t(f)]; }
     }
 
-    // Hardware inputs, each through its own chain; the ones routed to the mix join it here, after the apps, and the ones
-    // routed to the virtual mic are summed into the driver's mic ring at this cycle's sample numbers.
+    // The app mix, kept aside. Each destination takes its own amount of it. Inputs are mixed in afterwards, per send.
+    std::memcpy(laneL_.data(), mainL_.data(), size_t(frames) * sizeof(float));
+    std::memcpy(laneR_.data(), mainR_.data(), size_t(frames) * sizeof(float));
+
+    // Hardware inputs, each through its own chain, captured once. A send is an extra gain on top of the input fader.
+    int stored = 0;
+    if (chain) {
+        stored = std::min(int(chain->inputs.size()), kMaxRoutedInputs);
+        for (int i = 0; i < stored; ++i) {
+            const InputPath& in = chain->inputs[size_t(i)];
+            float* sl = inStoreL_.data() + size_t(i) * size_t(kMaxBlock);
+            float* sr = inStoreR_.data() + size_t(i) * size_t(kMaxBlock);
+            if (!in.source || in.muted) {
+                std::memset(sl, 0, size_t(frames) * sizeof(float));
+                std::memset(sr, 0, size_t(frames) * sizeof(float));
+                continue;
+            }
+            in.source->pull(sl, sr, frames);
+            runSlots(in.slots, sl, sr, frames, bypass || in.bypass);
+            const float g = loadGain(in.gain, 1.f);
+            if (g != 1.f)
+                for (int f = 0; f < frames; ++f) { sl[f] *= g; sr[f] *= g; }
+            if (in.meter) {
+                raise(in.meter->l, peakOf(sl, frames));
+                raise(in.meter->r, peakOf(sr, frames));
+            }
+        }
+    }
     bool micWritten = false;
     if (chain)
-        for (const InputPath& in : chain->inputs) {
-            if (!in.source) continue;
-            in.source->pull(pathL_.data(), pathR_.data(), frames);
-            runSlots(in.slots, pathL_.data(), pathR_.data(), frames, bypass || in.bypass);
-            if (in.muted) continue;
-            if (in.meter) {
-                raise(in.meter->l, peakOf(pathL_.data(), frames) * in.gain);
-                raise(in.meter->r, peakOf(pathR_.data(), frames) * in.gain);
+        for (int i = 0; i < stored; ++i) {
+            const InputPath& in = chain->inputs[size_t(i)];
+            const float send = loadGain(in.toMicGain, in.toMic ? 1.f : 0.f);
+            if (send == 0.f) continue;
+            const float* sl = inStoreL_.data() + size_t(i) * size_t(kMaxBlock);
+            const float* sr = inStoreR_.data() + size_t(i) * size_t(kMaxBlock);
+            for (int f = 0; f < frames; ++f) {
+                float* dst = &b->mic[size_t(uint32_t(start + f) & mask) * shared::kChannels];
+                const float l = sl[f] * send, r = sr[f] * send;
+                dst[0] = micWritten ? dst[0] + l : l;
+                dst[1] = micWritten ? dst[1] + r : r;
             }
-            if (in.toMix)
-                for (int f = 0; f < frames; ++f) {
-                    mainL_[size_t(f)] += pathL_[size_t(f)] * in.gain;
-                    mainR_[size_t(f)] += pathR_[size_t(f)] * in.gain;
-                }
-            if (in.toMic) {
-                for (int f = 0; f < frames; ++f) {
-                    float* dst = &b->mic[size_t(uint32_t(start + f) & mask) * shared::kChannels];
-                    const float l = pathL_[size_t(f)] * in.gain, r = pathR_[size_t(f)] * in.gain;
-                    dst[0] = micWritten ? dst[0] + l : l;
-                    dst[1] = micWritten ? dst[1] + r : r;
-                }
-                micWritten = true;
-            }
+            micWritten = true;
         }
     if (micWritten) b->micWriteEnd.store(start + frames, std::memory_order_release);
 
@@ -1245,6 +1263,17 @@ void Engine::process(AudioBufferList* out, const AudioTimeStamp* outTime) {
     raise(meters_.inL, pkL);
     raise(meters_.inR, pkR);
     // The two loudness meters (5.9 us a cycle) run only while a view that shows them is asking (Meters::askLoudness()).
+    // A click asks for the window to start over. Applied before this block is measured, so the stored value is silence.
+    if (const int reset = resetLoudness_.exchange(0, std::memory_order_acq_rel)) {
+        if (reset & 1) {
+            loudIn_.reset();
+            meters_.lufsIn.store(ShortTermLoudness::kSilence, std::memory_order_relaxed);
+        }
+        if (reset & 2) {
+            loudOut_.reset();
+            meters_.lufsOut.store(ShortTermLoudness::kSilence, std::memory_order_relaxed);
+        }
+    }
     const bool loudWanted = int64_t(outTime->mHostTime - meters_.lufsAsked.load(std::memory_order_relaxed)) < int64_t(loudHoldTicks_);
     if (loudWanted) {
         const int loudBlocks = loudBlocks_.load(std::memory_order_relaxed);
@@ -1277,23 +1306,72 @@ void Engine::process(AudioBufferList* out, const AudioTimeStamp* outTime) {
         }
     };
 
-    // Unprocessed copy, taken before any plugin touches the signal.
     const int mainPair = mainOut_.load(std::memory_order_relaxed);
-    const int rawPair = analyzerOut_.load(std::memory_order_relaxed);
-    if (sideOn_.load(std::memory_order_relaxed)) side_.push(rawL_.data(), rawR_.data(), frames);
-    else if (analyzerOn_.load(std::memory_order_relaxed) && copyHere_.load(std::memory_order_relaxed) && rawPair != mainPair)
-        writePair(rawPair, rawL_.data(), rawR_.data());
+    // One destination: system sound at `systemGain`, plus each input's own send (already gained by its fader).
+    auto mixFrom = [&](float* dstL, float* dstR, float systemGain, auto&& sendAt) {
+        if (systemGain == 0.f) {
+            std::memset(dstL, 0, size_t(frames) * sizeof(float));
+            std::memset(dstR, 0, size_t(frames) * sizeof(float));
+        } else if (systemGain == 1.f) {
+            std::memcpy(dstL, laneL_.data(), size_t(frames) * sizeof(float));
+            std::memcpy(dstR, laneR_.data(), size_t(frames) * sizeof(float));
+        } else {
+            for (int f = 0; f < frames; ++f) {
+                dstL[f] = laneL_[size_t(f)] * systemGain;
+                dstR[f] = laneR_[size_t(f)] * systemGain;
+            }
+        }
+        if (!chain) return;
+        for (int i = 0; i < stored; ++i) {
+            const float s = sendAt(chain->inputs[size_t(i)], i);
+            if (s == 0.f) continue;
+            const float* sl = inStoreL_.data() + size_t(i) * size_t(kMaxBlock);
+            const float* sr = inStoreR_.data() + size_t(i) * size_t(kMaxBlock);
+            for (int f = 0; f < frames; ++f) { dstL[f] += sl[f] * s; dstR[f] += sr[f] * s; }
+        }
+    };
 
-    // Further output pairs, each through its own chain, from the mix as the apps' chains left it. Muted ones stay silent
-    // (the buffers were zeroed above).
+    // The driver volume (the Mac volume keys), ramped so a step never clicks. One strip owns it.
+    // hardwareDoesIt: this interface's own level is doing the attenuating, so only mute stays digital.
+    auto applyKeys = [&](float* l, float* r, bool hardwareDoesIt) {
+        const float target = b->muted.load(std::memory_order_relaxed) ? 0.f
+                           : (hardwareDoesIt && hwMode_.load(std::memory_order_relaxed)) ? 1.f
+                           : floatBits(b->volumeGainBits.load(std::memory_order_relaxed));
+        const uint32_t gen = keysGen_.load(std::memory_order_relaxed);
+        if (gen != appliedKeysGen_) {
+            appliedKeysGen_ = gen;
+            masterGain_ = target;
+        }
+        if (target == masterGain_ && masterGain_ == 1.f) return;
+        const float from = masterGain_;
+        const float step = (target - from) / float(std::max(1, frames));
+        for (int f = 0; f < frames; ++f) {
+            const float g = from + step * float(f + 1);
+            l[f] *= g;
+            r[f] *= g;
+        }
+        masterGain_ = target;
+    };
+
+    // Further output pairs, each with its own amount of system sound and of every input. Muted ones stay silent
+    // (the buffers were zeroed above). The listening pair is written after its own chain, below.
     if (chain)
-        for (const OutputPath& o : chain->outputs) {
-            if (o.muted || (!o.side && (o.pair == mainPair || o.pair == rawPair))) continue;
-            std::memcpy(pathL_.data(), mainL_.data(), size_t(frames) * sizeof(float));
-            std::memcpy(pathR_.data(), mainR_.data(), size_t(frames) * sizeof(float));
+        for (size_t oi = 0; oi < chain->outputs.size(); ++oi) {
+            const OutputPath& o = chain->outputs[oi];
+            if (o.muted || (!o.side && o.pair == mainPair)) continue;
+            const float sys = loadGain(o.fromSystem, 1.f);
+            mixFrom(pathL_.data(), pathR_.data(), sys, [&](const InputPath& in, int) {
+                if (oi < in.toOutput.size()) return loadGain(in.toOutput[oi], in.toMix ? 1.f : 0.f);
+                return in.toMix ? 1.f : 0.f;
+            });
             runSlots(o.slots, pathL_.data(), pathR_.data(), frames, bypass || o.bypass);
-            if (o.gain != 1.f)
-                for (int f = 0; f < frames; ++f) { pathL_[size_t(f)] *= o.gain; pathR_[size_t(f)] *= o.gain; }
+            if (o.volumeKeys) {
+                applyKeys(pathL_.data(), pathR_.data(), o.side == nullptr);
+            } else {
+                const float g = loadGain(o.gain, 1.f);
+                if (g != 1.f)
+                    for (int f = 0; f < frames; ++f) { pathL_[size_t(f)] *= g; pathR_[size_t(f)] *= g; }
+            }
             if (o.meter) {
                 raise(o.meter->l, peakOf(pathL_.data(), frames));
                 raise(o.meter->r, peakOf(pathR_.data(), frames));
@@ -1301,6 +1379,11 @@ void Engine::process(AudioBufferList* out, const AudioTimeStamp* outTime) {
             if (o.side) o.side->push(pathL_.data(), pathR_.data(), frames);
             else writePair(o.pair, pathL_.data(), pathR_.data());
         }
+
+    const float mainSys = chain ? loadGain(chain->mainFromSystem, 1.f) : 1.f;
+    mixFrom(mainL_.data(), mainR_.data(), mainSys, [&](const InputPath& in, int) {
+        return loadGain(in.toMain, in.toMix ? 1.f : 0.f);
+    });
 
     // The monitor chain, over everything.
     int match = chainMatchState_.load(std::memory_order_relaxed);
@@ -1341,20 +1424,13 @@ void Engine::process(AudioBufferList* out, const AudioTimeStamp* outTime) {
     }
     monitor_.process(mainL_.data(), mainR_.data(), frames, MonChannel(monChannel_.load(std::memory_order_relaxed)),
                      MonBand(monBand_.load(std::memory_order_relaxed)));
-    // Master volume (the volume keys): ramped over the block so moving it never clicks.
-    {
-        // With a hardware volume the device does the attenuating (and the amplifying): only mute stays digital.
-        const float target = b->muted.load(std::memory_order_relaxed) ? 0.f
-                           : hwMode_.load(std::memory_order_relaxed) ? 1.f : floatBits(b->volumeGainBits.load(std::memory_order_relaxed));
-        if (target != masterGain_ || masterGain_ != 1.f) {
-            const float from = masterGain_, step = (target - from) / float(std::max(1, frames));
-            for (int f = 0; f < frames; ++f) {
-                const float g = from + step * float(f + 1);
-                mainL_[size_t(f)] *= g;
-                mainR_[size_t(f)] *= g;
-            }
-            masterGain_ = target;
-        }
+    // Master volume sits on the main pair, unless a further output was given the volume keys.
+    if (!chain || chain->mainHasVolumeKeys) {
+        applyKeys(mainL_.data(), mainR_.data(), true);
+    } else {
+        const float g = chain->mainMuted ? 0.f : loadGain(chain->mainGain, 1.f);
+        if (g != 1.f)
+            for (int f = 0; f < frames; ++f) { mainL_[size_t(f)] *= g; mainR_[size_t(f)] *= g; }
     }
     writePair(mainPair, mainL_.data(), mainR_.data());
 
