@@ -162,6 +162,7 @@ private:
     juce::Rectangle<int> backToFull, drawerLatency, drawerFader, volumeKeys, routeHelp, toMicRow, toMixRow, drawerTitle, footerHit, dropoutsHit, drawerReadout;
     juce::Rectangle<int> sourceHit;   // the Source dropdown in the input drawer
     std::vector<std::pair<juce::String, juce::Rectangle<int>>> routeFaders, routeConnects;
+    std::map<juce::String, juce::String> routeLabels;   // what each send fader is called, for VoiceOver
     juce::String dragRoute;
     juce::String outsideNames;
     bool dragDrawerFader = false;

@@ -9,6 +9,8 @@
 {"a11y_add_output", "Add output"},
 {"a11y_reset_dropouts", "Reset dropout count"},
 {"a11y_volume", "Volume"},
+{"a11y_send", "Send level"},
+{"a11y_reset_peak", "Reset peak and loudness"},
 {"a11y_read_margin", "Extra read margin"},
 {"a_new_version_is_available_523b", "A new version is available: "},
 {"a_new_version_of_zero_01af", "A new version of Zero Hijack is available: "},

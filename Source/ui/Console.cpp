@@ -207,7 +207,6 @@ void ConsoleView::collectA11y(std::vector<A11ySpec>& out) {
         sp.press = press(r);
         out.push_back(std::move(sp));
     };
-    if (mini) return;   // the menu-bar window's own controls are native buttons
     add(tr("a11y_scene") + ": " + (core.currentScene().isNotEmpty() ? core.currentScene() : tr("no_scene_6b0f")), 0, scenePicker);
     add(tr("bypass_0a5c"), 1, bypassButton, core.bypass());
     add(tr("settings_257f"), 0, settingsButton);
@@ -219,6 +218,7 @@ void ConsoleView::collectA11y(std::vector<A11ySpec>& out) {
         if (open < 0) {
             add(who + ": " + s.route, 0, s.routeHit);
             add(who + ": " + s.chain, 0, s.chainHit);
+            add(tr("a11y_reset_peak") + ": " + who, 0, s.readout);
         }
         for (auto& [id, r] : s.checks) {
             String nm = tr("plug_in_lc_3f2e");
@@ -246,11 +246,65 @@ void ConsoleView::collectA11y(std::vector<A11ySpec>& out) {
             out.push_back(std::move(sp));
         }
     }
+    // Per-app volume (the System drawer and the menu-bar window share these faders).
+    for (auto& [key, r] : appFaders) {
+        String nm = key;
+        for (auto& a : core.appRows()) if (a.key == key) nm = a.name;
+        A11ySpec sp;
+        sp.name = tr("a11y_volume") + " " + nm;
+        sp.kind = 2;
+        sp.r = r;
+        sp.lo = app::Core::kAppMinDb;
+        sp.hi = app::Core::kAppMaxDb;
+        sp.get = [this, key]() -> double {
+            for (auto& a : core.appRows()) if (a.key == key) return a.muted ? double(app::Core::kAppMinDb) : double(a.gainDb);
+            return 0.0;
+        };
+        sp.set = [this, key](double db) {
+            for (auto& a : core.appRows()) if (a.key == key && a.muted) core.setAppMuted(key, false);
+            core.setAppGain(key, float(db));
+            repaint();
+        };
+        if (!r.isEmpty()) out.push_back(std::move(sp));
+    }
     add(tr("a11y_add_input"), 0, addInput);
     add(tr("a11y_add_output"), 0, addOutput);
     if (open >= 0 && size_t(open) < strips.size()) {
         const String who = strips[size_t(open)].name;
         add(tr("close_3c98") + " " + who, 0, drawerClose);
+        if (renamable(strips[size_t(open)])) add(tr("rename_4e18") + " " + who, 0, drawerTitle);
+        if (!drawerFader.isEmpty()) {
+            A11ySpec sp;
+            sp.name = tr("a11y_volume") + " " + who;
+            sp.kind = 2;
+            sp.r = drawerFader;
+            sp.lo = faderDb(0.f);
+            sp.hi = faderDb(1.f);
+            const auto kind = strips[size_t(open)].kind;
+            sp.get = [this, kind, who]() -> double { for (auto& st : strips) if (st.kind == kind && st.name == who) return st.volumeDb; return 0.0; };
+            sp.set = [this, kind, who](double db) { for (auto& st : strips) if (st.kind == kind && st.name == who) { applyVolume(st, float(db)); break; } };
+            out.push_back(std::move(sp));
+        }
+        for (auto& [k, r] : routeFaders) {
+            A11ySpec sp;
+            sp.name = tr("a11y_send") + ": " + (routeLabels.count(k) ? routeLabels[k] : k);
+            sp.kind = 2;
+            sp.r = r;
+            sp.lo = -60.0;
+            sp.hi = 6.0;
+            sp.get = [this, k]() -> double {
+                if (k.startsWith("sys:")) return double(core.systemSendDb(k.fromFirstOccurrenceOf(":", false, false)));
+                String input, dest;
+                return splitRoute(k, input, dest) ? double(core.routeDb(input, dest)) : 0.0;
+            };
+            sp.set = [this, k](double db) {
+                if (k.startsWith("sys:")) core.setSystemSendDb(k.fromFirstOccurrenceOf(":", false, false), float(db));
+                else { String input, dest; if (splitRoute(k, input, dest)) core.setRouteDb(input, dest, float(db)); }
+                core.broadcast();
+                repaint();
+            };
+            out.push_back(std::move(sp));
+        }
         add(tr("mute_3d6a"), 1, drawerMute, strips[size_t(open)].muted);
         add(tr("bypass_0a5c"), 1, drawerBypass, strips[size_t(open)].bypassed);
         add(strips[size_t(open)].kind == Strip::Output ? tr("remove_output_4c8e") : tr("remove_input_2b5d"), 0, drawerRemove);
@@ -292,6 +346,7 @@ void ConsoleView::syncA11y() {
         item.lo = w.lo;
         item.hi = w.hi;
         item.setTitle(w.name);
+        item.setExplicitFocusOrder(int(i) + 1);   // Tab follows the order VoiceOver reads: strip by strip
         item.setBounds(w.r);
         if (rebuildHandler) item.invalidateAccessibilityHandler();
     }
@@ -1243,6 +1298,7 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
     sourceHit = {};
     routeFaders.clear();
     routeConnects.clear();
+    routeLabels.clear();
     toMicRow = toMixRow = {};
     // Close sits just above the title, into the right padding.
     drawerClose = {area.getRight() - 4, area.getY() - 8, 16, 16};
@@ -1366,7 +1422,7 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
         if (!on) return;
         auto fader = juce::Rectangle<int>(row.getX() + 132, row.getCentreY() - 7, 220, 14);
         hFader(g, fader, faderPos(db), text);
-        if (dragName.isNotEmpty()) routeFaders.push_back({dragName, fader.expanded(0, 8)});
+        if (dragName.isNotEmpty()) { routeFaders.push_back({dragName, fader.expanded(0, 8)}); routeLabels[dragName] = name; }
         g.setFont(fonts::mono(13.f));
         g.setColour(text);
         g.drawText(dbText(db) + (unitDb ? " dB" : String()), fader.getRight() + 8, row.getY(), 64, row.getHeight(), juce::Justification::centredRight);
@@ -1746,6 +1802,7 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
             g.drawFittedText(outs[i]->name, cell.getX() + 20, cell.getY(), 100, cell.getHeight(), juce::Justification::centredLeft, 1, 0.9f);
             auto fader = juce::Rectangle<int>(cell.getX() + 132, cell.getCentreY() - 7, std::max(40, cell.getWidth() - 132 - 58), 14);
             routeFaders.push_back({"sys:" + dest, fader.expanded(0, 8)});
+            routeLabels["sys:" + dest] = outs[i]->name;
             if (quiet) g.setOpacity(0.45f);
             hFader(g, fader, faderPos(db), quiet ? dim : text);
             g.setOpacity(1.f);
@@ -2138,7 +2195,7 @@ void ConsoleView::paintMiniStrip(Graphics& g, Strip& s, juce::Rectangle<int> r, 
     g.setColour(s.bypassed ? bypass : faint);
     g.drawText(s.kind == Strip::System ? String() : num(s.latencyMs, s.latencyMs < 10 ? 2 : 1), c.removeFromTop(16), juce::Justification::centredLeft);
     // M key at the bottom, the volume number above it.
-    s.keyM = c.removeFromBottom(22).withSizeKeepingCentre(28, 22);
+    s.keyM = c.removeFromBottom(24).withSizeKeepingCentre(28, 24);
     g.setColour(s.muted ? text : control);
     g.fillRoundedRectangle(s.keyM.toFloat(), 4.f);
     g.setFont(fonts::sans(11.f, 600));
