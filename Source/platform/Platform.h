@@ -23,6 +23,9 @@ struct AudioApp {
 // straight to it is reported as `viaInterface`).
 std::vector<AudioApp> runningAudioApps(const std::string& interfaceUID);
 
+// A light tick on a Force Touch trackpad (the system setting decides whether it is felt). For a detent, not for every event.
+void hapticTick();
+
 // The "Reduce motion" accessibility setting of macOS.
 bool reduceMotion();
 

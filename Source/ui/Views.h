@@ -241,6 +241,8 @@ private:
     void syncA11y();
     void pressAt(juce::Point<int> p);
     void applyVolume(Strip& s, float db);
+    bool atUnity = false;       // the dragged fader sits on its 0 dB detent
+    float snapUnity(float db, const juce::ModifierKeys& mods);
     bool dragFader = false;                 // the line above the meters is dragged: the fader section's height
     int faderHeight = 0, faderDragOrigin = 0, faderLive = 0, faderMaxLive = 0;   // live value, where the drag began, the current height, the most that fits
     juce::Rectangle<int> faderHandleHit;

@@ -156,6 +156,11 @@ std::vector<AudioApp> runningAudioApps(const std::string& interfaceUID) {
     return apps;
 }
 
+void hapticTick() {
+    [[NSHapticFeedbackManager defaultPerformer] performFeedbackPattern:NSHapticFeedbackPatternAlignment
+                                                       performanceTime:NSHapticFeedbackPerformanceTimeNow];
+}
+
 bool reduceMotion() {
     return [[NSWorkspace sharedWorkspace] accessibilityDisplayShouldReduceMotion];
 }

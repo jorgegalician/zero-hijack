@@ -189,6 +189,14 @@ void ConsoleView::pressAt(juce::Point<int> p) {
     mouseUp(e);
 }
 
+// Faders catch on 0 dB: within half a dB of unity the value holds there and the trackpad ticks once as it lands.
+// Hold Option to move through it.
+float ConsoleView::snapUnity(float db, const juce::ModifierKeys& mods) {
+    if (mods.isAltDown() || std::abs(db) >= 0.5f) { atUnity = false; return db; }
+    if (!atUnity) { atUnity = true; platform::hapticTick(); }
+    return 0.f;
+}
+
 void ConsoleView::applyVolume(Strip& s, float db) {
     s.volumeDb = db;
     if (keysOn(s)) pushMaster(core, s.volumeDb);
@@ -2618,7 +2626,7 @@ void ConsoleView::mouseDrag(const juce::MouseEvent& e) {
         for (auto& [name, r] : routeFaders)
             if (name == dragRoute) {
                 const float pos = juce::jlimit(0.f, 1.f, float(e.getPosition().x - r.getX()) / float(std::max(1, r.getWidth())));
-                const float db = faderDb(pos);
+                const float db = snapUnity(faderDb(pos), e.mods);
                 if (name.startsWith("sys:")) core.setSystemSendDb(name.fromFirstOccurrenceOf(":", false, false), db);
                 else {
                     String input, dest;
@@ -2632,7 +2640,7 @@ void ConsoleView::mouseDrag(const juce::MouseEvent& e) {
         for (auto& [key, r] : appFaders)
             if (key == dragApp) {
                 const float pos = juce::jlimit(0.f, 1.f, float(e.getPosition().x - r.getX()) / float(std::max(1, r.getWidth() - 2)));
-                const float db = app::Core::kAppMinDb + pos * (app::Core::kAppMaxDb - app::Core::kAppMinDb);
+                const float db = snapUnity(app::Core::kAppMinDb + pos * (app::Core::kAppMaxDb - app::Core::kAppMinDb), e.mods);
                 for (auto& a : core.appRows()) if (a.key == key && a.muted) core.setAppMuted(key, false);
                 core.setAppGainLive(key, db);
                 repaint();
@@ -2643,7 +2651,7 @@ void ConsoleView::mouseDrag(const juce::MouseEvent& e) {
     auto& s = strips[size_t(dragStrip)];
     const float pos = dragDrawerFader ? float(e.getPosition().x - drawerFader.getX()) / float(std::max(1, drawerFader.getWidth()))
                                       : 1.f - float(e.getPosition().y - s.fader.getY()) / float(std::max(1, s.fader.getHeight()));
-    s.volumeDb = faderDb(juce::jlimit(0.f, 1.f, pos));
+    s.volumeDb = snapUnity(faderDb(juce::jlimit(0.f, 1.f, pos)), e.mods);
     if (keysOn(s)) {
         // The device's volume control is slow. Paint every move and push it a few times a second.
         const auto now = juce::Time::getMillisecondCounter();
@@ -2681,6 +2689,7 @@ void ConsoleView::mouseUp(const juce::MouseEvent& e) {
     dragDrawerFader = false;
     dragApp = {};
     dragRoute = {};
+    atUnity = false;
     if (was) core.broadcast();
 }
 
