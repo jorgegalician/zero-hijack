@@ -535,8 +535,8 @@ void ConsoleView::paintContent(Graphics& g) {
     int gap = 20;
     {
         const int width = area.getWidth(), right = 16;
-        const int addW = compact ? 28 : 30;
-        gap = compact ? 16 : 20;
+        const int addW = 30;   // the same in both views, so the plus column and the gap do not move when a drawer opens
+        gap = 20;
         const int n = std::max(1, nIn + nOut);
         const int avail = width - right - addW - gap - addW;
         const auto prefs = core.uiPrefs();
@@ -586,8 +586,7 @@ void ConsoleView::paintContent(Graphics& g) {
                 if (c.strip > 0) { g.setColour(panelLine); g.fillRect(c.x, row.getY(), 1, row.getHeight()); }
                 paintCompact(g, strips[size_t(c.strip)], {c.x, row.getY(), c.w, row.getHeight()}, c.strip == open);
             } else if (c.addIn || c.addOut) {
-                paintAdd(c, row, true);
-                if (c.addIn) { g.setColour(panelLine); g.fillRect(c.x + c.w, row.getY(), 1, row.getHeight()); }
+                paintAdd(c, row, false);
             }
         }
         g.setColour(line);
@@ -2494,8 +2493,7 @@ int ConsoleView::edgeAt(juce::Point<int> p) const {
 void ConsoleView::growWindowFor(int stripsTotal) {
     auto* top = getTopLevelComponent();
     if (top == nullptr || top == this) return;
-    const bool compact = open >= 0;
-    const int fixed = 16 + 2 * (compact ? 28 : 30) + (compact ? 16 : 20);
+    const int fixed = 16 + 2 * 30 + 20;
     const int missing = stripsTotal + fixed - getWidth();
     if (missing <= 0) return;
     const int screenW = juce::Desktop::getInstance().getDisplays().getDisplayForRect(top->getScreenBounds())->userArea.getWidth();
