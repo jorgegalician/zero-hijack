@@ -45,6 +45,9 @@ struct UiPrefs {
 };
 
 // An app in the volume list: pinned ones stay listed while silent; others show while they play.
+// Linear peaks of an app's left and right channel.
+struct AppPeak { float l = 0.f, r = 0.f; };
+
 struct AppRow {
     juce::String key;    // what settings are stored under: the bundle id, so renaming or translating the app keeps them
     juce::String name, bundleID;
@@ -53,7 +56,6 @@ struct AppRow {
     bool viaDriver = false;  // its audio goes through Zero Hijack
     float gainDb = 0.f;      // -60 or below is silence
     bool muted = false;
-    bool soloed = false;     // while any app is soloed, only soloed apps are heard
     int plugins = 0;         // plug-ins in the app's own chain
 };
 
@@ -224,9 +226,11 @@ public:
     void setAppGain(const juce::String& key, float db);
     void setAppGainLive(const juce::String& key, float db);   // while a fader moves: no view refresh
     void setAppMuted(const juce::String& key, bool muted);
-    void setAppSoloed(const juce::String& key, bool soloed);   // not saved: every session starts with nothing soloed
     void setAppPinned(const juce::String& key, const juce::String& name, const juce::String& bundleID, bool pinned);
     std::map<juce::String, float> takeAppPeaks();           // linear peak per app (by AppRow::key) since the last call (shared by window and panel)
+    // Left and right peak per app, for the stereo meters. The driver publishes one peak per app for now, so both sides show
+    // it until it reports each channel.
+    std::map<juce::String, AppPeak> takeAppPeaksStereo();
     static constexpr float kAppMinDb = -60.f, kAppMaxDb = 12.f;
 
     // ---- interface preferences
@@ -447,7 +451,6 @@ private:
     InputPathState* findInput(const juce::String& owner);   // under lock_
     std::vector<OutputPathState> outputs_;   // under lock_
     OutputPathState* findOutput(const juce::String& owner);   // by owner key; under lock_   // the driver lane of each app chain; kept while it exists so audio never jumps
-    std::set<juce::String> soloed_;
     std::map<juce::String, std::vector<SlotView>> demoAppSlots_;
     int nextId_ = 1;
 

@@ -39,6 +39,23 @@ private:
     int selected = 0;
 };
 
+// A short list of choices as a dropdown, with the same calls as the segmented control it replaces.
+class Dd : public Select {
+public:
+    Dd() {
+        onPick = [this](int i) { selectedIndex = i; set(names, i); if (onChoose) onChoose(i); };
+    }
+    void setItems(std::initializer_list<juce::String> its) { names = juce::StringArray(); for (auto& t : its) names.add(t); refresh(); }
+    void setSelected(int i) { selectedIndex = i; refresh(); }
+    int preferredWidth() const { return 180; }
+    std::function<void(int)> onChoose;
+
+private:
+    void refresh() { if (names.size() > 0) set(names, juce::jlimit(0, names.size() - 1, selectedIndex)); }
+    juce::StringArray names;
+    int selectedIndex = 0;
+};
+
 // One settings page: a column of headed sections with option rows (".opt"), laid out top to bottom.
 class Page : public juce::Component {
 public:
@@ -184,7 +201,7 @@ public:
         resized();
     }
     void build() override {
-        title("General", tr("how_zero_hijack_fits_into_9d00"));
+        title("General", {});
         login.setBounds(opt(tr("open_at_login_0f2d"),
                             tr("opens_zero_hijack_in_the_2295"), 34, 20));
         takeDefault.setBounds(opt(tr("zero_hijack_as_the_system_b838"),
@@ -225,15 +242,14 @@ class AudioPage : public Page {
 public:
     explicit AudioPage(app::Core& c) : Page(c) {
         maxWidth = 1100;
-        for (auto* s : {&readDelay}) { addAndMakeVisible(*s); s->setStyle(Seg::Style::Mono); s->setFontSize(12.f); }
-        for (auto* s : {&mainPair, &device, &buffer}) addAndMakeVisible(*s);
+        addAndMakeVisible(readDelay);
+        for (auto* s : {&device, &buffer}) addAndMakeVisible(*s);
         addAndMakeVisible(hwVolume);
         makeSwitch(*this, adaptive);
         adaptive.onClick = [this] { if (!updating) core.setBufferAdaptive(adaptive.getToggleState()); };
         device.onPick = [this](int i) { if (i >= 0 && i < int(devices.size())) core.setOutputDevice(devices[size_t(i)]); };
         buffer.onPick = [this](int i) { if (i >= 0 && i <= int(bufferSizes.size())) core.setBuffer(i < int(bufferSizes.size()) ? bufferSizes[size_t(i)] : 0); };
-        readDelay.onClick = [this](int i) { static const int v[] = {0, 16, 32, 64, 128}; core.setReadDelay(uint32_t(v[i])); };
-        mainPair.onPick = [this](int i) { core.setOutputs(i * 2, false, 0); };
+        readDelay.onChoose = [this](int i) { static const int v[] = {0, 16, 32, 64, 128}; core.setReadDelay(uint32_t(v[i])); };
         makeSwitch(*this, hwVolume);
         hwVolume.onClick = [this] { if (!updating) core.setVolumeMode(hwVolume.getToggleState() ? 1 : 2); };
     }
@@ -274,23 +290,16 @@ public:
         }
         readDelay.setItems({"0", "16", "32", "64", "128"});
         const int rd[] = {0, 16, 32, 64, 128};
-        readDelay.setSelected(-1);
+        readDelay.setSelected(0);
         for (int i = 0; i < 5; ++i) if (uint32_t(rd[i]) == cfg.readDelay) readDelay.setSelected(i);
-        pairs.clear();
-        const uint32_t n = std::max(info.outChannels, 2u);
-        for (uint32_t ch = 0; ch + 1 < n; ch += 2) pairs.add(tr("outputs_0f08") + String(ch + 1) + "/" + String(ch + 2));
-        mainPair.set(pairs, juce::jlimit(0, pairs.size() - 1, cfg.mainOut / 2), {});
         hwVolume.setToggleState(core.masterIsHardware(), juce::dontSendNotification);
         adaptive.setToggleState(core.bufferAdaptive(), juce::dontSendNotification);
         adaptive.setEnabled(cfg.bufferFrames != 0 && !core.bufferSetByDevice());
         resized();
     }
     void build() override {
-        const int asideW = 300, colW = std::max(420, w - asideW - 36);
-        const int saveW = w;
-        w = colW;
-        title("Audio", tr("interface_outputs_and_margins_3e98"));
-        asideTop = y + 46;
+        // Output channels are set on each strip in the console, so this page keeps only the interface.
+        title("Audio", {});
         section(tr("interface_b570"));
         device.setBounds(opt(tr("device_276e"),
                              tr("where_the_chain_plays_if_d5bd"), 300, 32));
@@ -299,49 +308,15 @@ public:
         readDelay.setBounds(opt(tr("extra_read_margin_f628"),
                                     tr("adds_that_much_latency_to_341c"), readDelay.preferredWidth(), 34));
         hwVolume.setBounds(opt(tr("vol_device_title_5e13"), tr("vol_device_body_c2a7"), 34, 20));
-        gap(22);
-        section(tr("outputs_fc61"));
-        mainPair.setBounds(opt(tr("what_you_hear_74c7"), tr("system_sound_after_the_chain_4f1f"), 200, 32));
-        w = saveW;
-        asideArea = {x0 + colW + 36, asideTop, asideW, 0};
     }
-    void paintExtra(Graphics& g) override {
-
-        // Output map.
-        if (pairs.isEmpty()) return;
-        const int rowsN = (pairs.size() + 1) / 2;
-        auto a = asideArea.withHeight(16 + 12 + rowsN * 38 + 16);
-        panelBox(g, a);
-        auto in = a.reduced(16);
-        drawLabel(g, core.statusLine() + tr("outputs_e5bc"), in.removeFromTop(14));
-        in.removeFromTop(12);
-        const int pw = (in.getWidth() - 8) / 2;
-        for (int i = 0; i < pairs.size(); ++i) {
-            auto p = juce::Rectangle<int>(in.getX() + (i % 2) * (pw + 8), in.getY() + (i / 2) * 38, pw, 30);
-            const bool main = i == cfg.mainOut / 2;
-            g.setColour(main ? themed(juce::Colour(0xff10241a)) : juce::Colours::transparentBlack);
-            g.fillRoundedRectangle(p.toFloat().reduced(0.5f), 6.f);
-            g.setColour(main ? green : ctlLine);
-            g.drawRoundedRectangle(p.toFloat().reduced(0.5f), 6.f, 1.f);
-            g.setColour(main ? text : muted);
-            g.setFont(fonts::sans(12.f));
-            String label = String(i * 2 + 1) + "/" + String(i * 2 + 2);
-            if (main) label += tr("listen_6d87");
-            g.drawText(label, p, juce::Justification::centred);
-        }
-    }
-
 private:
-    Seg readDelay;
-    Select mainPair, device, buffer;
+    Dd readDelay;
+    Select device, buffer;
     std::vector<uint32_t> bufferSizes;
     std::vector<String> devices;
     juce::ToggleButton hwVolume, adaptive;
-    juce::StringArray pairs;
     engine::Config cfg;
     engine::DeviceInfo info;
-    juce::Rectangle<int> asideArea;
-    int asideTop = 0;
 };
 
 // ------------------------------------------------------------------ Isolated listening
@@ -396,15 +371,11 @@ class MetersPage : public Page {
 public:
     explicit MetersPage(app::Core& c) : Page(c) {
         for (auto* s : {&hold, &range, &top, &window, &lufsWindow}) addAndMakeVisible(*s);
-        range.setStyle(Seg::Style::Mono);
-        range.setFontSize(12.f);
-        top.setStyle(Seg::Style::Mono);
-        top.setFontSize(12.f);
-        hold.onClick = [this](int i) { auto m = core.meterSettings(); m.holdSeconds = kHold[i]; core.setMeterSettings(m); };
-        range.onClick = [this](int i) { auto m = core.meterSettings(); m.rangeDb = kRange[i]; core.setMeterSettings(m); };
-        top.onClick = [this](int i) { auto m = core.meterSettings(); m.topDb = kTop[i]; core.setMeterSettings(m); };
-        window.onClick = [this](int i) { auto m = core.meterSettings(); m.diffWindowSeconds = kWindow[i]; core.setMeterSettings(m); };
-        lufsWindow.onClick = [this](int i) { auto m = core.meterSettings(); m.lufsWindowSeconds = kLufs[i]; core.setMeterSettings(m); };
+        hold.onChoose = [this](int i) { auto m = core.meterSettings(); m.holdSeconds = kHold[i]; core.setMeterSettings(m); };
+        range.onChoose = [this](int i) { auto m = core.meterSettings(); m.rangeDb = kRange[i]; core.setMeterSettings(m); };
+        top.onChoose = [this](int i) { auto m = core.meterSettings(); m.topDb = kTop[i]; core.setMeterSettings(m); };
+        window.onChoose = [this](int i) { auto m = core.meterSettings(); m.diffWindowSeconds = kWindow[i]; core.setMeterSettings(m); };
+        lufsWindow.onChoose = [this](int i) { auto m = core.meterSettings(); m.lufsWindowSeconds = kLufs[i]; core.setMeterSettings(m); };
     }
     void sync() override {
         const auto m = core.meterSettings();
@@ -414,7 +385,7 @@ public:
         window.setItems({num(0.5, 1) + " s", "1 s", "2 s", "3 s"});
         auto nearest = [](const double* v, int n, double x) { int b = 0; for (int i = 1; i < n; ++i) if (std::abs(v[i] - x) < std::abs(v[b] - x)) b = i; return b; };
         hold.setSelected(nearest(kHold, 5, m.holdSeconds));
-        int ri = -1;
+        int ri = 0;
         for (int i = 0; i < 8; ++i) if (kRange[i] == m.rangeDb) ri = i;
         range.setSelected(ri);
         int ti = 0;
@@ -445,7 +416,7 @@ private:
     static inline const int kTop[6] = {0, 3, 6, 12, 18, 24};
     static inline const double kWindow[4] = {0.5, 1.0, 2.0, 3.0};
     static inline const double kLufs[6] = {0.4, 1.0, 3.0, 5.0, 10.0, 30.0};
-    Seg hold, range, top, window, lufsWindow;
+    Dd hold, range, top, window, lufsWindow;
 };
 
 // ------------------------------------------------------------------ Shortcuts
@@ -461,21 +432,22 @@ public:
     void sync() override {
         openApp.setButtonText(tr("open_shortcuts_8227"));
         chain = core.currentChain().isEmpty() ? tr("dt_990_headphones_159a") : core.currentChain();
+        scene = core.currentScene().isEmpty() ? tr("scene_default_1a7e") : core.currentScene();
         resized();
     }
     void build() override {
         const int top = y;
-        title(tr("shortcuts_5a91"), tr("zero_hijack_adds_two_actions_f0fa"));
+        title(tr("shortcuts_5a91"), tr("zero_hijack_adds_three_actions_9c27"));
         const int ow = buttonWidth(openApp);
         openApp.setBounds(x0 + w - ow, top, ow, 32);
-        // Two action cards.
-        const int cw = (w - 20) / 2;
-        cards[0] = {x0, y, cw, 0};
-        cards[1] = {x0 + cw + 20, y, cw, 0};
-        const int h0 = cardHeight(0, cw), h1 = cardHeight(1, cw);
-        const int ch = std::max(h0, h1);
-        cards[0].setHeight(ch);
-        cards[1].setHeight(ch);
+        // Three action cards: load a chain, load a scene, bypass.
+        const int cw = (w - 40) / 3;
+        int ch = 0;
+        for (int i = 0; i < 3; ++i) {
+            cards[i] = {x0 + i * (cw + 20), y, cw, 0};
+            ch = std::max(ch, cardHeight(i, cw));
+        }
+        for (auto& c : cards) c.setHeight(ch);
         y += ch + 20;
         // Three uses.
         usesTop = y;
@@ -486,7 +458,7 @@ public:
         y += uh + 22;
     }
     void paintExtra(Graphics& g) override {
-        for (int i = 0; i < 2; ++i) paintCard(g, i);
+        for (int i = 0; i < 3; ++i) paintCard(g, i);
         const int uw = (w - 2 * 28) / 3;
         for (int i = 0; i < 3; ++i) {
             auto r = juce::Rectangle<int>(x0 + i * (uw + 28), usesTop, uw, usesH);
@@ -508,16 +480,18 @@ public:
 
 private:
     std::pair<String, String> useText(int i) const {
-        if (i == 0) return {"Stream Deck", tr("with_stream_deck_s_shortcuts_35b7")};
+        if (i == 0) return {"Stream Deck", tr("with_stream_deck_s_shortcuts_9e61")};
         if (i == 1) return {tr("keyboard_shortcut_f72d"), tr("in_shortcuts_shortcut_details_ad_5c78")};
         return {tr("siri_and_spotlight_8be0"), tr("run_your_shortcuts_by_name_ba5d")};
     }
     String cardNote(int i) const {
         return i == 0 ? tr("returns_the_name_of_the_0469")
-                      : tr("it_s_the_window_s_4700");
+             : i == 1 ? tr("returns_the_name_of_the_scene_6b14")
+                      : tr("it_s_the_window_s_bypass_a83d");
     }
     juce::StringArray cardOptions(int i) const {
         if (i == 0) return {tr("any_saved_chain_564d"), tr("next_4fa0"), tr("previous_14f4"), tr("ask_when_run_a104")};
+        if (i == 1) return {tr("any_saved_scene_2d58"), tr("next_4fa0"), tr("previous_14f4"), tr("ask_when_run_a104")};
         return {tr("turn_on_4baa"), tr("turn_off_b9cc"), tr("toggle_d749")};
     }
     int cardHeight(int i, int cw) const {
@@ -564,7 +538,8 @@ private:
             b.removeFromLeft(8);
         };
         if (i == 0) { word(tr("load_the_chain_178d")); token(chain); }
-        else { token(tr("toggle_d749")); word(tr("processing_0e7f")); }
+        else if (i == 1) { word(tr("load_the_scene_5f03")); token(scene); }
+        else { token(tr("toggle_d749")); word(tr("bypass_lc_7e19")); }
         in.removeFromTop(14);
         g.setColour(muted);
         g.setFont(fonts::sans(12.f));
@@ -586,9 +561,9 @@ private:
     }
 
     juce::TextButton openApp;
-    juce::Rectangle<int> cards[2];
+    juce::Rectangle<int> cards[3];
     int usesTop = 0, usesH = 0;
-    String chain;
+    String chain, scene;
 };
 
 // ------------------------------------------------------------------ Interface

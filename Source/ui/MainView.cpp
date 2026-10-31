@@ -98,8 +98,8 @@ public:
     void set(Data d) {
         data = std::move(d);
         const int shown = int(std::min<size_t>(data.plugins.size(), kMaxPlugins));
-        int h = 14 + 24 + 18 + 12 + 10;                          // top padding, title row, caption, bar, gap
-        h += 4 * 40;                                              // chain, driver, buffer, output
+        int h = 14 + 24 + 12 + 10;                               // top padding, title row, bar, gap
+        h += (data.bypass ? 40 : 24) + 3 * 40;                    // chain (no caption unless bypassed), driver, buffer, output
         h += (data.plugins.empty() ? 1 : shown + (data.plugins.size() > size_t(shown) ? 1 : 0)) * 18;
         h += 3 * 18 + 8 + 2;                                      // output: safety, device, stream, and the gaps
         h += 12 + 28;                                             // footer
@@ -135,9 +135,6 @@ public:
                 g.drawText(samplesText(total), head.withTrimmedRight(textWidth(big, ms(total)) + 10), juce::Justification::centredRight);
             }
         }
-        g.setColour(dim);
-        g.setFont(fonts::sans(11.5f));
-        g.drawText(tr("lat_total_caption_3b90"), r.removeFromTop(18), juce::Justification::centredLeft, true);
         r.removeFromTop(6);
 
         // Proportional bar.
@@ -159,7 +156,7 @@ public:
         r.removeFromTop(10);
 
         auto row = [&](int i, const String& name, const String& caption, double frames) {
-            auto line = r.removeFromTop(40);
+            auto line = r.removeFromTop(caption.isEmpty() ? 24 : 40);
             auto top = line.removeFromTop(20);
             g.setColour(colours[i]);
             g.fillEllipse(float(top.getX()), float(top.getCentreY()) - 4.f, 8.f, 8.f);
@@ -192,7 +189,7 @@ public:
             }
         };
 
-        row(0, tr("chain_b5a2"), d.bypass ? tr("lat_bypass_8c04") : tr("lat_chain_caption_52d7"), d.chain);
+        row(0, tr("chain_b5a2"), d.bypass ? tr("lat_bypass_8c04") : String(), d.chain);
         if (d.plugins.empty()) {
             auto line = r.removeFromTop(18).withTrimmedLeft(16);
             g.setColour(dim);

@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cmath>
 #include <thread>
+#include <tuple>
 
 namespace zh::app {
 
@@ -1926,7 +1927,6 @@ std::vector<AppRow> Core::appRows() const {
     }
     pinned.insert(pinned.end(), loose.begin(), loose.end());
     for (auto& r : pinned) {
-        r.soloed = soloed_.count(r.key) > 0;
         r.plugins = int(appSlots(r.key).size());
     }
     return pinned;
@@ -1957,12 +1957,6 @@ void Core::setAppMuted(const juce::String& key, bool muted) {
     changed();
 }
 
-void Core::setAppSoloed(const juce::String& key, bool on) {
-    if (on) soloed_.insert(key); else soloed_.erase(key);
-    pushAppGains();
-    changed();
-}
-
 void Core::setAppPinned(const juce::String& key, const juce::String& name, const juce::String& bundleID, bool pinned) {
     auto& p = appPrefs_[key];
     p.pinned = pinned;
@@ -1987,7 +1981,6 @@ void Core::pushAppGains() {
             const auto& p = it->second;
             g = p.muted || p.gainDb <= kAppMinDb ? 0.f : juce::Decibels::decibelsToGain(p.gainDb);
         }
-        if (!soloed_.empty() && !soloed_.count(key)) g = 0.f;
         const auto lane = lanes.find(key);
         const int l = lane == lanes.end() ? -1 : lane->second;
         if (g == 1.f && l < 0) continue;
@@ -2013,6 +2006,18 @@ std::map<juce::String, float> Core::takeAppPeaks() {
     for (auto& [pid, peak] : engine_.takeAppPeaks())
         if (auto it = byPid.find(pid); it != byPid.end()) out[it->second] = std::max(out[it->second], peak);
     appPeakCache_ = out;
+    return out;
+}
+
+std::map<juce::String, AppPeak> Core::takeAppPeaksStereo() {
+    std::map<juce::String, AppPeak> out;
+    if (preview_) {
+        // Demo levels with a slightly different left and right, so the render shows both bars.
+        const std::tuple<const char*, float, float> demo[] = {{"com.spotify.client", 0.42f, 0.34f}, {"com.brave.Browser", 0.18f, 0.20f}, {"org.mozilla.firefox", 0.08f, 0.06f}};
+        for (auto& [n, l, r] : demo) out[n] = {l, r};
+        return out;
+    }
+    for (auto& [k, v] : takeAppPeaks()) out[k] = {v, v};
     return out;
 }
 

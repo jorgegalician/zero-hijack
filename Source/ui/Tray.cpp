@@ -77,14 +77,13 @@ private:
     int textRight = 0;
 };
 
-// An app: its plug-ins (shown under it), icon, name, mute, solo, volume, value.
+// An app: its plug-ins (shown under it), icon, name, mute, volume, value.
 class AppItem : public juce::Component {
 public:
     explicit AppItem(app::Core& c) : core(c) {
-        for (auto* b : std::initializer_list<juce::Component*>{&chevron, &mute, &solo, &slider}) addAndMakeVisible(b);
+        for (auto* b : std::initializer_list<juce::Component*>{&chevron, &mute, &slider}) addAndMakeVisible(b);
         chevron.onClick = [this] { if (onToggle) onToggle(row.key); };
         mute.onClick = [this] { core.setAppMuted(row.key, !row.muted); };
-        solo.onClick = [this] { core.setAppSoloed(row.key, !row.soloed); };
         slider.thumbPx = 12.f;
         slider.onChange = [this](float db) {
             if (row.muted) core.setAppMuted(row.key, false);
@@ -102,10 +101,8 @@ public:
         chevron.setTooltip((open ? tr("hide_plugins_of") : tr("show_plugins_of")) + r.name + " (" + (r.plugins ? String(r.plugins) : tr("none_lower")) + ")");
         chevron.setTitle(chevron.getTooltip());
         mute.on = r.muted;
-        solo.on = r.soloed;
         mute.setTooltip((r.muted ? tr("unmute_b1da") : tr("mute_2d52")) + r.name);
-        solo.setTooltip((r.soloed ? tr("unsolo_app") : tr("solo_app")) + r.name);
-        for (auto* c : std::initializer_list<juce::Component*>{&chevron, &mute, &solo, &slider}) c->repaint();
+        for (auto* c : std::initializer_list<juce::Component*>{&chevron, &mute, &slider}) c->repaint();
         repaint();
     }
     void setLevel(float l) { if (l != slider.level) { slider.level = l; slider.repaint(); } }
@@ -120,7 +117,6 @@ public:
         r.removeFromLeft(4);
         mute.setBounds(r.removeFromLeft(22).withSizeKeepingCentre(22, 22));
         r.removeFromLeft(4);
-        solo.setBounds(r.removeFromLeft(22).withSizeKeepingCentre(22, 22));
         r.removeFromLeft(10);
         valueArea = r.removeFromRight(40);
         r.removeFromRight(8);
@@ -144,7 +140,7 @@ public:
 private:
     app::Core& core;
     ChevronToggle chevron;
-    LetterToggle mute{"M", dangerText, dangerBg}, solo{"S", pal::altered, onAltered};
+    LetterToggle mute{"M", dangerText, dangerBg};
     GainSlider slider;
     juce::Rectangle<int> iconArea, nameArea, valueArea;
 };
@@ -290,7 +286,9 @@ public:
         if (mini) {
             mini->preview = snapshotMode;
             mini->rebuild();
-            setSize(kWidth, ConsoleView::kMiniHeight + kFoot + 28 + 10 + (snapshotMode ? kMenuBarH + 6 : 0));
+            const int before = getHeight();
+            setSize(kWidth, mini->miniHeight() + kFoot + 28 + 10 + (snapshotMode ? kMenuBarH + 6 : 0));
+            if (getHeight() != before && tray && isShowing()) tray->reposition();
         }
         resized();
         repaint();
@@ -299,7 +297,7 @@ public:
     juce::Rectangle<int> card() const { return getLocalBounds().withTrimmedTop(snapshotMode ? kMenuBarH + 6 : 0).reduced(10, 0).withTrimmedBottom(10); }
 
     void resized() override {
-        auto r = card().reduced(14);
+        auto r = card().reduced(20);
         auto foot = r.removeFromBottom(32);
         quit.setBounds(foot.removeFromRight(buttonWidth(quit)));
         foot.removeFromRight(8);

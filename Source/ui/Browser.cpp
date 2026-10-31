@@ -133,7 +133,7 @@ PluginBrowser::PluginBrowser(app::Core& c, int after, juce::String key, juce::St
     makeGhost(scan);
     makeGhost(refresh);
     scan.setButtonText(tr("scan_vst3_c4bb"));
-    refresh.setButtonText(tr("refresh_list_5eba"));
+    refresh.setButtonText(tr("scan_au_8d41"));
     close.setButtonText(tr("close_3c98"));
     close.onClick = [this] { if (onClose) onClose(); };
     refresh.onClick = [this] {

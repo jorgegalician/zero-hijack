@@ -96,6 +96,9 @@ public:
     int drawerScroll = 0;                                           // the drawer scrolls when it is taller than the window
     bool mini = false;                                              // the menu bar's mini console (docs/DESIGN.md §5)
     static constexpr int kMiniHeight = 470;
+    // The menu bar lists the apps playing through System above the strips: a label, then one row each (fader and stereo meter).
+    static constexpr int kMiniAppsLabel = 26, kMiniAppH = 36, kMiniMaxApps = 4;
+    int miniHeight() const;   // kMiniHeight plus the Apps list
     int headerInset = 16;                                           // left padding of the header (the window's buttons)
     int bannerSpace = 0;                                            // room under the header for the window's banners
     std::function<void(bool twice)> onDragWindow;                   // a press on the header's empty part
@@ -135,6 +138,7 @@ private:
     void showSceneMenu();
     void showAddOutputMenu();
     void showAddInputMenu();
+    void showSourceMenu(const juce::String& inputName);
     void showFooterMenu();
     void resetMeasurements(Strip&);
     void startPluginMatch(int id);
@@ -154,7 +158,8 @@ private:
     juce::Rectangle<int> scenePicker, bypassButton, settingsButton, addInput, addOutput;
     int dragStrip = -1;
     int open = -1;   // strip whose drawer is open
-    juce::Rectangle<int> backToFull, drawerLatency, drawerFader, volumeKeys, routeHelp, toMicRow, toMixRow, drawerTitle, stripWidthHit, footerHit, drawerReadout;
+    juce::Rectangle<int> backToFull, drawerLatency, drawerFader, volumeKeys, routeHelp, toMicRow, toMixRow, drawerTitle, stripWidthHit, footerHit, dropoutsHit, drawerReadout;
+    juce::Rectangle<int> sourceHit;   // the Source dropdown in the input drawer
     std::vector<std::pair<int, juce::Rectangle<int>>> channelHits;   // channel in the low 8 bits; bit 8 set means a stereo pair
     std::vector<std::pair<juce::String, juce::Rectangle<int>>> routeFaders, routeConnects;
     juce::String dragRoute;
@@ -172,9 +177,10 @@ private:
     void showSlotMenu(int id, juce::Rectangle<int> at);
     void showRouteMenu(int strip, juce::Rectangle<int> at);
     void showChainMenu(int strip, juce::Rectangle<int> at);
-    std::vector<std::pair<juce::String, juce::Rectangle<int>>> appChevrons, appAdds, appFaders, appMutes, appSolos;
+    std::vector<std::pair<juce::String, juce::Rectangle<int>>> appChevrons, appAdds, appFaders, appMutes;
     juce::String dragApp;                                           // the app whose row fader is being dragged     // app key → chevron / its "+ Add plug-in"   // slot id → check mark / name
-    std::map<juce::String, float> appLevels;                        // linear peak per app, sampled on the timer
+    std::map<juce::String, app::AppPeak> appLevels;                 // linear left and right peak per app, sampled on the timer
+    void stereoBars(juce::Graphics&, juce::Rectangle<int> area, float left, float right) const;   // two thin horizontal meters, L over R
     uint32_t lastMasterMs = 0;
     bool removable(const Strip&) const;
     bool renamable(const Strip&) const;
