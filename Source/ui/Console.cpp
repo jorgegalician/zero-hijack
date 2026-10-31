@@ -984,7 +984,7 @@ void ConsoleView::paintCompact(Graphics& g, Strip& s, juce::Rectangle<int> r, bo
     auto c = r.reduced(12, 10);
     if (r.getX() == 0) c.removeFromLeft(4);   // the first strip's extra inset, as in the console strip
     auto top = c.removeFromTop(18);
-    s.header = r.withTrimmedBottom(28);
+    s.header = r;   // the whole compact strip: a click opens its drawer, or closes it when it is the open one
     const auto lampR = juce::Rectangle<float>(float(top.getX()), float(top.getCentreY() - 4), 8.f, 8.f);
     s.lampHit = lampR.toNearestInt().expanded(8);
     if (s.muted) lamp(g, lampR, faint, false);
@@ -2167,6 +2167,8 @@ void ConsoleView::mouseDown(const juce::MouseEvent& e) {
                 mouseDrag(e);
                 return;
             }
+    // A click on the strip row that lands on no strip (the gap, the empty end) goes back to the console.
+    if (!mini && open >= 0 && stripsArea().withHeight(kCompactH).contains(p)) { openDrawer(-1); return; }
     if (open >= 0 && size_t(open) < strips.size()) {
         auto& s = strips[size_t(open)];
         if (drawerClose.contains(p)) { openDrawer(-1); return; }
