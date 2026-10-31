@@ -105,7 +105,7 @@ public:
     std::function<void(bool twice)> onDragWindow;                   // a press on the header's empty part
     // A latency figure is hovered (pin false) or clicked (pin true): the breakdown for that endpoint's plug-ins, under
     // `screenArea`. onLatencyLeave: the pointer left it (a pinned card stays).
-    std::function<void(juce::Rectangle<int> screenArea, const std::vector<app::SlotView>& slots, bool pin)> onLatency;
+    std::function<void(juce::Rectangle<int> screenArea, const std::vector<app::SlotView>& slots, int parts, bool pin)> onLatency;   // parts: 1 driver, 2 buffer, 4 output device (0: only the plug-ins)
     std::function<void()> onLatencyLeave;
     std::function<void(const juce::String& apps)> onRoutingHelp;   // the System drawer's footnote action
     void mouseMove(const juce::MouseEvent&) override;

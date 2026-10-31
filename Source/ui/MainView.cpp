@@ -87,6 +87,7 @@ public:
     struct Plugin { String name; int frames; };
     struct Data {
         double rate = 48000, chain = 0, driver = 0, buffer = 0;
+        int parts = 7;   // 1 driver, 2 buffer, 4 output device: the rows this strip has
         engine::DeviceInfo info;
         std::vector<Plugin> plugins;   // active ones that add latency
         bool samples = true, bypass = false, running = false;
@@ -99,9 +100,9 @@ public:
         data = std::move(d);
         const int shown = int(std::min<size_t>(data.plugins.size(), kMaxPlugins));
         int h = 14 + 24 + 12 + 10;                               // top padding, title row, bar, gap
-        h += (data.bypass ? 40 : 24) + 3 * 40;                    // chain (no caption unless bypassed), driver, buffer, output
+        h += (data.bypass ? 40 : 24) + ((data.parts & 1) ? 40 : 0) + ((data.parts & 2) ? 40 : 0) + ((data.parts & 4) ? 40 : 0);   // chain (no caption unless bypassed), then the parts this strip has
         h += (data.plugins.empty() ? 1 : shown + (data.plugins.size() > size_t(shown) ? 1 : 0)) * 18;
-        h += 3 * 18 + 8 + 2;                                      // output: safety, device, stream, and the gaps
+        h += 8 + ((data.parts & 4) ? 3 * 18 + 2 : 0);              // the gap after the plug-ins, and the output's safety, device and stream lines
         h += 12 + 28;                                             // footer
         setSize(kWidth, h);
         repaint();
@@ -115,7 +116,7 @@ public:
         g.drawRoundedRectangle(b, 8.f, 1.f);
 
         const auto& d = data;
-        const double output = d.info.safetyOffset + d.info.latency + d.info.streamLatency;
+        const double output = (d.parts & 4) ? d.info.safetyOffset + d.info.latency + d.info.streamLatency : 0.0;
         const double total = d.chain + d.driver + d.buffer + output;
         auto ms = [&](double n) { return fmtMs(n, d.rate); };
         const auto txt = text, soft = pal::soft, dim = pal::dim;
@@ -206,13 +207,15 @@ public:
             }
         }
         r.removeFromTop(8);
-        row(1, tr("lat_driver_6d12"), tr("lat_driver_caption_f3a8"), d.driver);
-        row(2, tr("lat_buffer_2c47"), tr("lat_buffer_caption_a915"), d.buffer);
-        row(3, tr("output_c3c5"), d.info.bluetooth ? tr("bluetooth_codec_estimate_varies_2da0") : tr("lat_output_caption_04be"), output);
-        r.removeFromTop(2);
-        sub(tr("safety_offset_57b0"), d.info.safetyOffset);
-        sub(tr("device_276e"), d.info.latency);
-        sub(tr("stream_fcea"), d.info.streamLatency);
+        if (d.parts & 1) row(1, tr("lat_driver_6d12"), tr("lat_driver_caption_f3a8"), d.driver);
+        if (d.parts & 2) row(2, tr("lat_buffer_2c47"), tr("lat_buffer_caption_a915"), d.buffer);
+        if (d.parts & 4) {
+            row(3, tr("output_c3c5"), d.info.bluetooth ? tr("bluetooth_codec_estimate_varies_2da0") : tr("lat_output_caption_04be"), output);
+            r.removeFromTop(2);
+            sub(tr("safety_offset_57b0"), d.info.safetyOffset);
+            sub(tr("device_276e"), d.info.latency);
+            sub(tr("stream_fcea"), d.info.streamLatency);
+        }
 
         r.removeFromTop(8);
         g.setColour(panelLine);
@@ -353,7 +356,7 @@ public:
             openBrowser(-1, owner == "system" ? String() : owner, {});
         };
         console.onDragWindow = [this](bool twice) { if (getPeer()) platform::dragWindow(getPeer()->getNativeHandle(), twice); };
-        console.onLatency = [this](juce::Rectangle<int> area, const std::vector<app::SlotView>& slots, bool pin) { showLatency(area, slots, pin); };
+        console.onLatency = [this](juce::Rectangle<int> area, const std::vector<app::SlotView>& slots, int parts, bool pin) { showLatency(area, slots, parts, pin); };
         console.onLatencyLeave = [this] { if (!latencyPinned) latencyCard.reset(); };
         console.onRoutingHelp = [](const String& apps) { routingHelp(apps); };
         clickAway.onDown = [this](const juce::MouseEvent&) {
@@ -373,14 +376,15 @@ public:
     }
 
     // The latency breakdown card (docs/DESIGN.md §4.3): opens on hover, pins on click until a click elsewhere.
-    void showLatency(juce::Rectangle<int> anchor, const std::vector<app::SlotView>& slots, bool pin) {
+    void showLatency(juce::Rectangle<int> anchor, const std::vector<app::SlotView>& slots, int parts, bool pin) {
         if (!isShowing()) return;
         const auto info = core.deviceInfo();
         LatencyDetail::Data d;
         d.rate = info.sampleRate > 0 ? info.sampleRate : 48000.0;
         d.info = info;
-        d.buffer = info.bufferFrames;
-        d.driver = core.isPreview() ? 72 : core.engine().driverAddedFrames();
+        d.parts = parts;   // only what this strip's own latency is made of
+        d.buffer = (parts & 2) ? info.bufferFrames : 0;
+        d.driver = (parts & 1) ? (core.isPreview() ? 72 : core.engine().driverAddedFrames()) : 0;
         d.samples = core.uiPrefs().samples;
         d.bypass = core.bypass();
         d.running = core.running();

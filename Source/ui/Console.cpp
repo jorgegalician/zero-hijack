@@ -200,6 +200,8 @@ struct ConsoleView::Strip {
     // Hit areas from the last paint.
     juce::Rectangle<int> header, fader, keyM, keyB, keyL, latency, routeHit, chainHit, readout;
     std::vector<std::pair<int, juce::Rectangle<int>>> checks;   // slot id → its check mark
+    std::vector<std::pair<int, juce::Rectangle<int>>> names;    // slot id → the row's name: a click opens the plug-in
+    int latencyParts = 7;   // what the latency card lists for this strip: 1 driver, 2 buffer, 4 the output device
     juce::Rectangle<int> add;
 };
 
@@ -316,6 +318,11 @@ void ConsoleView::collectA11y(std::vector<A11ySpec>& out) {
             bool active = false;
             for (auto& v : s.slots) if (v.id == id) { nm = u8(v.name); active = v.active; }
             add(who + ": " + nm, 1, r, active);
+        }
+        for (auto& [id, r] : s.names) {
+            String nm = tr("plug_in_lc_3f2e");
+            for (auto& v : s.slots) if (v.id == id) nm = u8(v.name);
+            add(tr("a11y_open") + " " + nm, 0, r);
         }
         add(tr("add_plug_in_a669") + ": " + who, 0, s.add);
         if (s.hasFader && !s.fader.isEmpty()) {
@@ -642,6 +649,7 @@ void ConsoleView::rebuild() {
         s.drawerLabel = tr("input_6c2d") + u8(" · ") + tr("system_source_8c40");
         s.hasFader = false;
         s.key = "system";
+        s.latencyParts = 0;   // nothing is added to System itself: its plug-ins are per app
         next.push_back(std::move(s));
     }
     for (auto& in : core.inputPaths()) {
@@ -665,6 +673,7 @@ void ConsoleView::rebuild() {
         else s.routeValue = String(ears) + " " + tr("outputs_3a9e").toLowerCase();
         s.route = s.routeLabel + " " + s.routeValue;
         s.key = app::Core::inputOwner(in.name);
+        s.latencyParts = 0;   // an input adds only its own plug-ins
         s.slots = core.inputSlots(in.name);
         s.chain = s.slots.empty() ? tr("no_chain_41c2") : (core.endpointChain(s.key).isNotEmpty() ? core.endpointChain(s.key) : tr("unsaved_chain_5a90"));
         int pluginLat = 0;
@@ -743,6 +752,7 @@ void ConsoleView::rebuild() {
         s.chain = tr("no_chain_41c2");
         s.drawerLabel = tr("output_2f6b") + u8(" · Virtual");
         s.latencyMs = 2.83;
+        s.latencyParts = 3;   // the virtual microphone: the driver's lead and the buffer, no device
         s.meters = 1;
         s.listenKey = false;
         s.hasFader = true;
@@ -1186,6 +1196,7 @@ void ConsoleView::paintStrip(Graphics& g, Strip& s, juce::Rectangle<int> r) {
     }
     // 4. Four plug-in slots. The add mark sits at the left of the first empty one.
     s.checks.clear();
+    s.names.clear();
     s.add = {};
     bool addShown = false;
     const double slotRate = core.deviceInfo().sampleRate > 0 ? core.deviceInfo().sampleRate : 48000.0;
@@ -1208,6 +1219,7 @@ void ConsoleView::paintStrip(Graphics& g, Strip& s, juce::Rectangle<int> r) {
             if (v.failed) icon(g, kReload, mark.withSizeKeepingCentre(13, 13).toFloat(), danger, 2.f);
             else if (v.active && !bypassed) icon(g, kCheck, mark.withSizeKeepingCentre(12, 12).toFloat(), accent, 2.4f);
             s.checks.push_back({v.id, juce::Rectangle<int>(rowFull.getX(), rowFull.getY(), 30, kSlotH)});   // at least 24 px wide
+            if (!v.failed) s.names.push_back({v.id, juce::Rectangle<int>(rowFull.getX() + 30, rowFull.getY(), rowFull.getWidth() - 30, kSlotH)});
             if (rowHot) {
                 const double ms = 1000.0 * v.latency / slotRate;
                 const String lt = num(ms, ms < 10.0 ? 2 : 1);
@@ -1423,6 +1435,7 @@ void ConsoleView::paintCompact(Graphics& g, Strip& s, juce::Rectangle<int> r, bo
     s.keyL = {};
     s.fader = {};
     s.checks.clear();
+    s.names.clear();
     s.add = {};
     s.routeHit = {};
     s.chainHit = {};
@@ -2382,6 +2395,7 @@ void ConsoleView::paintMiniStrip(Graphics& g, Strip& s, juce::Rectangle<int> r, 
         g.fillRect(s.fader.getX() + 2, y - 1, s.fader.getWidth() - 4, 2);
     }
     s.checks.clear();
+    s.names.clear();
     s.add = {};
 }
 
@@ -2467,6 +2481,13 @@ void ConsoleView::mouseDown(const juce::MouseEvent& e) {
     dragFader = false;
     if (renaming && !nameEdit.getBounds().contains(p)) commitRename();
     if (e.mods.isPopupMenu()) {
+        for (auto& s : strips)   // a plug-in row, in the console or in the drawer: move, match, remove
+            for (auto* list : {&s.checks, &s.names})
+                for (auto& [id, r] : *list)
+                    if (r.contains(p)) { showSlotMenu(id, r); return; }
+        for (auto* list : {&drawerChecks, &drawerNames})
+            for (auto& [id, r] : *list)
+                if (r.contains(p)) { showSlotMenu(id, r); return; }
         for (size_t i = 0; i < strips.size(); ++i) {
             auto& s = strips[i];
             const bool onTitle = open == int(i) && p.y >= stripsArea().getY() + kCompactH && drawerTitle.contains(p);
@@ -2511,7 +2532,7 @@ void ConsoleView::mouseDown(const juce::MouseEvent& e) {
     if (settingsButton.contains(p)) { if (onSettings) onSettings(); return; }
     if (scenePicker.contains(p)) { showSceneMenu(); return; }
     if (const int at = latencyAt(p); at >= 0) {
-        if (onLatency) onLatency(localAreaToGlobal(open >= 0 ? drawerLatency : strips[size_t(at)].latency), strips[size_t(at)].slots, true);
+        if (onLatency) onLatency(localAreaToGlobal(open >= 0 ? drawerLatency : strips[size_t(at)].latency), strips[size_t(at)].slots, strips[size_t(at)].latencyParts, true);
         return;
     }
     if (!mini && addOutput.contains(p)) { showAddOutputMenu(); return; }
@@ -2666,6 +2687,8 @@ void ConsoleView::mouseDown(const juce::MouseEvent& e) {
                 rebuild();
                 return;
             }
+        for (auto& [id, r] : s.names)
+            if (r.contains(p)) { core.openEditor(id); return; }
         if (s.add.contains(p)) { if (onAddPlugin) onAddPlugin(s.key); return; }
         if (open < 0 && !mini && s.routeHit.contains(p)) { showRouteMenu(int(i), s.routeHit); return; }
         if (open < 0 && !mini && s.chainHit.contains(p)) { showChainMenu(int(i), s.chainHit); return; }
@@ -2911,6 +2934,7 @@ bool ConsoleView::clickableAt(juce::Point<int> p) const {
         if (!mini && open < 0 && (s.routeHit.contains(p) || s.chainHit.contains(p))) return true;
         if (!mini && open >= 0 && s.chainHit.contains(p)) return true;
         for (auto& [id, r] : s.checks) if (r.contains(p)) return true;
+        for (auto& [id, r] : s.names) if (r.contains(p)) return true;
         if (s.lampHit.contains(p) || (!mini && s.header.contains(p))) return true;
     }
     return false;
@@ -2949,7 +2973,7 @@ void ConsoleView::mouseMove(const juce::MouseEvent& e) {
     hoveredLatency = at;
     if (at < 0) { if (onLatencyLeave) onLatencyLeave(); return; }
     const auto area = open >= 0 ? drawerLatency : strips[size_t(at)].latency;
-    if (onLatency) onLatency(localAreaToGlobal(area), strips[size_t(at)].slots, false);
+    if (onLatency) onLatency(localAreaToGlobal(area), strips[size_t(at)].slots, strips[size_t(at)].latencyParts, false);
 }
 
 void ConsoleView::mouseExit(const juce::MouseEvent&) {
@@ -2974,21 +2998,39 @@ void ConsoleView::toggleMute(Strip& s) {
 }
 
 // Pairs of the main interface; the ones in use are greyed out.
+// Like the inputs: every output device is a submenu, and its stereo pairs are what can be picked. A pair already in use is greyed.
 void ConsoleView::showAddOutputMenu() {
+    struct Pick { String uid, deviceName; int pair; bool here; int channels; };
+    auto picks = std::make_shared<std::vector<Pick>>();
     const auto info = core.deviceInfo();
-    std::set<int> used{core.engineConfig().mainOut};
-    for (auto& o : core.outputPaths()) if (o.deviceUID.isEmpty()) used.insert(o.pair);
+    const String mainUid = u8(core.engineConfig().deviceUID);
+    std::vector<engine::OutputDevice> devices;
+    if (preview) devices.push_back({"demo", info.name, info.outChannels, 0, false});
+    else devices = engine::Engine::outputDevices();
     juce::PopupMenu m;
-    for (int pair = 0; pair + 1 < int(info.outChannels); pair += 2)
-        m.addItem(pair + 1, u8(info.name) + u8(" · ") + String(pair + 1) + "/" + String(pair + 2), !used.count(pair));
+    for (auto& d : devices) {
+        const bool here = preview || u8(d.uid) == mainUid;
+        std::set<int> used;
+        if (here) used.insert(core.engineConfig().mainOut);
+        for (auto& o : core.outputPaths())
+            if (here ? o.deviceUID.isEmpty() : o.deviceUID == u8(d.uid)) used.insert(o.pair);
+        juce::PopupMenu sub;
+        for (int pair = 0; pair + 1 < int(d.channels); pair += 2) {
+            picks->push_back({here ? String() : u8(d.uid), u8(d.name), pair, here, int(d.channels)});
+            sub.addItem(int(picks->size()), "Out " + String(pair + 1) + "/" + String(pair + 2), !used.count(pair));
+        }
+        if (sub.getNumItems() > 0) m.addSubMenu(u8(d.name), sub);
+    }
     m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this).withTargetScreenArea(localAreaToGlobal(addOutput.withHeight(40))),
-                    [this](int r) {
-                        if (r <= 0) return;
-                        const int pair = r - 1;
-                        const String base = tr("output_2f6b") + " " + String(pair + 1) + "/" + String(pair + 2);
-                        if (!core.addOutputPath(base, pair)) {
+                    [this, picks](int r) {
+                        if (r <= 0 || size_t(r) > picks->size()) return;
+                        const auto& p = (*picks)[size_t(r - 1)];
+                        const String pairLabel = String(p.pair + 1) + "/" + String(p.pair + 2);
+                        // The interface the app plays through keeps the plain "Output 3/4"; another device is named after itself.
+                        const String base = p.here ? tr("output_2f6b") + " " + pairLabel : (p.channels > 2 ? p.deviceName + " " + pairLabel : p.deviceName);
+                        if (!core.addOutputPath(base, p.pair, p.uid)) {
                             for (int n = 2; n <= 8; ++n)
-                                if (core.addOutputPath(base + " " + String(n), pair)) break;
+                                if (core.addOutputPath(base + " " + String(n), p.pair, p.uid)) break;
                         }
                         rebuild();
                     });
