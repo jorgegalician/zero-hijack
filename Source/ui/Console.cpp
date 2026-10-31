@@ -21,7 +21,7 @@ namespace {
 constexpr int kCompactH = 104, kLabelW = 110, kRowH = 40;
 constexpr int kStripDesign = 143, kStripMin = 112, kStripMax = 280;
 // Everything in a strip except the fader section (header, route, chain, slots, latency, readout, keys), and the least that one keeps.
-constexpr int kStripFixedH = 367, kFaderMin = 140, kStripBottomH = 91;   // the readout and keys under the fader section
+constexpr int kStripFixedH = 371, kFaderMin = 140, kStripBottomH = 91;   // the readout and keys under the fader section
 constexpr int kHeaderH = 44, kFooterH = 26, kSlotH = 28, kSlots = 4, kMiniMargin = 22;
 constexpr const char* kCheck = "M5 12.5l4.5 4.5L19 7.5";
 constexpr const char* kTrash = "M4 7h16M10 11v6M14 11v6M5 7l1 13h12l1-13M9 7V4h6v3";
@@ -734,15 +734,16 @@ void ConsoleView::paintStrip(Graphics& g, Strip& s, juce::Rectangle<int> r) {
         return row.reduced(12, 0);
     };
     // 1. Header: lamp, name, device line. Clicking it opens the drawer.
-    s.header = full.withHeight(68);
+    s.header = full.withHeight(72);
     {
-        auto h = cell(68);
+        auto h = cell(72);
         h.removeFromTop(10);   // the same inset as the compact strip above a drawer, so the title does not move between the two
         if (open < 0) {
             const float t = hv(s.header) * (hot(s.lampHit) ? 0.f : 1.f);
-            if (t > 0.f) { g.setColour(control.withAlpha(0.5f * t)); g.fillRect(full.getX() + 1, full.getY(), full.getWidth() - 1, 67); }
+            if (t > 0.f) { g.setColour(control.withAlpha(0.5f * t)); g.fillRect(full.getX() + 1, full.getY(), full.getWidth() - 1, 71); }
         }
         auto top = h.removeFromTop(18);
+        h.removeFromTop(7);   // name row, gap and second row sit exactly where the compact strip has them
         const auto lampR = juce::Rectangle<float>(float(top.getX()), float(top.getCentreY() - 4), 8.f, 8.f);
         s.lampHit = lampR.toNearestInt().expanded(8);
         const float mt = an("mute" + s.name, s.muted, 150.f, 110.f);
@@ -981,6 +982,7 @@ int ConsoleView::problemCount() const {
 void ConsoleView::paintCompact(Graphics& g, Strip& s, juce::Rectangle<int> r, bool selected) {
     if (selected) { g.setColour(navOn); g.fillRect(r); }
     auto c = r.reduced(12, 10);
+    if (r.getX() == 0) c.removeFromLeft(4);   // the first strip's extra inset, as in the console strip
     auto top = c.removeFromTop(18);
     s.header = r.withTrimmedBottom(28);
     const auto lampR = juce::Rectangle<float>(float(top.getX()), float(top.getCentreY() - 4), 8.f, 8.f);
