@@ -385,7 +385,13 @@ ConsoleView::ConsoleView(app::Core& c) : core(c) {
 }
 
 float ConsoleView::an(juce::int64 key, bool target, float inMs, float outMs) {
-    auto& t = tweens[key];
+    auto it = tweens.find(key);
+    if (it == tweens.end()) {
+        if (!target) return 0.f;   // nothing to animate and nothing to remember
+        it = tweens.emplace(key, Tween{}).first;
+    }
+    auto& t = it->second;
+    t.seen = paintSerial;
     t.inMs = inMs;
     t.outMs = outMs;
     t.tgt = target ? 1.f : 0.f;
@@ -730,8 +736,13 @@ void ConsoleView::resized() { if (!dragging()) rebuild(); }
 // ------------------------------------------------------------------ painting
 
 void ConsoleView::paint(Graphics& g) {
+    ++paintSerial;
     paintContent(g);
     a11yDirty = true;
+    if (paintSerial % 64 == 0)   // drop the tweens of rectangles that no longer exist (a resize, a drawer that closed)
+        for (auto it = tweens.begin(); it != tweens.end();) {
+            if (it->second.seen != paintSerial && it->second.cur == it->second.tgt) it = tweens.erase(it); else ++it;
+        }
     // Closing the drawer: the picture of the view as it was fades out over the console that replaced it.
     const double since = juce::Time::getMillisecondCounterHiRes() - closeStartMs;
     if (closeShot.isValid() && since < 150.0) {

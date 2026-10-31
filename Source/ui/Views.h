@@ -204,7 +204,8 @@ private:
     int slotsExtra = 0;                     // plug-in slots added above the usual four when the fader section is shortened
     // Motion (docs/MOTION.md): value tweens toward a target, stepped by a 60 Hz timer that runs only while something moves.
     // With Reduce Motion on they jump to the target.
-    struct Tween { float cur = 0.f, tgt = 0.f, inMs = 120.f, outMs = 90.f; };
+    struct Tween { float cur = 0.f, tgt = 0.f, inMs = 120.f, outMs = 90.f; unsigned seen = 0; };
+    unsigned paintSerial = 0;   // counts paints, so a tween nobody asked about lately can be dropped
     std::map<juce::int64, Tween> tweens;
     static juce::int64 tweenKey(char tag, const juce::Rectangle<int>& r) {   // no string is built per paint
         return (juce::int64(tag) << 56) ^ (juce::int64(r.getX()) << 40) ^ (juce::int64(r.getY()) << 24) ^ (juce::int64(r.getWidth()) << 12) ^ juce::int64(r.getHeight());
