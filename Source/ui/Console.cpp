@@ -158,7 +158,7 @@ float ConsoleView::an(const juce::String& key, bool target, float inMs, float ou
     t.inMs = inMs;
     t.outMs = outMs;
     t.tgt = target ? 1.f : 0.f;
-    if (reduceMotion) t.cur = t.tgt;
+    if (reduceMotion || preview) t.cur = t.tgt;   // the offline render has no time to animate in
     else if (t.cur != t.tgt) kickMotion();
     const float inv = 1.f - t.cur;
     return 1.f - inv * inv * inv;   // ease-out
@@ -187,7 +187,7 @@ void ConsoleView::stepMotion() {
     for (auto it = pulseStart.begin(); it != pulseStart.end();) {
         if (now - it->second < 400.0) { moving = true; ++it; } else it = pulseStart.erase(it);
     }
-    if (now - drawerStartMs < 200.0) moving = true;
+    if (now - drawerStartMs < 200.0 || now - closeStartMs < 150.0) moving = true;
     repaint();
     if (!moving) motionTimer.stopTimer();
 }
@@ -497,6 +497,19 @@ void ConsoleView::resized() { if (!dragging()) rebuild(); }
 // ------------------------------------------------------------------ painting
 
 void ConsoleView::paint(Graphics& g) {
+    paintContent(g);
+    // Closing the drawer: the picture of the view as it was fades out over the console that replaced it.
+    const double since = juce::Time::getMillisecondCounterHiRes() - closeStartMs;
+    if (closeShot.isValid() && since < 150.0) {
+        const float e = 1.f - std::pow(1.f - float(since / 150.0), 3.f);
+        g.setOpacity(1.f - e);
+        g.drawImage(closeShot, getLocalBounds().toFloat());
+    } else if (closeShot.isValid()) {
+        closeShot = {};
+    }
+}
+
+void ConsoleView::paintContent(Graphics& g) {
     stripEdges.clear();
     faderHandleHit = {};
     drawerTitle = {};
@@ -593,7 +606,7 @@ void ConsoleView::paint(Graphics& g) {
         paintFooter(g, getLocalBounds().removeFromBottom(kFooterH));
         return;
     }
-    auto labels = area.removeFromTop(30);
+    // No "Inputs" and "Outputs" captions: the strips start at the top, so opening a drawer does not make anything jump.
     // The fader section takes what the window leaves, unless a drag on the line above the meters set it shorter.
     // The window's height splits between the plug-in slots and the fader section. By default there are four slots and the
     // fader takes the rest. A drag on the section's top edge moves the split in whole slots: fewer slots (down to one
@@ -621,16 +634,6 @@ void ConsoleView::paint(Graphics& g) {
         const int hx = 0, hr = cols.back().x + cols.back().w;
         faderHandleHit = {hx, area.getBottom() - kStripBottomH - faderLive - 4, hr - hx, 9};
     }
-    int outX = labels.getX();
-    for (auto& c : cols)
-        if (c.strip >= 0 && size_t(c.strip) < strips.size() && strips[size_t(c.strip)].kind != Strip::System && strips[size_t(c.strip)].kind != Strip::Input) {
-            outX = c.x;
-            break;
-        }
-    g.setFont(fonts::sans(12.f, 500));
-    g.setColour(faint);
-    g.drawText(tr("inputs_5c71"), labels.getX() + 16, labels.getY() + 8, 120, 16, juce::Justification::centredLeft);
-    g.drawText(tr("outputs_3a9e"), outX + 12, labels.getY() + 8, 120, 16, juce::Justification::centredLeft);
     for (auto& c : cols) {
         if (c.strip >= 0 && size_t(c.strip) < strips.size()) {
             if (c.strip > 0) { g.setColour(panelLine); g.fillRect(c.x, area.getY(), 1, stripH); }
@@ -2000,6 +2003,12 @@ void ConsoleView::openDrawer(int strip) {
     if (strip < 0) {
         if (renaming || nameEdit.isVisible()) cancelRename();
         else wantRename = -1;
+        if (open >= 0 && !reduceMotion && !preview && isShowing()) {   // keep a picture of the drawer view to fade it out
+            const float scale = float(juce::Desktop::getInstance().getDisplays().getDisplayForRect(getScreenBounds())->scale);
+            closeShot = createComponentSnapshot(getLocalBounds(), false, scale);
+            closeStartMs = juce::Time::getMillisecondCounterHiRes();
+            kickMotion();
+        }
     }
     if (strip >= 0 && strip != open && !reduceMotion && !preview) {   // the new drawer's content slides in and fades
         drawerStartMs = juce::Time::getMillisecondCounterHiRes();

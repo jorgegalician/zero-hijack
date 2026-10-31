@@ -211,7 +211,9 @@ private:
     void kickMotion();
     void stepMotion();
     struct MotionTimer : juce::Timer { std::function<void()> tick; void timerCallback() override { if (tick) tick(); } } motionTimer;
-    double lastStepMs = 0, drawerStartMs = -1e9;
+    double lastStepMs = 0, drawerStartMs = -1e9, closeStartMs = -1e9;
+    juce::Image closeShot;
+    void paintContent(juce::Graphics&);
     std::map<juce::String, double> pulseStart;   // strip key → when a state began (altered, bypassed): one ring, 400 ms
     bool reduceMotion = false;
     bool dragFader = false;                 // the line above the meters is dragged: the fader section's height
