@@ -2167,8 +2167,6 @@ void ConsoleView::mouseDown(const juce::MouseEvent& e) {
                 mouseDrag(e);
                 return;
             }
-    // A click on the strip row that lands on no strip (the gap, the empty end) goes back to the console.
-    if (!mini && open >= 0 && stripsArea().withHeight(kCompactH).contains(p)) { openDrawer(-1); return; }
     if (open >= 0 && size_t(open) < strips.size()) {
         auto& s = strips[size_t(open)];
         if (drawerClose.contains(p)) { openDrawer(-1); return; }
@@ -2300,6 +2298,8 @@ void ConsoleView::mouseDown(const juce::MouseEvent& e) {
             return;
         }
     }
+    // A click on the strip row that lands on no strip (the gap, the empty end) goes back to the console.
+    if (!mini && open >= 0 && stripsArea().withHeight(kCompactH).contains(p)) openDrawer(-1);
 }
 
 void ConsoleView::mouseDrag(const juce::MouseEvent& e) {
