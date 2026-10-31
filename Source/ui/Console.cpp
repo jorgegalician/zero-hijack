@@ -737,11 +737,12 @@ void ConsoleView::paintStrip(Graphics& g, Strip& s, juce::Rectangle<int> r) {
     s.header = full.withHeight(68);
     {
         auto h = cell(68);
+        h.removeFromTop(10);   // the same inset as the compact strip above a drawer, so the title does not move between the two
         if (open < 0) {
             const float t = hv(s.header) * (hot(s.lampHit) ? 0.f : 1.f);
             if (t > 0.f) { g.setColour(control.withAlpha(0.5f * t)); g.fillRect(full.getX() + 1, full.getY(), full.getWidth() - 1, 67); }
         }
-        auto top = h.removeFromTop(22).withTrimmedTop(2);
+        auto top = h.removeFromTop(18);
         const auto lampR = juce::Rectangle<float>(float(top.getX()), float(top.getCentreY() - 4), 8.f, 8.f);
         s.lampHit = lampR.toNearestInt().expanded(8);
         const float mt = an("mute" + s.name, s.muted, 150.f, 110.f);
