@@ -202,6 +202,7 @@ private:
     juce::Point<int> hoverPos{-1, -1};      // the pointer, for the hover cues drawn in paint
     bool hot(const juce::Rectangle<int>& r) const { return !r.isEmpty() && r.contains(hoverPos); }
     bool clickableAt(juce::Point<int> p) const;
+    void growWindowFor(int stripWidth);
     int ticks = 0;
     // Loudness match. One at a time: a plug-in, the monitor chain, or another endpoint's chain.
     bool matchOn = false;

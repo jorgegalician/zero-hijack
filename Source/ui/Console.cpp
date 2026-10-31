@@ -20,7 +20,7 @@ namespace {
 constexpr int kCompactH = 104, kLabelW = 110, kRowH = 40;
 constexpr int kStripDesign = 143, kStripMin = 112, kStripMax = 280;
 // Everything in a strip except the fader section (header, route, chain, slots, latency, readout, keys), and the least that one keeps.
-constexpr int kStripFixedH = 367, kFaderMin = 140, kFaderHandleY = 276;
+constexpr int kStripFixedH = 367, kFaderMin = 140, kStripBottomH = 91;   // the readout and keys under the fader section
 constexpr int kHeaderH = 44, kFooterH = 26, kSlotH = 28, kSlots = 4, kMiniMargin = 22;
 constexpr const char* kCheck = "M5 12.5l4.5 4.5L19 7.5";
 constexpr const char* kTrash = "M4 7h16M10 11v6M14 11v6M5 7l1 13h12l1-13M9 7V4h6v3";
@@ -533,11 +533,12 @@ void ConsoleView::paint(Graphics& g) {
     faderMaxLive = std::max(0, fillH);
     const int prefH = dragFader ? faderHeight : core.uiPrefs().faderHeight;
     faderLive = prefH > 0 && fillH > kFaderMin ? juce::jlimit(kFaderMin, fillH, prefH) : std::max(0, fillH);
-    const int stripH = std::min(area.getHeight(), kStripFixedH + faderLive);
+    const int stripH = area.getHeight();
     stripWidthHit = {gapX, area.getY(), std::max(gap, 12), stripH};
+    // The section is anchored to the bottom of the window (under it: readout and keys). Its top edge is the handle.
     if (!cols.empty() && fillH > kFaderMin) {
         const int hx = 0, hr = cols.back().x + cols.back().w;
-        faderHandleHit = {hx, area.getY() + kFaderHandleY - 4, hr - hx, 9};
+        faderHandleHit = {hx, area.getBottom() - kStripBottomH - faderLive - 4, hr - hx, 9};
     }
     int outX = labels.getX();
     for (auto& c : cols)
@@ -764,6 +765,7 @@ void ConsoleView::paintStrip(Graphics& g, Strip& s, juce::Rectangle<int> r) {
     auto readout = col.removeFromBottom(49);
     g.setColour(panelLine);
     g.fillRect(r.getX(), readout.getY(), r.getWidth(), 1);
+    if (faderLive > 0 && col.getHeight() > faderLive) col.removeFromTop(col.getHeight() - faderLive);   // a shorter section leaves empty room above it
     {
         auto inn = readout.reduced(12, 0);
         g.setFont(fonts::mono(12.f));
@@ -2179,13 +2181,17 @@ void ConsoleView::mouseDown(const juce::MouseEvent& e) {
 
 void ConsoleView::mouseDrag(const juce::MouseEvent& e) {
     if (dragFader) {
-        faderHeight = juce::jlimit(kFaderMin, std::max(kFaderMin, faderMaxLive), faderDragOrigin + e.getDistanceFromDragStartY());
+        faderHeight = juce::jlimit(kFaderMin, std::max(kFaderMin, faderMaxLive), faderDragOrigin - e.getDistanceFromDragStartY());   // up makes it longer
         setMouseCursor(juce::MouseCursor::UpDownResizeCursor);
         repaint();
         return;
     }
     if (dragWidth) {
-        stripWidth = juce::jlimit(kStripMin, kStripMax, widthDragOrigin + e.getDistanceFromDragStartX());
+        // The gap sits after the inputs, so it moves by the input count times the width change: divide to keep it under the pointer.
+        int nIn = 0;
+        for (auto& s : strips) if (s.kind == Strip::System || s.kind == Strip::Input) ++nIn;
+        stripWidth = juce::jlimit(kStripMin, kStripMax, widthDragOrigin + e.getDistanceFromDragStartX() / std::max(1, nIn));
+        growWindowFor(stripWidth);
         setMouseCursor(juce::MouseCursor::LeftRightResizeCursor);
         repaint();
         return;
@@ -2354,6 +2360,20 @@ int ConsoleView::latencyAt(juce::Point<int> p) const {
     for (size_t i = 0; i < strips.size(); ++i)
         if (strips[i].latency.contains(p)) return int(i);
     return -2;
+}
+
+// Wider strips than the window holds: the window grows to fit them (up to the screen), since the console does not scroll.
+void ConsoleView::growWindowFor(int w) {
+    auto* top = getTopLevelComponent();
+    if (top == nullptr || top == this) return;
+    const int n = std::max(1, int(strips.size()));
+    const bool compact = open >= 0;
+    const int fixed = 16 + 2 * (compact ? 28 : 30) + (compact ? 16 : 20);
+    const int missing = n * w + fixed - getWidth();
+    if (missing <= 0) return;
+    const int screenW = juce::Desktop::getInstance().getDisplays().getDisplayForRect(top->getScreenBounds())->userArea.getWidth();
+    const int target = std::min(screenW, top->getWidth() + missing);
+    if (target > top->getWidth()) top->setSize(target, top->getHeight());
 }
 
 // Everything a click does, so the pointer says so before the click.
