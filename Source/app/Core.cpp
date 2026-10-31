@@ -2464,6 +2464,11 @@ void Core::saveState() {
         for (auto& [k, v] : flags) u->setProperty(k, v);
         if (ui_.stripWidth > 0) u->setProperty("stripWidth", ui_.stripWidth);
         if (ui_.faderHeight > 0) u->setProperty("faderHeight", ui_.faderHeight);
+        if (!ui_.stripWidths.empty()) {
+            juce::DynamicObject::Ptr sw = new juce::DynamicObject();
+            for (auto& [k, v] : ui_.stripWidths) sw->setProperty(juce::Identifier(k), v);
+            u->setProperty("stripWidths", juce::var(sw.get()));
+        }
         root->setProperty("ui", juce::var(u.get()));
     }
     {
@@ -2564,6 +2569,9 @@ void Core::loadState() {
         flag("rawCopyInChain", ui_.rawCopyInChain); flag("crossovers", ui_.crossovers); flag("formatMaker", ui_.formatMaker); flag("trayFull", ui_.trayFull); flag("trayMeter", ui_.trayMeter); flag("trayLatency", ui_.trayLatency);
         if (u->hasProperty("stripWidth")) ui_.stripWidth = juce::jlimit(0, 400, int(u->getProperty("stripWidth")));
         if (u->hasProperty("faderHeight")) ui_.faderHeight = juce::jlimit(0, 2000, int(u->getProperty("faderHeight")));
+        ui_.stripWidths.clear();
+        if (auto* sw = u->getProperty("stripWidths").getDynamicObject())
+            for (auto& nv : sw->getProperties()) ui_.stripWidths[nv.name.toString()] = juce::jlimit(64, 400, int(nv.value));
     }
     applyLanguage();
     volumeModes_.clear();

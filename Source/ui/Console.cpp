@@ -446,7 +446,7 @@ void ConsoleView::resized() { if (!dragging()) rebuild(); }
 // ------------------------------------------------------------------ painting
 
 void ConsoleView::paint(Graphics& g) {
-    stripWidthHit = {};
+    stripEdges.clear();
     faderHandleHit = {};
     drawerTitle = {};
     footerHit = {};
@@ -464,29 +464,40 @@ void ConsoleView::paint(Graphics& g) {
     for (auto& s : strips) if (s.kind == Strip::System || s.kind == Strip::Input) ++nIn;
     const int nOut = int(strips.size()) - nIn;
     const bool compact = open >= 0 && size_t(open) < strips.size();
-    // Every strip is the same width. Past the design width the window stays empty, unless the gap between the
-    // groups is dragged. When the design width cannot fit, the strips shrink together down to 64.
+    // Strips share one width unless a strip's own edge was dragged. Past the design width the window stays empty. When
+    // the widths cannot fit, the strips that were not set by hand shrink together down to 64.
     struct Col { int x, w, strip; bool addIn, addOut; };
     std::vector<Col> cols;
-    int gap = 20, gapX = 0;
+    int gap = 20;
     {
         const int width = area.getWidth(), right = 16;
         const int addW = compact ? 28 : 30;
         gap = compact ? 16 : 20;
         const int n = std::max(1, nIn + nOut);
         const int avail = width - right - addW - gap - addW;
-        const int natural = avail / n;
-        const int saved = dragWidth ? stripWidth : core.uiPrefs().stripWidth;
+        const auto prefs = core.uiPrefs();
+        const int saved = dragWidth && widthAll ? stripWidth : prefs.stripWidth;
         const int preferred = juce::jlimit(kStripMin, kStripMax, saved > 0 ? saved : kStripDesign);
+        stripWs.assign(size_t(n), 0);
+        int fixedSum = 0, freeCount = 0;
+        for (int i = 0; i < nIn + nOut && size_t(i) < strips.size(); ++i) {
+            int own = 0;
+            if (dragWidth && !widthAll && i == widthStrip) own = stripWidth;
+            else if (auto it = prefs.stripWidths.find(strips[size_t(i)].name); it != prefs.stripWidths.end()) own = it->second;
+            if (own > 0) { stripWs[size_t(i)] = juce::jlimit(kStripMin, kStripMax, own); fixedSum += stripWs[size_t(i)]; }
+            else ++freeCount;
+        }
+        const int availFree = std::max(0, avail - fixedSum);
+        const int natural = freeCount > 0 ? availFree / freeCount : preferred;
         int w = std::min(preferred, std::max(kStripMin, natural));
-        if (w * n > avail) w = std::max(64, natural);
+        if (w * freeCount > availFree) w = std::max(64, natural);
         if (w < 1) w = 1;
+        for (auto& sw : stripWs) if (sw == 0) sw = w;
         int x = 0;
-        for (int i = 0; i < nIn; ++i) { cols.push_back({x, w, i, false, false}); x += w; }
+        for (int i = 0; i < nIn; ++i) { cols.push_back({x, stripWs[size_t(i)], i, false, false}); x += stripWs[size_t(i)]; }
         cols.push_back({x, addW, -1, true, false});
-        gapX = x + addW;
         x += addW + gap;
-        for (int i = 0; i < nOut; ++i) { cols.push_back({x, w, nIn + i, false, false}); x += w; }
+        for (int i = 0; i < nOut; ++i) { cols.push_back({x, stripWs[size_t(nIn + i)], nIn + i, false, false}); x += stripWs[size_t(nIn + i)]; }
         cols.push_back({x, addW, -1, false, true});
     }
     auto paintAdd = [&](Col c, juce::Rectangle<int> r, bool textPlus) {
@@ -505,7 +516,7 @@ void ConsoleView::paint(Graphics& g) {
     };
     if (compact) {
         auto row = area.removeFromTop(kCompactH);
-        stripWidthHit = {gapX, row.getY(), std::max(gap, 12), row.getHeight()};
+        for (auto& c : cols) if (c.strip >= 0) stripEdges.push_back({c.strip, {c.x + c.w - 4, row.getY(), 9, row.getHeight()}});
         for (auto& c : cols) {
             if (c.strip >= 0 && size_t(c.strip) < strips.size()) {
                 if (c.strip > 0) { g.setColour(panelLine); g.fillRect(c.x, row.getY(), 1, row.getHeight()); }
@@ -529,17 +540,29 @@ void ConsoleView::paint(Graphics& g) {
     }
     auto labels = area.removeFromTop(30);
     // The fader section takes what the window leaves, unless a drag on the line above the meters set it shorter.
-    const int fillH = area.getHeight() - kStripFixedH;
-    faderMaxLive = std::max(0, fillH);
+    // The window's height splits between the plug-in slots and the fader section. By default there are four slots and the
+    // fader takes the rest. A drag on the section's top edge moves the split in whole slots: fewer slots (down to one
+    // more than the longest chain, so the add cell shows) give the fader more room; more slots shorten it.
+    const int rest = area.getHeight() - (kStripFixedH - kSlots * kSlotH);   // what slots and fader share
+    const int fillH = rest - kSlots * kSlotH;
+    int longest = 0;
+    for (auto& s : strips) longest = std::max(longest, int(s.slots.size()));
+    const int minRows = std::max(1, longest + 1);
+    faderMaxLive = std::max(0, rest - minRows * kSlotH);
     const int prefH = dragFader ? faderHeight : core.uiPrefs().faderHeight;
-    faderLive = prefH > 0 && fillH > kFaderMin ? juce::jlimit(kFaderMin, fillH, prefH) : std::max(0, fillH);
-    // What a shorter fader section frees becomes more plug-in slots, so there is never an empty band. The section keeps the remainder.
-    slotsExtra = fillH > faderLive ? (fillH - faderLive) / kSlotH : 0;
-    faderLive = std::max(0, fillH) - slotsExtra * kSlotH;
+    if (prefH > 0 && rest > kFaderMin) {
+        const int want = juce::jlimit(kFaderMin, std::max(kFaderMin, faderMaxLive), prefH);
+        const int rows = std::max(minRows, (rest - want) / kSlotH);
+        slotsExtra = rows - kSlots;
+        faderLive = rest - rows * kSlotH;
+    } else {
+        slotsExtra = 0;
+        faderLive = std::max(0, fillH);
+    }
     const int stripH = area.getHeight();
-    stripWidthHit = {gapX, area.getY(), std::max(gap, 12), stripH};
+    for (auto& c : cols) if (c.strip >= 0) stripEdges.push_back({c.strip, {c.x + c.w - 4, area.getY(), 9, stripH}});
     // The section is anchored to the bottom of the window (under it: readout and keys). Its top edge is the handle.
-    if (!cols.empty() && fillH > kFaderMin) {
+    if (!cols.empty() && faderLive > 0) {
         const int hx = 0, hr = cols.back().x + cols.back().w;
         faderHandleHit = {hx, area.getBottom() - kStripBottomH - faderLive - 4, hr - hx, 9};
     }
@@ -566,10 +589,11 @@ void ConsoleView::paint(Graphics& g) {
         g.setColour(line.brighter(0.25f));
         g.fillRect(faderHandleHit.getX(), faderHandleHit.getCentreY(), faderHandleHit.getWidth(), 2);
     }
-    if (!stripWidthHit.isEmpty() && (dragWidth || hot(stripWidthHit))) {
-        g.setColour(line.brighter(0.25f));
-        g.fillRect(stripWidthHit.getCentreX() - 1, stripWidthHit.getY(), 2, stripWidthHit.getHeight());
-    }
+    for (auto& [idx, r] : stripEdges)
+        if ((dragWidth && (widthAll || idx == widthStrip)) || (!dragWidth && hot(r))) {
+            g.setColour(line.brighter(0.25f));
+            g.fillRect(r.getCentreX() - 1, r.getY(), 2, r.getHeight());
+        }
     paintFooter(g, getLocalBounds().removeFromBottom(kFooterH));
 }
 
@@ -2025,16 +2049,18 @@ void ConsoleView::mouseDown(const juce::MouseEvent& e) {
         setMouseCursor(juce::MouseCursor::UpDownResizeCursor);
         return;
     }
-    if (!mini && stripWidthHit.contains(p) && e.getNumberOfClicks() == 2) {   // back to the design width
+    if (const int edge = mini ? -1 : edgeAt(p); edge >= 0) {
         auto prefs = core.uiPrefs();
-        prefs.stripWidth = 0;
-        core.setUiPrefs(prefs);
-        repaint();
-        return;
-    }
-    if (!mini && stripWidthHit.contains(p)) {
-        const int saved = core.uiPrefs().stripWidth;
-        widthDragOrigin = juce::jlimit(kStripMin, kStripMax, saved > 0 ? saved : kStripDesign);
+        if (e.getNumberOfClicks() == 2) {   // back to the design width: this strip, or all of them with Option
+            if (e.mods.isAltDown()) { prefs.stripWidths.clear(); prefs.stripWidth = 0; }
+            else prefs.stripWidths.erase(strips[size_t(edge)].name);
+            core.setUiPrefs(prefs);
+            repaint();
+            return;
+        }
+        widthStrip = edge;
+        widthAll = e.mods.isAltDown();   // Option: every strip together
+        widthDragOrigin = size_t(edge) < stripWs.size() ? stripWs[size_t(edge)] : kStripDesign;
         stripWidth = widthDragOrigin;
         dragWidth = true;
         setMouseCursor(juce::MouseCursor::LeftRightResizeCursor);
@@ -2190,11 +2216,10 @@ void ConsoleView::mouseDrag(const juce::MouseEvent& e) {
         return;
     }
     if (dragWidth) {
-        // The gap sits after the inputs, so it moves by the input count times the width change: divide to keep it under the pointer.
-        int nIn = 0;
-        for (auto& s : strips) if (s.kind == Strip::System || s.kind == Strip::Input) ++nIn;
-        stripWidth = juce::jlimit(kStripMin, kStripMax, widthDragOrigin + e.getDistanceFromDragStartX() / std::max(1, nIn));
-        growWindowFor(stripWidth);
+        stripWidth = juce::jlimit(kStripMin, kStripMax, widthDragOrigin + e.getDistanceFromDragStartX() / (widthAll ? std::max(1, int(strips.size())) : 1));
+        int total = 0;
+        for (size_t i = 0; i < stripWs.size(); ++i) total += (widthAll || int(i) == widthStrip) ? stripWidth : stripWs[i];
+        growWindowFor(total);
         setMouseCursor(juce::MouseCursor::LeftRightResizeCursor);
         repaint();
         return;
@@ -2247,7 +2272,7 @@ void ConsoleView::mouseUp(const juce::MouseEvent& e) {
     if (dragFader) {
         if (e.getDistanceFromDragStartY() != 0) {
             auto prefs = core.uiPrefs();
-            prefs.faderHeight = faderHeight >= faderMaxLive - 2 ? 0 : faderHeight;   // all the way down is "fill"
+            prefs.faderHeight = slotsExtra == 0 ? 0 : faderHeight;   // back at four slots is the default
             core.setUiPrefs(prefs);
         }
         dragFader = false;
@@ -2255,10 +2280,13 @@ void ConsoleView::mouseUp(const juce::MouseEvent& e) {
     if (dragWidth) {
         if (e.getDistanceFromDragStartX() != 0) {
             auto prefs = core.uiPrefs();
-            prefs.stripWidth = juce::jlimit(kStripMin, kStripMax, stripWidth);
+            const int w = juce::jlimit(kStripMin, kStripMax, stripWidth);
+            if (widthAll) { prefs.stripWidth = w; prefs.stripWidths.clear(); }
+            else if (widthStrip >= 0 && size_t(widthStrip) < strips.size()) prefs.stripWidths[strips[size_t(widthStrip)].name] = w;
             core.setUiPrefs(prefs);
         }
         dragWidth = false;
+        widthStrip = -1;
     }
     if (dragStrip >= 0 && size_t(dragStrip) < strips.size() && keysOn(strips[size_t(dragStrip)]))
         pushMaster(core, strips[size_t(dragStrip)].volumeDb);
@@ -2366,13 +2394,18 @@ int ConsoleView::latencyAt(juce::Point<int> p) const {
 }
 
 // Wider strips than the window holds: the window grows to fit them (up to the screen), since the console does not scroll.
-void ConsoleView::growWindowFor(int w) {
+int ConsoleView::edgeAt(juce::Point<int> p) const {
+    for (auto& [idx, r] : stripEdges)
+        if (r.contains(p)) return idx;
+    return -1;
+}
+
+void ConsoleView::growWindowFor(int stripsTotal) {
     auto* top = getTopLevelComponent();
     if (top == nullptr || top == this) return;
-    const int n = std::max(1, int(strips.size()));
     const bool compact = open >= 0;
     const int fixed = 16 + 2 * (compact ? 28 : 30) + (compact ? 16 : 20);
-    const int missing = n * w + fixed - getWidth();
+    const int missing = stripsTotal + fixed - getWidth();
     if (missing <= 0) return;
     const int screenW = juce::Desktop::getInstance().getDisplays().getDisplayForRect(top->getScreenBounds())->userArea.getWidth();
     const int target = std::min(screenW, top->getWidth() + missing);
@@ -2409,7 +2442,7 @@ void ConsoleView::mouseMove(const juce::MouseEvent& e) {
             if (s.readout.contains(p)) { onMeasure = true; break; }
     if (dragFader || (!mini && faderHandleHit.contains(p)))
         setMouseCursor(juce::MouseCursor::UpDownResizeCursor);
-    else if (dragWidth || (!mini && stripWidthHit.contains(p)))
+    else if (dragWidth || (!mini && edgeAt(p) >= 0))
         setMouseCursor(juce::MouseCursor::LeftRightResizeCursor);
     else if (!mini && open >= 0 && size_t(open) < strips.size() && p.y >= stripsArea().getY() + kCompactH
              && drawerTitle.contains(p) && renamable(strips[size_t(open)]))

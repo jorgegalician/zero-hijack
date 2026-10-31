@@ -42,6 +42,7 @@ struct UiPrefs {
     bool trayMeter = true;   // the menu-bar icon's bars follow the output level
     bool trayLatency = true;   // the total latency as the menu-bar item's title
     int stripWidth = 0;   // 0: the design width. A drag on the gap between inputs and outputs sets it.
+    std::map<juce::String, int> stripWidths;   // a strip dragged on its own edge, by name; others use stripWidth
     int faderHeight = 0;   // 0: the fader section fills the window. A drag on the line above the meters sets it.
 };
 

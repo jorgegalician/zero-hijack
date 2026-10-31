@@ -158,7 +158,7 @@ private:
     juce::Rectangle<int> scenePicker, bypassButton, settingsButton, addInput, addOutput;
     int dragStrip = -1;
     int open = -1;   // strip whose drawer is open
-    juce::Rectangle<int> backToFull, drawerLatency, drawerFader, volumeKeys, routeHelp, toMicRow, toMixRow, drawerTitle, stripWidthHit, footerHit, dropoutsHit, drawerReadout;
+    juce::Rectangle<int> backToFull, drawerLatency, drawerFader, volumeKeys, routeHelp, toMicRow, toMixRow, drawerTitle, footerHit, dropoutsHit, drawerReadout;
     juce::Rectangle<int> sourceHit;   // the Source dropdown in the input drawer
     std::vector<std::pair<int, juce::Rectangle<int>>> channelHits;   // channel in the low 8 bits; bit 8 set means a stereo pair
     std::vector<std::pair<juce::String, juce::Rectangle<int>>> routeFaders, routeConnects;
@@ -193,9 +193,13 @@ private:
     juce::TextEditor nameEdit;
     int wantRename = -1, renameIndex = -1;
     bool renaming = false;
-    bool dragWidth = false;
-    int stripWidth = 143;   // live value while the gap is dragged. The saved one lives in UiPrefs.
+    bool dragWidth = false, widthAll = false;
+    int widthStrip = -1;     // the strip whose right edge is dragged (Option held: every strip)
+    int stripWidth = 143;    // live value while an edge is dragged. The saved ones live in UiPrefs.
     int widthDragOrigin = 0;
+    std::vector<int> stripWs;                                   // each strip's width from the last paint
+    std::vector<std::pair<int, juce::Rectangle<int>>> stripEdges;   // strip index → the grab area on its right edge
+    int edgeAt(juce::Point<int> p) const;
     int slotsExtra = 0;                     // plug-in slots added above the usual four when the fader section is shortened
     bool dragFader = false;                 // the line above the meters is dragged: the fader section's height
     int faderHeight = 0, faderDragOrigin = 0, faderLive = 0, faderMaxLive = 0;   // live value, where the drag began, the current height, the most that fits
@@ -203,7 +207,7 @@ private:
     juce::Point<int> hoverPos{-1, -1};      // the pointer, for the hover cues drawn in paint
     bool hot(const juce::Rectangle<int>& r) const { return !r.isEmpty() && r.contains(hoverPos); }
     bool clickableAt(juce::Point<int> p) const;
-    void growWindowFor(int stripWidth);
+    void growWindowFor(int stripsTotal);
     int ticks = 0;
     // Loudness match. One at a time: a plug-in, the monitor chain, or another endpoint's chain.
     bool matchOn = false;
