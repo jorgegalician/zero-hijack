@@ -51,12 +51,6 @@ inline juce::Colour failedLine{0xff4a2626};
 inline juce::Colour iconFill{0xff15181c};
 inline juce::Colour ghostText{0xffb4bac3};
 
-// Light theme. The palette is written for the dark one; the light one is derived from it by turning the lightness of every
-// colour around (hue and saturation stay), so both come from one set of numbers and a new token is never "forgotten" in one of
-// them. setLight() reassigns every token above; colours that are written as literals go through themed().
-void setLight(bool light);
-bool isLight();
-juce::Colour themed(juce::Colour dark);
 }  // namespace pal
 
 // Schibsted Grotesk and Spline Sans Mono, embedded. Sizes are CSS pixels (em), as in the design.
@@ -125,7 +119,6 @@ void nameButtons(juce::Component& root);   // natural width for its text, icon a
 class Look : public juce::LookAndFeel_V4 {
 public:
     Look();
-    void refreshColours();   // after the palette changed (light / dark)
 
     juce::Typeface::Ptr getTypefaceForFont(const juce::Font&) override;
     void drawButtonBackground(juce::Graphics&, juce::Button&, const juce::Colour&, bool highlighted, bool down) override;

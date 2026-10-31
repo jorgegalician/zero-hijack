@@ -105,10 +105,6 @@ public:
 
         if (args.size() >= 2 && args[0] == "--preview") {
             // Offline rendering of the UI with demo data: no engine, no HTTP, no settings touched.
-            if (juce::SystemStats::getEnvironmentVariable("ZH_PREVIEW_THEME", {}) == "light") {
-                zh::ui::pal::setLight(true);
-                look->refreshColours();
-            }
             core = std::make_unique<zh::app::Core>();
             core->startPreview();
             window = std::make_unique<zh::ui::MainWindow>(*core);
@@ -133,23 +129,13 @@ public:
         installTerminationHandlers();
         zh::app::Core::markerFile().getParentDirectory().createDirectory();
         installCrashFlag(zh::app::Core::markerFile().getSiblingFile("last-crash.txt"));
-        core->onTheme = [this](bool light) {
-            zh::ui::pal::setLight(light);
-            look->refreshColours();
-            for (int i = 0; i < juce::Desktop::getInstance().getNumComponents(); ++i) {
-                auto* c = juce::Desktop::getInstance().getComponent(i);
-                if (auto* peer = c->getPeer()) zh::platform::styleWindow(peer->getNativeHandle(), light, zh::ui::pal::bg.getARGB());
-                if (auto* dw = dynamic_cast<juce::DocumentWindow*>(c)) dw->setBackgroundColour(zh::ui::pal::bg);
-                c->sendLookAndFeelChange();
-                c->repaint();
-            }
-        };
         core->start();
         zh::app::gIntentCore = core.get();
         window = std::make_unique<zh::ui::MainWindow>(*core);
         tray = std::make_unique<zh::ui::Tray>(*core, [this] { window->show(); }, [this] { window->showAbout(); }, [this] { quit(); });
         core->trayDump = [this] { return tray ? tray->currentTitles() : std::vector<std::string>(); };
-        core->applyThemeNow();
+        for (int i = 0; i < juce::Desktop::getInstance().getNumComponents(); ++i)
+            if (auto* dw = dynamic_cast<juce::DocumentWindow*>(juce::Desktop::getInstance().getComponent(i))) dw->setBackgroundColour(zh::ui::pal::bg);
         window->onVisible = [this](bool v) { core->windowVisible = v; };
         zh::platform::setReopenHandler([this] { if (window) window->show(); });   // clicking the app again brings the window back
         {

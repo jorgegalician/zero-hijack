@@ -344,7 +344,6 @@ public:
     juce::String statusJson(bool resetMargin = true) const;   // message thread: the state block of the diagnostics
 
     void saveState();
-    void applyThemeNow() { applyTheme(true); }   // once the windows exist
     void restartEngine();
     void updateIdle();
     void updateBuffer();
@@ -355,7 +354,6 @@ public:
     void resetLoudness(bool input, bool output);   // start the short-term loudness window over. Message thread.
 
     // The window's visibility, mirrored in the diagnostics.
-    std::function<void(bool light)> onTheme;   // the effective theme changed (the user's choice, or macOS' appearance)
     std::function<std::vector<std::string>()> trayDump;   // titles of the menu-bar menu, for the diagnostics
     std::atomic<bool> windowVisible{false};
     static juce::File markerFile();   // exists while the app runs; still there after a crash
@@ -400,8 +398,6 @@ private:
     void pushAppGains();
     void adoptNameKeyedPrefs();
     void applyLanguage();
-    void applyTheme(bool force = false);
-    bool lightShown_ = false;
     juce::File dataDir() const;
     engine::SlotPtr findSlot(int id) const;
 

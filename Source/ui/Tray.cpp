@@ -441,7 +441,7 @@ private:
     // The menu-bar item above the panel, as production draws it (StatusItem.mm): two level bars over faint tracks, the
     // output's symbol and the total latency, white on the menu bar, no pill.
     void paintMenuBarMock(Graphics& g) {
-        g.fillAll(themed(juce::Colour(0xff08090b)));
+        g.fillAll(juce::Colour(0xff08090b));
         auto bar = getLocalBounds().removeFromTop(kMenuBarH);
         g.setColour(juce::Colour(0xff232428));
         g.fillRect(bar);
@@ -773,7 +773,7 @@ AboutWindow::AboutWindow() : juce::DocumentWindow(tr("about_zero_hijack_d62a"), 
 void AboutWindow::show() {
     if (!isOnDesktop()) addToDesktop(getDesktopWindowStyleFlags());
     setVisible(true);
-    platform::styleWindow(getPeer() ? getPeer()->getNativeHandle() : nullptr, pal::isLight(), pal::bg.getARGB());
+    platform::styleWindow(getPeer() ? getPeer()->getNativeHandle() : nullptr, pal::bg.getARGB());
     toFront(true);
     juce::Process::makeForegroundProcess();
 }

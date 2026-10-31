@@ -1848,18 +1848,10 @@ void Core::applyLanguage() {
     languageIndex() = ui_.language >= 1 && ui_.language <= count ? ui_.language - 1 : systemLanguageIndex();
 }
 
-void Core::applyTheme(bool force) {
-    const bool light = false;   // the app is dark only
-    if (light == lightShown_ && !force) return;
-    lightShown_ = light;
-    if (onTheme) onTheme(light);
-}
-
 void Core::setUiPrefs(const UiPrefs& p) {
     const bool langChanged = p.language != ui_.language;
     ui_ = p;
     applyLanguage();
-    applyTheme();
     stateDirty_ = true;
     (void) langChanged;   // errors are kept as codes and shown in the current language
     changed();

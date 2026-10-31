@@ -221,9 +221,9 @@ public:
     void setState(State s) { if (s != state) { state = s; repaint(); } }
     void paintButton(juce::Graphics& g, bool over, bool) override {
         auto r = getLocalBounds().toFloat().withSizeKeepingCentre(diameter, diameter);
-        juce::Colour fill = pal::themed(juce::Colour(0xff15181c)), border = pal::themed(juce::Colour(0xff2e333b)), fg = pal::fainter;
-        if (state == State::On) { fill = pal::themed(juce::Colour(0xff10241a)); border = pal::themed(juce::Colour(0xff2a5a43)); fg = pal::green; }
-        if (state == State::Error) { fill = pal::themed(juce::Colour(0xff241212)); border = pal::themed(juce::Colour(0xff5a2a2a)); fg = pal::themed(juce::Colour(0xffff7a7a)); }
+        juce::Colour fill = juce::Colour(0xff15181c), border = juce::Colour(0xff2e333b), fg = pal::fainter;
+        if (state == State::On) { fill = juce::Colour(0xff10241a); border = juce::Colour(0xff2a5a43); fg = pal::green; }
+        if (state == State::Error) { fill = juce::Colour(0xff241212); border = juce::Colour(0xff5a2a2a); fg = juce::Colour(0xffff7a7a); }
         if (state == State::On) {
             g.setColour(pal::green.withAlpha(0.08f));
             g.fillEllipse(r.expanded(3.f));

@@ -338,7 +338,7 @@ void setReopenHandler(std::function<void()> handler) {
     });
 }
 
-void styleWindow(void* nativeView, bool light, unsigned argb) {
+void styleWindow(void* nativeView, unsigned argb) {
     NSView* view = static_cast<NSView*>(nativeView);
     NSWindow* w = view.window;
     if (!w) return;
@@ -346,14 +346,7 @@ void styleWindow(void* nativeView, bool light, unsigned argb) {
     w.titleVisibility = NSWindowTitleHidden;
     w.styleMask |= NSWindowStyleMaskFullSizeContentView;
     w.backgroundColor = [NSColor colorWithSRGBRed:((argb >> 16) & 0xff) / 255.0 green:((argb >> 8) & 0xff) / 255.0 blue:(argb & 0xff) / 255.0 alpha:1.0];
-    w.appearance = [NSAppearance appearanceNamed:light ? NSAppearanceNameAqua : NSAppearanceNameDarkAqua];
-}
-
-bool systemPrefersDark() {
-    @autoreleasepool {
-        NSString* name = [NSApp.effectiveAppearance bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]];
-        return [name isEqualToString:NSAppearanceNameDarkAqua];
-    }
+    w.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];   // the app is dark only
 }
 
 void dragWindow(void* nativeView, bool doubleClick) {

@@ -566,7 +566,7 @@ void MainWindow::visibilityChanged() {
 void MainWindow::show() {
     if (!isOnDesktop()) addToDesktop(getDesktopWindowStyleFlags());
     setVisible(true);
-    platform::styleWindow(getPeer() ? getPeer()->getNativeHandle() : nullptr, pal::isLight(), pal::bg.getARGB());
+    platform::styleWindow(getPeer() ? getPeer()->getNativeHandle() : nullptr, pal::bg.getARGB());
     toFront(true);
     juce::Process::makeForegroundProcess();
 }

@@ -34,7 +34,7 @@ on screen.
   - **yellow: bypass and nothing else**;
   - pink: altered listening;
   - red: problems.
-- **Theme:** dark only. The light theme is dropped for now.
+- **Theme:** dark only. There is no light theme; its code was removed.
 - **Anti-references:** skeuomorphic plug-in UIs, neon-on-black "audio app" clichés, cards inside cards, generic
   dashboards.
 

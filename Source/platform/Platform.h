@@ -70,10 +70,7 @@ void setReopenHandler(std::function<void()> handler);
 bool systemIsShuttingDown();
 
 // Window chrome of the design: the title bar is transparent and the content (which draws its own title) extends under it.
-void styleWindow(void* nativeView, bool light, unsigned backgroundARGB);
-
-// True when macOS is in dark appearance.
-bool systemPrefersDark();
+void styleWindow(void* nativeView, unsigned backgroundARGB);
 
 // Lets the window be moved from content that stands in for its title bar: call on mouse down there.
 // A double click zooms the window, as the native title bar does.

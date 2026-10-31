@@ -170,8 +170,8 @@ Colour is never the only signal: each state also has a shape and a word.
 
 ## 7. Visual tokens
 
-**Theme:** dark only. **The light theme is dropped for now.** Don't build or maintain it. The light values on the
-Reference page are parked.
+**Theme:** dark only. **There is no light theme**: the code was removed (October 2026), and the app always uses the dark
+window appearance. The light values on the Reference page are parked.
 
 | Token | OKLCH | Use | JUCE `pal::` |
 |---|---|---|---|

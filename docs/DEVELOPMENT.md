@@ -36,7 +36,7 @@ The app offers to install the driver (Settings › Advanced, or the banner). `To
 terminal. The driver accepts only the app signed by the same certificate: `Tools/sign.sh` writes the requirement into the
 driver from the identity it signs with.
 
-`Zero Hijack --preview <dir>` renders every window with demo data (`ZH_PREVIEW_LANG=en|es`, `ZH_PREVIEW_THEME=light`,
+`Zero Hijack --preview <dir>` renders every window with demo data (`ZH_PREVIEW_LANG=en|es`,
 `ZH_PREVIEW_FIRSTRUN=1`).
 
 `Tools/measure.sh` measures the added latency against playing straight into the interface (it needs `vdev-proto` and
