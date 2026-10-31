@@ -598,7 +598,8 @@ void ConsoleView::paintContent(Graphics& g) {
             const double sinceOpen = juce::Time::getMillisecondCounterHiRes() - drawerStartMs;
             const float e = sinceOpen >= 200.0 ? 1.f : 1.f - std::pow(1.f - float(sinceOpen / 200.0), 3.f);
             if (e < 1.f) g.beginTransparencyLayer(e);
-            paintDrawer(g, strips[size_t(open)], area.withY(area.getY() - drawerScroll + int((1.f - e) * 8.f)).withHeight(4000));
+            paintDrawer(g, strips[size_t(open)], area.withY(area.getY() - drawerScroll + (drawerSlideDir == 0 ? int((1.f - e) * 8.f) : 0))
+                                                                     .withX(area.getX() + drawerSlideDir * int((1.f - e) * 28.f)).withHeight(4000));
             if (e < 1.f) g.endTransparencyLayer();
             drawerScroll = juce::jlimit(0, std::max(0, drawerContentH - visible), drawerScroll);
         }
@@ -2008,6 +2009,7 @@ void ConsoleView::openDrawer(int strip) {
         }
     }
     if (strip >= 0 && strip != open && !reduceMotion && !preview) {   // the new drawer's content slides in and fades
+        drawerSlideDir = open >= 0 ? (strip > open ? 1 : -1) : 0;   // from a drawer to its right: comes in from the right; none open: from above
         drawerStartMs = juce::Time::getMillisecondCounterHiRes();
         kickMotion();
     }

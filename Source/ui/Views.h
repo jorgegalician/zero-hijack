@@ -213,6 +213,7 @@ private:
     struct MotionTimer : juce::Timer { std::function<void()> tick; void timerCallback() override { if (tick) tick(); } } motionTimer;
     double lastStepMs = 0, drawerStartMs = -1e9, closeStartMs = -1e9;
     juce::Image closeShot;
+    int drawerSlideDir = 0;   // 0: slides down from above; +1 / -1: comes in from the right / left
     void paintContent(juce::Graphics&);
     std::map<juce::String, double> pulseStart;   // strip key → when a state began (altered, bypassed): one ring, 400 ms
     bool reduceMotion = false;
