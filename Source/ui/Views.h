@@ -196,6 +196,7 @@ private:
     bool dragWidth = false;
     int stripWidth = 143;   // live value while the gap is dragged. The saved one lives in UiPrefs.
     int widthDragOrigin = 0;
+    int slotsExtra = 0;                     // plug-in slots added above the usual four when the fader section is shortened
     bool dragFader = false;                 // the line above the meters is dragged: the fader section's height
     int faderHeight = 0, faderDragOrigin = 0, faderLive = 0, faderMaxLive = 0;   // live value, where the drag began, the current height, the most that fits
     juce::Rectangle<int> faderHandleHit;

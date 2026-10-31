@@ -533,6 +533,9 @@ void ConsoleView::paint(Graphics& g) {
     faderMaxLive = std::max(0, fillH);
     const int prefH = dragFader ? faderHeight : core.uiPrefs().faderHeight;
     faderLive = prefH > 0 && fillH > kFaderMin ? juce::jlimit(kFaderMin, fillH, prefH) : std::max(0, fillH);
+    // What a shorter fader section frees becomes more plug-in slots, so there is never an empty band. The section keeps the remainder.
+    slotsExtra = fillH > faderLive ? (fillH - faderLive) / kSlotH : 0;
+    faderLive = std::max(0, fillH) - slotsExtra * kSlotH;
     const int stripH = area.getHeight();
     stripWidthHit = {gapX, area.getY(), std::max(gap, 12), stripH};
     // The section is anchored to the bottom of the window (under it: readout and keys). Its top edge is the handle.
@@ -701,7 +704,7 @@ void ConsoleView::paintStrip(Graphics& g, Strip& s, juce::Rectangle<int> r) {
     s.add = {};
     bool addShown = false;
     const double slotRate = core.deviceInfo().sampleRate > 0 ? core.deviceInfo().sampleRate : 48000.0;
-    for (int i = 0; i < kSlots; ++i) {
+    for (int i = 0; i < kSlots + slotsExtra; ++i) {
         auto rowFull = col.removeFromTop(kSlotH);
         const bool has = size_t(i) < s.slots.size();
         const bool rowHot = has && (hoveredSlot == s.slots[size_t(i)].id
@@ -2049,7 +2052,7 @@ void ConsoleView::mouseDown(const juce::MouseEvent& e) {
     if (open >= 0 && size_t(open) < strips.size()) {
         auto& s = strips[size_t(open)];
         if (drawerClose.contains(p)) { openDrawer(-1); return; }
-        if (p.y >= stripsArea().getY() + kCompactH && drawerTitle.contains(p) && e.getNumberOfClicks() == 2) { beginRename(open); return; }
+        if (p.y >= stripsArea().getY() + kCompactH && drawerTitle.contains(p)) { beginRename(open); return; }
         if (volumeKeys.contains(p)) {
             if (s.kind == Strip::Main || keysOn(s)) core.setVolumeKeysTarget({});
             else core.setVolumeKeysTarget(s.name);
