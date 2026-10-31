@@ -18,7 +18,7 @@ using namespace pal;
 
 namespace {
 
-constexpr int kCompactH = 104, kLabelW = 110, kRowH = 40;
+constexpr int kCompactH = 116, kLabelW = 110, kRowH = 40;
 constexpr int kStripDesign = 143, kStripMin = 112, kStripMax = 280;
 // Everything in a strip except the fader section (header, route, chain, slots, latency, readout, keys), and the least that one keeps.
 constexpr int kStripFixedH = 371, kFaderMin = 140, kStripBottomH = 91;   // the readout and keys under the fader section
@@ -994,24 +994,19 @@ void ConsoleView::paintCompact(Graphics& g, Strip& s, juce::Rectangle<int> r, bo
     g.setFont(fonts::sans(14.f, 600));
     g.setColour(s.muted ? dim : text);
     g.drawFittedText(s.name, top.withTrimmedLeft(16), juce::Justification::centredLeft, 1, 0.9f);
+    // The same two lines as the console strip: the interface, then the input or output on it (or the match readout).
     c.removeFromTop(7);
-    auto l2 = c.removeFromTop(16);
-    const String chainLine = s.kind == Strip::System && s.slots.empty()
-        ? tr("no_chain_41c2")
-        : (s.slots.empty() ? s.chain : s.chain + u8(" · ") + String(int(s.slots.size())));
-    const String lat = num(s.latencyMs, s.latencyMs < 10 ? 2 : 1);
     g.setFont(fonts::sans(12.f));
-    g.setColour(selected ? text : dim);
+    g.setColour(faint);
+    g.drawFittedText(s.line1, c.removeFromTop(16), juce::Justification::centredLeft, 1, 1.f);
+    auto l2 = c.removeFromTop(16);
     if (matchingStrip(s)) {
         g.setColour(faint);
-        g.drawText(matchReadout(), l2.withTrimmedRight(textWidth(fonts::mono(12.f), lat) + 8), juce::Justification::centredLeft, true);
-        g.setColour(selected ? text : dim);
+        g.drawText(matchReadout(), l2, juce::Justification::centredLeft, true);
     } else {
-        // The artboard lets a long chain line run up to the latency figure instead of ellipsizing it.
-        g.drawText(chainLine, l2, juce::Justification::centredLeft, false);
+        g.setColour(s.altered ? altered : faint);
+        g.drawFittedText(s.line2, l2, juce::Justification::centredLeft, 1, 1.f);
     }
-    g.setFont(fonts::mono(12.f));
-    g.drawText(lat, l2, juce::Justification::centredRight);
     c.removeFromTop(7);
     auto meter = c.removeFromTop(3);
     g.setColour(selected ? line : panelLine);
