@@ -280,7 +280,6 @@
 {"plays_everything_on_your_mac_b99e", "Plays everything on your Mac through your plug-in chain before it reaches the output you choose. Nothing changes on your Mac until you confirm below."},
 {"plays_outside_the_chain_it_a023", " plays outside the chain: it uses a different output."},
 {"plays_outside_zero_hijack_5e2a", "plays outside Zero Hijack."},
-{"plug_in_1e9c", "Plug-in"},
 {"plug_in_error_6f31", "Plug-in error"},
 {"plug_in_lc_3f2e", "plug-in"},
 {"plug_ins_4a10", "plug-ins"},

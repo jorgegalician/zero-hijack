@@ -134,7 +134,7 @@ private:
     void paintStatusNotice(juce::Graphics&, juce::Rectangle<int>);   // bypass / altered, inside the header so the strips stay put
     void paintMiniStrip(juce::Graphics&, Strip&, juce::Rectangle<int>, bool selected);
     void paintDrawer(juce::Graphics&, Strip&, juce::Rectangle<int>);
-    int section(juce::Graphics&, juce::Rectangle<int>& area, const juce::String& label, int height);   // label column + hairline; returns content x
+    int section(juce::Graphics&, juce::Rectangle<int>& area, const juce::String& label, int height, int labelDrop = 0);   // label column + hairline; returns content x
     int problemCount() const;
     void toggleMute(Strip&);
     void showSceneMenu();
@@ -195,6 +195,11 @@ private:
     void commitRename();
     void cancelRename();
     juce::TextEditor nameEdit;
+    DbEntry dbEntry;
+    std::vector<DbEntry::Field> dbFields;   // the dB numbers painted beside faders, from the last paint
+    void volumeField(const Strip& s, juce::Rectangle<int> r, float px);
+    void routeField(const juce::String& key, juce::Rectangle<int> r);
+    void appField(const juce::String& key, juce::Rectangle<int> r, float px);
     int wantRename = -1, renameIndex = -1;
     bool renaming = false;
     bool dragWidth = false, widthAll = false;
@@ -247,9 +252,6 @@ private:
     void applyVolume(Strip& s, float db);
     bool atUnity = false;       // the dragged fader sits on its 0 dB detent
     float snapUnity(float db, const juce::ModifierKeys& mods);
-    float unityPos() const;                 // where 0 dB sits on the peak meter (0..1, from the bottom)
-    float stripFaderPos(float db) const;    // the strip fader puts 0 dB where the meter does, whatever the meter range
-    float stripFaderDb(float pos) const;
     void meterMarks(juce::Graphics& g, juce::Rectangle<int> meterBox, int x, int labelsFrom = -1) const;   // hairline scale beside a peak meter; labelsFrom: the left limit for dB numbers (none when -1)
     bool dragFader = false;                 // the line above the meters is dragged: the fader section's height
     int faderHeight = 0, faderDragOrigin = 0, faderLive = 0, faderMaxLive = 0;   // live value, where the drag began, the current height, the most that fits

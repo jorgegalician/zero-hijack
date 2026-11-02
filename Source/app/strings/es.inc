@@ -280,7 +280,6 @@
 {"plays_everything_on_your_mac_b99e", "Pasa todo el sonido del Mac por tu cadena de plugins antes de que llegue a la salida que elijas. Nada cambia en tu Mac hasta que lo confirmes abajo."},
 {"plays_outside_the_chain_it_a023", " suena fuera de la cadena: tiene otra salida elegida."},
 {"plays_outside_zero_hijack_5e2a", "suena fuera de Zero Hijack."},
-{"plug_in_1e9c", "Plug-in"},
 {"plug_in_error_6f31", "Error del plug-in"},
 {"plug_in_lc_3f2e", "plug-in"},
 {"plug_ins_4a10", "plug-ins"},

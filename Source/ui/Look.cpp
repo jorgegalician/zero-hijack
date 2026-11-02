@@ -1,5 +1,7 @@
 #include "Look.h"
 
+#include <cmath>
+#include <optional>
 #include <vector>
 
 #include "BinaryData.h"
@@ -300,5 +302,102 @@ void showFeedbackMenu(juce::Component& target) {
         if (r > 0) juce::URL(r == 1 ? kFeedbackX : kFeedbackInstagram).launchInDefaultBrowser();
     });
 }
+
+// ------------------------------------------------------------------ faders
+
+namespace {
+constexpr float kSteepPow = 3.f;
+// The -12..-6 dB zone as a cubic (Hermite) from 0 to 1 over t = 0..1, leaving with slope m0 and arriving with m1, so the
+// fader has no kink where the zones meet.
+float softCurve(float t, float m0, float m1) {
+    const float t2 = t * t, t3 = t2 * t;
+    return (t3 - 2.f * t2 + t) * m0 + (-2.f * t3 + 3.f * t2) + (t3 - t2) * m1;
+}
+}
+
+void FaderLaw::softSlopes(float& m0, float& m1) const {
+    const float span = k6 - k12;
+    m0 = kSteepPow * k12 / (-12.f - minDb) * 6.f / span;   // the steep zone's slope at -12 dB, in the cubic's units
+    m1 = (unity - k6) / 6.f * 6.f / span;                  // the linear zone's slope at -6 dB
+    const float sum = m0 + m1;                              // a cubic with m0 + m1 <= 3 stays monotonic
+    if (sum > 3.f) { m0 *= 3.f / sum; m1 *= 3.f / sum; }
+}
+
+float FaderLaw::pos(float db) const {
+    if (db <= minDb) return 0.f;
+    if (db >= 0.f) return unity + (1.f - unity) * std::min(1.f, db / maxDb);
+    if (db >= -6.f) return k6 + (unity - k6) * (db + 6.f) / 6.f;
+    if (db >= -12.f) {
+        float m0, m1;
+        softSlopes(m0, m1);
+        return k12 + (k6 - k12) * softCurve((db + 12.f) / 6.f, m0, m1);
+    }
+    return k12 * std::pow((db - minDb) / (-12.f - minDb), kSteepPow);
+}
+
+float FaderLaw::db(float pos) const {
+    pos = juce::jlimit(0.f, 1.f, pos);
+    if (offAtBottom && pos <= 0.001f) return -100.f;
+    if (pos >= unity) return maxDb * (pos - unity) / (1.f - unity);
+    if (pos >= k6) return -6.f + 6.f * (pos - k6) / (unity - k6);
+    if (pos >= k12) {
+        float m0, m1;
+        softSlopes(m0, m1);
+        const float want = (pos - k12) / (k6 - k12);
+        float lo = 0.f, hi = 1.f;
+        for (int i = 0; i < 24; ++i) {   // the cubic rises, so halving finds t to well under 0.001 dB
+            const float mid = 0.5f * (lo + hi);
+            (softCurve(mid, m0, m1) < want ? lo : hi) = mid;
+        }
+        return -12.f + 6.f * 0.5f * (lo + hi);
+    }
+    return minDb + (-12.f - minDb) * std::pow(pos / k12, 1.f / kSteepPow);
+}
+
+std::optional<float> parseDb(juce::String t) {
+    t = t.trim().replace(u8("−"), "-").replace(",", ".").removeCharacters(" ");
+    if (t.endsWithIgnoreCase("db")) t = t.dropLastCharacters(2);
+    if (t.containsIgnoreCase("inf") || t.contains(u8("∞"))) return -100.f;
+    if (!t.containsAnyOf("0123456789") || !t.containsOnly("0123456789.-+")) return std::nullopt;
+    return t.getFloatValue();
+}
+
+juce::String dbText(float db) {
+    if (db <= -99.f) return u8("−∞");
+    juce::String s = num(std::abs(db), 1);
+    return db < -0.04f ? u8("−") + s : (db > 0.04f ? "+" + s : s);
+}
+
+void hFader(juce::Graphics& g, juce::Rectangle<int> r, float pos, juce::Colour ink, const FaderLaw& law, bool labels) {
+    auto track = r.withSizeKeepingCentre(r.getWidth(), 1);
+    std::vector<std::pair<int, int>> marked;   // x of each mark, and its dB
+    for (const float db : {-36.f, -24.f, -12.f, -6.f, 0.f}) {   // above the track, so a meter under the fader keeps its room
+        if (db <= law.minDb || db >= law.maxDb) continue;
+        const bool unity = db == 0.f;
+        const int mx = track.getX() + int(float(track.getWidth()) * law.pos(db));
+        g.setColour(unity ? faint.withAlpha(0.7f) : fainter.withAlpha(0.7f));
+        const int h = unity ? 5 : 3;
+        g.fillRect(mx, track.getY() - 8 - h, 1, h);
+        marked.push_back({mx, int(db)});
+    }
+    if (labels) {   // the dB numbers, from the top down; one that would touch the number to its right is left out
+        g.setFont(fonts::mono(9.f));
+        g.setColour(faint);
+        int rightEdge = 1 << 30;
+        for (auto it = marked.rbegin(); it != marked.rend(); ++it) {
+            if (it->first + 14 > rightEdge - 2) continue;
+            const int h = it->second == 0 ? 5 : 3;
+            g.drawText(juce::String(it->second).replace("-", u8("−")), it->first - 14, track.getY() - 8 - h - 11, 28, 10, juce::Justification::centred);
+            rightEdge = it->first - 14;
+        }
+    }
+    g.setColour(line);
+    g.fillRect(track);
+    const int x = track.getX() + int(float(track.getWidth()) * juce::jlimit(0.f, 1.f, pos));
+    g.setColour(ink);
+    g.fillRect(track.getX(), track.getCentreY() - 1, std::max(0, x - track.getX()), 3);
+    g.fillRect(x - 1, r.getCentreY() - 7, 2, 14);
+}
+
 
 }  // namespace zh::ui

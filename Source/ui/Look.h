@@ -1,5 +1,8 @@
 #pragma once
 
+#include <optional>
+#include <vector>
+
 #include <juce_gui_extra/juce_gui_extra.h>
 
 namespace zh::ui {
@@ -100,6 +103,33 @@ inline constexpr const char* kFeedbackInstagram = "https://www.instagram.com/jor
 // A menu with the two links, shown under `target`.
 void showFeedbackMenu(juce::Component& target);
 
+
+// The fader law (docs/DESIGN.md §4.2), in three zones so most of the travel goes where people set levels:
+//   -6 dB to the top: linear in dB (0 dB at `unity`);
+//   -12 to -6 dB: a soft curve that eases from the steep zone's slope into the linear zone's;
+//   below -12 dB: a steep cubic fall to the bottom.
+// `k12` and `k6` are where -12 and -6 dB sit (0..1 along the fader). With `offAtBottom` the very bottom is off (-100 dB).
+struct FaderLaw {
+    float minDb, maxDb, k12, k6, unity;
+    bool offAtBottom = true;
+    float pos(float db) const;
+    float db(float pos) const;
+    void softSlopes(float& m0, float& m1) const;
+    // The usual allocation: -12 dB at 25 %, -6 dB at 45 %, linear from there to `maxDb`.
+    static constexpr FaderLaw make(float minDb, float maxDb, bool offAtBottom) {
+        return {minDb, maxDb, 0.25f, 0.45f, 0.45f + 0.55f * 6.f / (maxDb + 6.f), offAtBottom};
+    }
+};
+// -60..+6 dB: the sends and the volumes. 0 dB at 72.5 %.
+inline constexpr FaderLaw kSendLaw = FaderLaw::make(-60.f, 6.f, true);
+// -60..+12 dB: the per-app faders, whose bottom is -60 dB (mute is its own key). 0 dB at 63 %.
+inline constexpr FaderLaw kAppLaw = FaderLaw::make(-60.f, 12.f, false);
+
+juce::String dbText(float db);   // −∞, −3.5, 0.0, +2.0
+// What someone typed into a dB field: "-3", "−3,5", "+2 dB", "-inf". Empty when it is not a number.
+std::optional<float> parseDb(juce::String text);
+// Horizontal send fader: a 1 px track, a 3 px fill from the left, a 2 px handle, hairline marks at -36, -24, -12, -6 and 0 dB (0 dB longer).
+void hFader(juce::Graphics& g, juce::Rectangle<int> r, float pos, juce::Colour ink, const FaderLaw& law = kSendLaw, bool labels = false);
 
 // Rounded panel of the main window.
 void panelBox(juce::Graphics& g, juce::Rectangle<int> r, juce::Colour fill = pal::panel, juce::Colour border = pal::panelLine, float radius = 12.f);

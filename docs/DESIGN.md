@@ -84,6 +84,12 @@ picker greys out pairs already in use. Strip anatomy, top to bottom:
    - A failed plug-in is red, with a reload icon.
 5. **Latency:** a number with a dotted underline, then "ms".
 6. **Meter and fader:** vertical; a meter per channel with a peak tick, and a fader with a 2 px handle.
+   - **Fader law** (every dB fader): linear in dB from −6 dB to the top; a soft curve from −12 to −6 dB; a steep
+     cubic fall below −12 dB. Send, volume and app faders put −12 dB at 25 % and −6 dB at 45 %, so the top 55 % is
+     the −6…+6 dB range (0 dB at 72.5 %). Meters stay linear in dB; the strip fader has its own hairline marks (0, −6,
+     −12, −24 dB) on its right, since it no longer shares the meter's scale.
+   - **Typed values:** clicking the dB number beside any fader turns it into a field. Return or a click elsewhere
+     applies it, Esc cancels. "−3", "−3,5", "+2 dB" and "-inf" all work.
 7. **Readout:**
    - The volume number is large (24 px, light) on the right.
    - Top-left, crossing the line above, is a small stack: max peak dB over LUFS-S, faint, 12 px.
@@ -96,6 +102,7 @@ picker greys out pairs already in use. Strip anatomy, top to bottom:
 
 - **Opening:** clicking a strip header shrinks the console to a compact row. Each strip in the row keeps its name, chain
   name · plug-in count, latency, a mini meter and the M/B/L keys. The open strip has the `selected` background.
+  The others take the console's header hover, since a click switches the drawer to them.
 - **Closing:** the × in the drawer's top-right corner, or Esc, closes it and restores the full console.
 - **Drawer header:**
   - A label line: `Output · USB Audio Interface, 5/6 ▾`. Clicking it changes the device.
@@ -114,7 +121,7 @@ picker greys out pairs already in use. Strip anatomy, top to bottom:
 
 - **Chain section:**
   - The chain picker sits in the label column.
-  - Columns are Plug-in | ms | smp.
+  - No column header: the rows start under the section line, with ms and smp on the right.
   - Each row has a check mark, the name plus vendor and format, its latency, and **⋯** (move or remove).
   - **Clicking the name opens the plug-in.** There is no Open button.
   - "+ Add plug-in" in accent text ends the list. Inside drawers it's spelled out; in console strips it's only the icon.

@@ -130,7 +130,7 @@ private:
 };
 
 
-// App volume: 4 px track, cyan fill, unity mark at 80 %, white thumb. Double click returns to 0 dB.
+// App volume: 4 px track, accent fill, a unity mark, white thumb; the app fader law (kAppLaw). Double click returns to 0 dB.
 class GainSlider : public juce::Component {
 public:
     std::function<void(float)> onChange;   // dB
@@ -142,17 +142,9 @@ public:
     void setDb(float d) { if (!dragging && d != db) { db = d; repaint(); } }
     float getDb() const { return db; }
 
-    // Position along the track for a gain: 0 dB sits at 80 %, the cut below it is curved so the useful range is wide.
-    float posFor(float d) const {
-        if (d >= 0.f) return 0.8f + 0.2f * std::min(1.f, d / maxDb);
-        const float t = std::max(0.f, (d - minDb) / -minDb);
-        return 0.8f * std::pow(t, 1.77f);
-    }
-    float dbFor(float pos) const {
-        pos = juce::jlimit(0.f, 1.f, pos);
-        if (pos >= 0.8f) return maxDb * (pos - 0.8f) / 0.2f;
-        return minDb + -minDb * std::pow(pos / 0.8f, 1.f / 1.77f);
-    }
+    float posFor(float d) const { return law().pos(d); }
+    float dbFor(float pos) const { return law().db(pos); }
+    FaderLaw law() const { return FaderLaw::make(minDb, maxDb, false); }
 
     void paint(juce::Graphics& g) override {
         auto r = trackArea();
@@ -163,7 +155,7 @@ public:
         g.setColour(pal::accent.withMultipliedAlpha(alpha));
         g.fillRoundedRectangle(r.withWidth(r.getWidth() * p), 2.f);
         g.setColour(pal::handle);
-        g.fillRect(r.getX() + r.getWidth() * 0.8f, r.getCentreY() - 7.f, 1.f, 14.f);
+        g.fillRect(r.getX() + r.getWidth() * law().unity, r.getCentreY() - 7.f, 1.f, 14.f);
         if (level >= 0.f) {
             auto m = juce::Rectangle<float>(r.getX(), r.getBottom() + 7.f, r.getWidth(), 3.f);
             g.setColour(pal::meterBg);
@@ -292,5 +284,122 @@ inline void makeIconButton(juce::TextButton& b, const char* svg, float stroke = 
     b.getProperties().set("iconFill", fillIcon);
     b.getProperties().set("textColour", int64_t(0xff9aa1ab));
 }
+
+// A transparent twin of a painted control. It takes no mouse clicks (the console view still gets them), but VoiceOver sees it
+// and the keyboard can reach it: Tab moves between them, Space or Return acts, arrows move a slider.
+class A11yItem : public juce::Component {
+public:
+    A11yItem() { setInterceptsMouseClicks(false, false); setWantsKeyboardFocus(true); }
+    int kind = 0;
+    bool on = false;
+    std::function<void()> press;
+    std::function<double()> get;
+    std::function<void(double)> set;
+    std::function<juce::String()> describe;
+    double lo = 0, hi = 1, step = 1.0, fine = 0.1;
+    juce::String unit = " dB";
+
+    void paint(juce::Graphics& g) override {
+        if (!hasKeyboardFocus(false)) return;
+        g.setColour(pal::accent);
+        g.drawRoundedRectangle(getLocalBounds().toFloat().reduced(1.f), 4.f, 2.f);
+    }
+    void focusGained(FocusChangeType) override { repaint(); }
+    void focusLost(FocusChangeType) override { repaint(); }
+    bool keyPressed(const juce::KeyPress& k) override {
+        if (kind == 2 && get && set) {
+            const double d = k.getModifiers().isShiftDown() ? fine : step;
+            if (k.isKeyCode(juce::KeyPress::leftKey) || k.isKeyCode(juce::KeyPress::downKey)) { set(juce::jlimit(lo, hi, get() - d)); return true; }
+            if (k.isKeyCode(juce::KeyPress::rightKey) || k.isKeyCode(juce::KeyPress::upKey)) { set(juce::jlimit(lo, hi, get() + d)); return true; }
+            return false;
+        }
+        if (k.isKeyCode(juce::KeyPress::returnKey) || k.isKeyCode(juce::KeyPress::spaceKey)) { if (press) press(); return true; }
+        return false;
+    }
+    std::unique_ptr<juce::AccessibilityHandler> createAccessibilityHandler() override {
+        struct H : juce::AccessibilityHandler {
+            H(A11yItem& i, juce::AccessibilityRole r, juce::AccessibilityActions a, Interfaces in) : AccessibilityHandler(i, r, std::move(a), std::move(in)), item(i) {}
+            juce::AccessibleState getCurrentState() const override {
+                auto s = AccessibilityHandler::getCurrentState();
+                if (item.kind == 1) { s = s.withCheckable(); if (item.on) s = s.withChecked(); }
+                return s;
+            }
+            juce::String getDescription() const override { return item.describe ? item.describe() : juce::String(); }
+            A11yItem& item;
+        };
+        if (kind == 2)
+            return std::make_unique<H>(*this, juce::AccessibilityRole::slider, juce::AccessibilityActions{},
+                                       juce::AccessibilityHandler::Interfaces{std::make_unique<a11y::NumericValue>(juce::Range<double>(lo, hi), get, set,
+                                                                                                                   [this](double v) {
+                                                                                                                       if (unit != " dB") return juce::String(int(v)) + unit;
+                                                                                                                       return v <= -99.0 ? juce::String(juce::CharPointer_UTF8("−∞")) : juce::String(v, 1) + " dB";
+                                                                                                                   })});
+        juce::AccessibilityActions actions;
+        actions.addAction(juce::AccessibilityActionType::press, [this] { if (press) press(); });
+        if (kind == 1) actions.addAction(juce::AccessibilityActionType::toggle, [this] { if (press) press(); });
+        return std::make_unique<H>(*this, kind == 1 ? juce::AccessibilityRole::toggleButton : juce::AccessibilityRole::button, std::move(actions), juce::AccessibilityHandler::Interfaces{});
+    }
+};
+
+// A dB value typed in place of a painted readout: Return or a click elsewhere applies it, Esc leaves it as it was.
+class DbEntry : public juce::TextEditor {
+public:
+    struct Field {
+        juce::Rectangle<int> r;   // the painted number
+        float lo = -60.f, hi = 6.f;
+        bool offAtBottom = true;  // "-inf" or anything under `lo` turns it off (-100 dB)
+        std::function<float()> get;
+        std::function<void(float)> set;
+        float fontPx = 13.f;
+    };
+
+    DbEntry() {
+        setMultiLine(false);
+        setReturnKeyStartsNewLine(false);
+        setJustification(juce::Justification::centredRight);
+        setIndents(4, 0);
+        setBorder(juce::BorderSize<int>(0, 0, 0, 4));
+        setScrollbarsShown(false);
+        setPopupMenuEnabled(false);
+        setInputRestrictions(12);
+        setColour(backgroundColourId, pal::control);
+        setColour(textColourId, pal::text);
+        setColour(highlightColourId, pal::accent.withAlpha(0.35f));
+        setColour(highlightedTextColourId, pal::text);
+        setColour(outlineColourId, pal::accent);
+        setColour(focusedOutlineColourId, pal::accent);
+        setColour(juce::CaretComponent::caretColourId, pal::text);
+        onReturnKey = [this] { finish(true); };
+        onEscapeKey = [this] { finish(false); };
+        onFocusLost = [this] { finish(true); };
+        setVisible(false);
+    }
+
+    void begin(const Field& f) {
+        field = f;
+        setFont(fonts::mono(f.fontPx));
+        setBounds(f.r.withSizeKeepingCentre(std::max(f.r.getWidth(), 72), std::max(f.r.getHeight(), int(f.fontPx) + 10)));
+        setText(dbText(f.get ? f.get() : 0.f), false);
+        setVisible(true);
+        toFront(false);
+        grabKeyboardFocus();
+        selectAll();
+    }
+
+    void finish(bool apply) {
+        if (!isVisible()) return;
+        setVisible(false);
+        if (!apply || !field.set) return;
+        auto v = parseDb(getText());
+        if (!v) return;
+        float db = *v;
+        if (field.offAtBottom && db < field.lo) db = -100.f;
+        else db = juce::jlimit(field.lo, field.hi, db);
+        field.set(db);
+    }
+
+private:
+    Field field;
+};
 
 }  // namespace zh::ui
