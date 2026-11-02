@@ -113,6 +113,35 @@ struct TunerTests : public juce::UnitTest {
             expect(cut.has_value());
             if (cut) { expect(*cut < 200u); expect(*cut >= lat::kMinSafety); }
         }
+        beginTest("never cuts below the floor, and a cut that changes nothing is not asked for");
+        {
+            T t;
+            bool asked = false, settled = false;
+            for (int i = 0; i < 60; ++i) {
+                T::Input i1 = in(2000, 1014, 2000);
+                i1.floor = 1014;
+                const auto d = t.tick(i1);
+                asked = asked || d.request.has_value();
+                settled = settled || d.settled;
+            }
+            expect(!asked);
+            expect(settled);   // ample slack at the floor is a settled state, worth remembering
+            T t2;
+            std::optional<uint32_t> cut;
+            for (int i = 0; i < 40 && !cut; ++i) {
+                T::Input i2 = in(2000, 1500, 2000);
+                i2.floor = 1014;
+                cut = t2.tick(i2).request;
+            }
+            expect(cut.has_value() && *cut == 1014u);
+        }
+        beginTest("wireless outputs keep the formula as their floor; interfaces trim to the minimum");
+        expectEquals(int(lat::tunerFloor(512, lat::transport::bluetooth)), int(lat::safetyFor(512)));
+        expectEquals(int(lat::tunerFloor(512, lat::transport::airPlay)), int(lat::safetyFor(512)));
+        expectEquals(int(lat::tunerFloor(64, lat::transport::usb)), int(lat::kMinSafety));
+        expectEquals(int(lat::tunerFloor(512, lat::transport::builtIn)), int(lat::kMinSafety));
+        expect(lat::tunerFloor(512, lat::transport::bluetooth) <= lat::startEstimate(512, 0, lat::transport::bluetooth));
+
         beginTest("a change in flight resets the counters");
         {
             T t;

@@ -7,6 +7,13 @@ from the measured margin (`latency::SafetyTuner`): it raises it at once when som
 row, in steps of at most 128, never above `tunerBound`), and lowers it in one step after 12 seconds of ample slack, never
 within 60 seconds of a raise. Each change makes the HAL pause audio for about 25 ms, which is why changes are rare.
 
+The margin is not fixed for a given offset. Each restart of the driver's IO (a resume, an offset change, a client
+joining) gives it a new phase against the device's IO, which moves the margin by hundreds of frames: on AirPods, at the
+same offset and client, the smallest margin read 240 after one restart and 532 after the next. So the tuner never cuts
+below `tunerFloor`. On Bluetooth and AirPlay that is the formula itself (1014 frames, about 21 ms, at a 512-frame
+buffer), which holds for the smallest client at any phase and is small next to the 100 ms or more these devices add.
+Interfaces and the other outputs trim down to the 48-frame minimum.
+
 Added latency ≈ `safety − (the interface's own safety offset)` frames: with a 64-frame buffer and apps asking for 64-frame
 chunks, about 1.5–1.9 ms; with big chunks (a browser alone) about 0.5 ms.
 

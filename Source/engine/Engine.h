@@ -148,6 +148,7 @@ public:
     Health& health() { return health_; }
     const Health& health() const { return health_; }
 
+
     // Master volume and mute: the driver's volume control (volume keys, macOS' slider), applied after the chain.
     // The value lives in the driver; reading comes from the shared block, writing goes through the HAL so every
     // client (and the volume keys' on-screen display) sees the same thing. Message thread for the setters.
@@ -190,6 +191,7 @@ public:
     // The estimate for the running device: what start() used when nothing was learnt, and the base for the tuner.
     uint32_t estimatedSafety() const { return estimate_; }
     uint32_t tunerBound() const { return tunerBound_; }   // the most the auto-tuner may ask for on this device
+    uint32_t tunerFloor() const { return tunerFloor_; }   // the least it may cut to
     uint32_t driverSafety() const { auto* b = link_.block(); return b ? b->appliedSafety.load() : 0; }
     uint32_t requestedDriverSafety() const { auto* b = link_.block(); return b ? b->requestedSafety.load() : 0; }
     void requestDriverSafety(uint32_t frames) { if (auto* b = link_.block()) b->requestedSafety.store(frames, std::memory_order_release); }
@@ -328,7 +330,7 @@ private:
     std::atomic<bool> copyHere_{true};
     float masterGain_ = 1.f;
     AudioObjectID linkedDriver_ = kAudioObjectUnknown;   // driver device the shared block was handed to
-    uint32_t learntSafety_ = 0, estimate_ = 0, tunerBound_ = 0;   // audio thread: current gain, ramped towards the driver's
+    uint32_t learntSafety_ = 0, estimate_ = 0, tunerBound_ = 0, tunerFloor_ = latency::kMinSafety;   // audio thread: current gain, ramped towards the driver's
     bool setControl(AudioClassID cls, AudioObjectPropertySelector sel, const void* data, UInt32 size);   // the copy's device is the main one: it goes out of a pair of this IOProc
     std::vector<AppRoute> appRoutes_;   // message thread; re-sent to every new driver block
     std::atomic<double> edgeHz_[4] = {{kMonitorEdges[0]}, {kMonitorEdges[1]}, {kMonitorEdges[2]}, {kMonitorEdges[3]}};

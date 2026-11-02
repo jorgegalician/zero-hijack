@@ -84,6 +84,18 @@ constexpr uint32_t tunerBound(uint32_t estimate, uint32_t buffer, uint32_t trans
     return estimate + headroom;
 }
 
+// The lowest offset the tuner may cut to. Every restart of the driver's IO (a resume, a safety change, a client joining)
+// gives it a new phase against the device's IO, which moves the margin by hundreds of frames, so a cut to what the
+// margin shows now can be late after the next restart. Wireless outputs carry 100 ms or more of their own latency: they
+// keep the formula, which holds for the smallest client at any phase. Other devices trim to the margin.
+constexpr uint32_t tunerFloor(uint32_t buffer, uint32_t transportType) {
+    switch (kindOf(transportType)) {
+    case Kind::Bluetooth:
+    case Kind::AirPlay: return safetyFor(buffer);
+    default: return kMinSafety;
+    }
+}
+
 // Frames the driver adds to what playing straight into the interface costs.
 constexpr uint32_t addedFrames(uint32_t driverSafety, uint32_t deviceSafety, uint32_t readDelay) {
     const uint32_t base = deviceSafety ? deviceSafety : kInterfaceSafetyFallback;
@@ -105,6 +117,7 @@ public:
         uint32_t applied = 0;          // offset the driver declares now
         uint32_t requested = 0;        // offset last asked for
         uint32_t bound = 0;            // never request more than this
+        uint32_t floor = kMinSafety;   // never cut below this
     };
     struct Decision {
         std::optional<uint32_t> request;   // ask the driver for this offset
@@ -131,8 +144,12 @@ public:
             bad_ = 0;
             if (++slack_ >= 12 && hold_ == 0) {
                 const uint32_t cut = uint32_t(in.margin - kGuard - 40);
-                d.request = std::max<uint32_t>(kMinSafety, in.applied > cut ? in.applied - cut : kMinSafety);
-                quiet_ = slack_ = 0;
+                const uint32_t target = std::max(in.floor, in.applied > cut ? in.applied - cut : in.floor);
+                if (target < in.applied) {
+                    d.request = target;
+                    quiet_ = 0;
+                }
+                slack_ = 0;
             }
         } else {
             bad_ = slack_ = 0;

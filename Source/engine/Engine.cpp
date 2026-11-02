@@ -730,7 +730,8 @@ Error Engine::start() {
         const uint32_t buffer = info.bufferFrames ? info.bufferFrames : 64;
         estimate_ = latency::startEstimate(buffer, info.safetyOffset, info.transport);
         tunerBound_ = latency::tunerBound(estimate_, buffer, info.transport);
-        requestDriverSafety(learntSafety_ ? learntSafety_ : estimate_);
+        tunerFloor_ = latency::tunerFloor(buffer, info.transport);
+        requestDriverSafety(learntSafety_ ? std::max(learntSafety_, tunerFloor_) : estimate_);
     }
     // The driver's clock is slaved to the interface's: if it cannot run at the interface's rate the audio would play at
     // the wrong pitch, so refuse to start instead (a headset that dropped to 16 kHz for its microphone is the usual case).

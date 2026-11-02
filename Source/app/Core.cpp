@@ -501,6 +501,7 @@ void Core::timerCallback() {
         in.applied = engine_.driverSafety();
         in.requested = engine_.requestedDriverSafety();
         in.bound = engine_.tunerBound() ? engine_.tunerBound() : engine::latency::tunerBound(engine_.estimatedSafety(), buffer, engine_.deviceInfo().transport);
+        in.floor = engine_.tunerFloor();
         const auto d = tuner_.tick(in);
         if (d.request) {
             os_log(appLog(), "driver safety %u -> %u (margin %lld)", in.applied, *d.request, (long long) margin);
