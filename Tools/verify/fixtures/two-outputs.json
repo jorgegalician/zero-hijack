@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "onboarded": true,
+  "deviceUID": "${OUTPUT_UID}",
+  "deviceName": "${OUTPUT_NAME}",
+  "fallbackUID": "${OUTPUT_UID}",
+  "fallbackName": "${OUTPUT_NAME}",
+  "mainOut": 0,
+  "takeDefault": false,
+  "followSystemOutput": false,
+  "updateCheck": false,
+  "lastUpdateCheck": "0",
+  "mainGainDb": -30.0,
+  "volumeKeysRetired": true,
+  "ui": {
+    "language": 2,
+    "lufs": true
+  },
+  "apps": [],
+  "slots": [],
+  "outputs": [
+    {
+      "name": "Phones",
+      "pair": 2,
+      "gainDb": -12.0,
+      "muted": false
+    }
+  ],
+  "inputs": []
+}

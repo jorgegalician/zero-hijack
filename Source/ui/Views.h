@@ -160,7 +160,7 @@ private:
     juce::Rectangle<int> scenePicker, bypassButton, settingsButton, matrixButton, addInput, addOutput;
     int dragStrip = -1;
     int open = -1;   // strip whose drawer is open
-    juce::Rectangle<int> backToFull, drawerLatency, drawerFader, volumeKeys, routeHelp, toMicRow, toMixRow, drawerTitle, footerHit, dropoutsHit, drawerReadout;
+    juce::Rectangle<int> backToFull, drawerLatency, drawerFader, routeHelp, toMicRow, toMixRow, drawerTitle, footerHit, dropoutsHit, drawerReadout;
     juce::String footerRateBuffer, footerDropouts;   // the footer text as last painted, for the accessibility layer
     juce::Rectangle<int> sourceHit;   // the Source dropdown in the input drawer
     std::vector<std::pair<juce::String, juce::Rectangle<int>>> routeFaders, routeConnects;
@@ -174,7 +174,7 @@ private:
     int hoveredLatency = -2;   // strip index whose latency is under the pointer; -2 none
     int hoveredSlot = 0;       // plug-in row under the pointer; 0 is none. Preview paints Pro-L 2 until the pointer moves
     int latencyAt(juce::Point<int>) const;   // the Altered banner's way out
-    juce::Rectangle<int> drawerClose, drawerMute, drawerBypass, drawerAdd, drawerRemove;
+    juce::Rectangle<int> drawerClose, drawerMute, drawerBypass, drawerKeys, drawerAdd, drawerRemove;
     struct ListenHit { juce::String name, label; juce::Rectangle<int> r; bool on = false; };
     std::vector<ListenHit> listenHits;   // the Listen segments as last painted
     std::vector<std::pair<int, juce::Rectangle<int>>> drawerChecks, drawerNames, drawerMore;   // slot id → check / name / ⋯
@@ -190,10 +190,10 @@ private:
     juce::String dragApp;                                           // the app whose row fader is being dragged     // app key → chevron / its "+ Add plug-in"   // slot id → check mark / name
     std::map<juce::String, app::AppPeak> appLevels;                 // linear left and right peak per app, sampled on the timer
     void stereoBars(juce::Graphics&, juce::Rectangle<int> area, float left, float right) const;   // two thin horizontal meters, L over R
-    uint32_t lastMasterMs = 0;
     bool removable(const Strip&) const;
     bool renamable(const Strip&) const;
-    bool keysOn(const Strip&) const;
+    static bool takesVolumeKeys(const Strip&);
+    void toggleVolumeKeys(const Strip&);
     void zeroStrip(Strip&);
     void beginRename(int strip);
     void armRename(int strip);

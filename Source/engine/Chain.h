@@ -106,7 +106,6 @@ struct OutputPath {
     std::shared_ptr<std::atomic<float>> gain;        // linear, after the chain
     std::shared_ptr<std::atomic<float>> fromSystem;  // linear amount of system sound this pair receives (1 = 0 dB)
     bool muted = false;
-    bool volumeKeys = false;      // the Mac volume keys (and their mute) move this pair instead of the main one
     bool bypass = false;           // this path's chain skipped (with its latency)
     // Set when the pair is on another device: the path goes out through it (resampled, its own clock) instead of a pair
     // of the interface. Opened on the message thread by Engine::openSideOutput.
@@ -132,8 +131,7 @@ struct InputPath {
 
 struct Chain {
     bool mainBypass = false, appsBypass = false;   // the main output's chain / every app chain skipped
-    bool mainHasVolumeKeys = true;                 // false: an OutputPath::volumeKeys pair has them, and the main pair uses mainGain
-    bool mainMuted = false;                        // the main pair's own mute, while the volume keys sit on another output
+    bool mainMuted = false;
     std::vector<SlotPtr> slots;
     std::vector<std::vector<SlotPtr>> lanes;
     std::vector<SlotPtr> system;                   // the System input's chain: on the app mix, before it goes to any output

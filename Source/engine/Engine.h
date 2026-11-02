@@ -59,7 +59,7 @@ struct Meters {
     std::atomic<float> lufsIn{-200.f}, lufsOut{-200.f};            // windowed loudness (3 s by default), -200 = silence
     std::atomic<uint64_t> lufsAsked{0};                            // host time of the last askLoudness(); the meters sleep without it
     void askLoudness() { lufsAsked.store(mach_absolute_time(), std::memory_order_relaxed); }
-    std::atomic<float> panelOut{0.f}, iconL{0.f}, iconR{0.f};                              // same output peak, read separately by the menu-bar panel
+    std::atomic<float> iconL{0.f}, iconR{0.f};                                             // same output peak, read separately by the menu-bar icon
 };
 
 struct Health {
@@ -157,16 +157,6 @@ public:
     bool masterMuted() const;
     void setMasterVolume(float scalar);
     void setMasterMuted(bool muted);
-    // When the output device has a volume of its own (AirPods, speakers, HDMI...) the slider IS that volume: it can go
-    // up as well as down, and the device's buttons move it. The driver's control is kept equal to it (so the volume keys
-    // and macOS' slider keep working) and no digital gain is applied. Devices without one (most interfaces) keep the
-    // digital volume, which can only attenuate.
-    bool masterIsHardware() const { return hwMode_.load(std::memory_order_relaxed); }
-    // Message thread, a few times a second: follows the device's buttons and the volume keys. `policy`: 0 automatic (the
-    // device's own volume where it is trustworthy), 1 always the device's, 2 digital only.
-    void syncVolume(int policy);
-    // Which pair of this interface the volume keys move. -1 keeps them on the listening pair. Message thread.
-    void setVolumeKeysPair(int pair);
 
     // Global bypass: every plugin is skipped (with its latency) without touching which ones are active. Any thread.
     void setBypass(bool on) { bypass_.store(on, std::memory_order_relaxed); }
@@ -208,9 +198,6 @@ public:
     void restoreDefaultOutput();
 
     AudioObjectID driverDevice() const;
-    float masterVolumeFromDriver() const;
-    bool deviceLevel(float& v) const;
-    void setDeviceLevel(float v);
 
     // Every output device the system has right now, except Zero Hijack's own.
     static std::vector<OutputDevice> outputDevices();
@@ -272,15 +259,6 @@ private:
     Config config_;
     DeviceInfo info_;
     AudioObjectID device_ = kAudioObjectUnknown;
-    // Volume sync (message thread), see syncVolume().
-    enum class VolKind { None, Main, Channels };
-    AudioObjectID volDevice_ = kAudioObjectUnknown;
-    VolKind volKind_ = VolKind::None;
-    AudioObjectPropertyElement volElem_ = 0;
-    int volPolicy_ = -1, volPair_ = -1;
-    float lastDriverVol_ = -1.f, lastDeviceVol_ = -1.f;
-    std::atomic<bool> hwMode_{false};
-    std::atomic<float> hwVolume_{1.f};
     AudioDeviceIOProcID proc_ = nullptr;
     std::vector<OutBuf> outMap_;
     bool mono_ = false;                 // the output has a single channel: the mix goes out as mono
@@ -293,9 +271,6 @@ private:
 
     // Config mirrored for the audio thread.
     std::atomic<int> mainOut_{0}, analyzerOut_{4};
-    std::atomic<int> keysPair_{-1};          // -1: volume keys follow mainOut_. Else that pair of this interface.
-    std::atomic<uint32_t> keysGen_{0};       // bumped when the keys move to another strip, so the ramp starts clean
-    uint32_t appliedKeysGen_ = 0;            // audio thread: the keysGen_ already snapped
     std::atomic<bool> analyzerOn_{true};
     std::atomic<uint32_t> readDelay_{0};
     std::atomic<int> loudBlocks_{30};
@@ -336,7 +311,6 @@ private:
     SideOutput side_;
     std::atomic<bool> sideOn_{false};
     std::atomic<bool> copyHere_{true};
-    float masterGain_ = 1.f;
     AudioObjectID linkedDriver_ = kAudioObjectUnknown;   // driver device the shared block was handed to
     uint32_t learntSafety_ = 0, estimate_ = 0, tunerBound_ = 0, tunerFloor_ = latency::kMinSafety;   // audio thread: current gain, ramped towards the driver's
     bool setControl(AudioClassID cls, AudioObjectPropertySelector sel, const void* data, UInt32 size);   // the copy's device is the main one: it goes out of a pair of this IOProc

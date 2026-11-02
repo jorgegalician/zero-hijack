@@ -4,7 +4,6 @@
 #include <cmath>
 
 #include "platform/Platform.h"
-#include "ui/MasterVolume.h"
 
 namespace zh::ui {
 

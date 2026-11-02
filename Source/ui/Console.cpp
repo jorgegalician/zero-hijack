@@ -40,9 +40,13 @@ bool splitRoute(const String& key, String& input, String& dest) {
     dest = rest.substring(tab + 1);
     return true;
 }
-void pushMaster(app::Core& core, float db) {
-    const float d = std::min(0.f, db);
-    core.setMasterVolume(d <= -64.f ? 0.f : std::pow((d + 64.f) / 64.f, 2.f));
+// The volume-keys glyph: a small keyboard, outlined, in `r`'s centre.
+void keyboardGlyph(Graphics& g, juce::Rectangle<float> r, juce::Colour c) {
+    const auto k = r.withSizeKeepingCentre(13.f, 9.f);
+    g.setColour(c);
+    g.drawRoundedRectangle(k.reduced(0.6f), 1.8f, 1.2f);
+    for (int i = 0; i < 4; ++i) g.fillRect(k.getX() + 2.5f + 2.3f * float(i), k.getY() + 2.6f, 1.2f, 1.2f);
+    g.fillRect(k.getX() + 4.f, k.getBottom() - 3.4f, k.getWidth() - 8.f, 1.2f);
 }
 
 void dots(Graphics& g, int x, int y, int w, juce::Colour c) {
@@ -128,9 +132,10 @@ struct ConsoleView::Strip {
     bool mono = true;
     bool muted = false, altered = false, hasFader = true, showLufs = true, listenKey = false, bypassed = false;
     std::optional<float> ownLevel;   // the fader is the device's own volume (0..1), shown in %
+    bool volumeKeys = false;         // the Mac volume keys move this strip (one strip at most)
     juce::Rectangle<int> lampHit;   // the state lamp: a click mutes the strip
     // Hit areas from the last paint.
-    juce::Rectangle<int> header, fader, keyM, keyB, keyL, latency, routeHit, chainHit, readout;
+    juce::Rectangle<int> header, fader, keyM, keyB, keyK, latency, routeHit, chainHit, readout;
     std::vector<std::pair<int, juce::Rectangle<int>>> checks;   // slot id → its check mark
     std::vector<std::pair<int, juce::Rectangle<int>>> names;    // slot id → the row's name: a click opens the plug-in
     int latencyParts = 7;   // what the latency card lists for this strip: 1 driver, 2 buffer, 4 the output device
@@ -189,8 +194,7 @@ void ConsoleView::applyLevel(Strip& s, float level) {
 
 void ConsoleView::applyVolume(Strip& s, float db) {
     s.volumeDb = db;
-    if (keysOn(s)) pushMaster(core, s.volumeDb);
-    else if (s.kind == Strip::Main) core.setMainGainDb(s.volumeDb);
+    if (s.kind == Strip::Main) core.setMainGainDb(s.volumeDb);
     else if (s.kind == Strip::Output && s.key != "zh-mic") core.setOutputGainDb(s.name, s.volumeDb);
     else if (s.kind == Strip::Input) core.setInputGainDb(s.name, s.volumeDb);
     repaint();
@@ -263,6 +267,7 @@ void ConsoleView::collectA11y(std::vector<A11ySpec>& out) {
         add(tr("a11y_open") + " " + who, 0, s.header);
         add(tr("mute_3d6a") + " " + who, 1, s.keyM, s.muted);
         add(tr("bypass_0a5c") + " " + who, 1, s.keyB, s.bypassed);
+        add(tr("volume_keys_9b2d") + " " + who, 1, s.keyK, s.volumeKeys);
         if (open < 0) {
             add(who + ": " + s.route, 0, s.routeHit);
             add(who + ": " + s.chain, 0, s.chainHit);
@@ -422,6 +427,7 @@ void ConsoleView::collectA11y(std::vector<A11ySpec>& out) {
         }
         add(tr("mute_3d6a"), 1, drawerMute, strips[size_t(open)].muted);
         add(tr("bypass_0a5c"), 1, drawerBypass, strips[size_t(open)].bypassed);
+        add(tr("volume_keys_9b2d"), 1, drawerKeys, strips[size_t(open)].volumeKeys);
         add(strips[size_t(open)].kind == Strip::Output ? tr("remove_output_4c8e") : tr("remove_input_2b5d"), 0, drawerRemove);
         add(tr("add_plug_in_a669"), 0, drawerAdd);
         add(tr("source_8e57"), 0, sourceHit);
@@ -675,7 +681,7 @@ void ConsoleView::rebuild() {
         s.kind = Strip::Main;
         const String pair = String(core.engineConfig().mainOut + 1) + "/" + String(core.engineConfig().mainOut + 2);
         s.name = core.isPreview() ? String("Monitors A") : core.mainStripName();
-        const bool keys = app::Core::kVolumeKeysEnabled && keysWho.isEmpty();
+        s.volumeKeys = keysWho == "main";
         s.routeLabel = tr("from_5a3c");
         s.routeValue = tr("system_5f1a");
         s.route = s.routeLabel + " " + s.routeValue;
@@ -683,15 +689,13 @@ void ConsoleView::rebuild() {
         s.slots = core.slots();
         s.chain = core.currentChain().isNotEmpty() ? core.currentChain() : (s.slots.empty() ? tr("no_chain_41c2") : tr("unsaved_chain_5a90"));
         s.latencyMs = ms(base + core.totalLatencySamples());
-        s.volumeDb = keys ? app::Core::volumeDb(core.masterVolume()) : core.mainGainDb();
-        if (!keys) s.ownLevel = core.ownVolume({});
-        s.muted = keys ? core.masterMuted() : core.mainOwnMuted();
+        s.volumeDb = core.mainGainDb();
+        s.ownLevel = core.ownVolume({});
+        s.muted = core.mainOwnMuted();
         s.altered = core.monitorChannel().isNotEmpty() || core.monitorBand().isNotEmpty();
         s.listenKey = true;
         s.drawerLabel = tr("output_2f6b") + u8(" · ") + devFull + ", " + pair;
-        String tail = "Out " + pair;
-        if (keys) tail += u8(" · ") + tr("vol_keys_6e21");
-        finishDevice(s, devFull, tail);
+        finishDevice(s, devFull, "Out " + pair);
         next.push_back(std::move(s));
     }
     for (auto& o : core.outputPaths()) {
@@ -700,10 +704,9 @@ void ConsoleView::rebuild() {
         s.name = o.name;
         const String pair = String(o.pair + 1) + "/" + String(o.pair + 2);
         const String who = fullDevice(o.deviceUID);
-        const bool keys = keysWho == o.name;
+        s.volumeKeys = keysWho == o.name;
         String tail = "Out " + pair;
         if (!o.live) tail += u8(" · ") + tr("absent_77e0");
-        if (keys) tail += u8(" · ") + tr("vol_keys_6e21");
         s.routeLabel = tr("from_5a3c");
         s.routeValue = tr("system_5f1a");
         s.route = s.routeLabel + " " + s.routeValue;
@@ -716,9 +719,9 @@ void ConsoleView::rebuild() {
             for (auto& v : s.slots) if (v.active) pluginLat += v.latency;
         }
         s.latencyMs = ms(base + pluginLat);
-        s.volumeDb = keys ? app::Core::volumeDb(core.masterVolume()) : o.gainDb;
-        if (!keys) s.ownLevel = core.ownVolume(o.name);
-        s.muted = keys ? core.masterMuted() : o.muted;
+        s.volumeDb = o.gainDb;
+        s.ownLevel = core.ownVolume(o.name);
+        s.muted = o.muted;
         s.listenKey = true;
         s.drawerLabel = tr("output_2f6b") + u8(" · ") + who + ", " + pair;
         finishDevice(s, who, tail);
@@ -1324,8 +1327,10 @@ void ConsoleView::paintStrip(Graphics& g, Strip& s, juce::Rectangle<int> r) {
         g.setColour(ctlEdge.interpolatedWith(ctlEdge.brighter(0.25f), h).interpolatedWith(on, m));
         g.drawRoundedRectangle(k.toFloat().reduced(0.5f), 4.f, 1.f);
         g.setFont(fonts::mono(11.f, 500));
-        g.setColour(dim.interpolatedWith(text, h).interpolatedWith(onText, m));
-        g.drawText(t, k, juce::Justification::centred);
+        const auto ink = dim.interpolatedWith(text, h).interpolatedWith(onText, m);
+        g.setColour(ink);
+        if (t) g.drawText(t, k, juce::Justification::centred);
+        else keyboardGlyph(g, k.toFloat(), ink);
     };
     const int kw = 26;
     s.keyM = keys.removeFromLeft(kw);
@@ -1333,7 +1338,12 @@ void ConsoleView::paintStrip(Graphics& g, Strip& s, juce::Rectangle<int> r) {
     keys.removeFromLeft(4);
     s.keyB = keys.removeFromLeft(kw);
     key(s.keyB, "B", bypassed, bypass, onBypass);
-    s.keyL = {};   // no listen key on the console: isolated listening lives in the drawer
+    s.keyK = {};
+    if (takesVolumeKeys(s)) {
+        keys.removeFromLeft(4);
+        s.keyK = keys.removeFromLeft(kw);
+        key(s.keyK, nullptr, s.volumeKeys, accent, onAccent);
+    }
 }
 
 void ConsoleView::paintFooter(Graphics& g, juce::Rectangle<int> r) {
@@ -1431,14 +1441,21 @@ void ConsoleView::paintCompact(Graphics& g, Strip& s, juce::Rectangle<int> r, bo
         g.setColour(ctlEdge.interpolatedWith(ctlEdge.brighter(0.25f), h).interpolatedWith(on, m));
         g.drawRoundedRectangle(k.toFloat().reduced(0.5f), 4.f, 1.f);
         g.setFont(fonts::mono(10.f, 500));
-        g.setColour(dim.interpolatedWith(text, h).interpolatedWith(onText, m));
-        g.drawText(t, k, juce::Justification::centred);
+        const auto ink = dim.interpolatedWith(text, h).interpolatedWith(onText, m);
+        g.setColour(ink);
+        if (t) g.drawText(t, k, juce::Justification::centred);
+        else keyboardGlyph(g, k.toFloat(), ink);
     };
     const int kw = 24;
     s.keyM = keys.removeFromLeft(kw); key(s.keyM, "M", s.muted, text, bg);
     keys.removeFromLeft(4);
     s.keyB = keys.removeFromLeft(kw); key(s.keyB, "B", s.bypassed, bypass, onBypass);
-    s.keyL = {};
+    s.keyK = {};
+    if (takesVolumeKeys(s)) {
+        keys.removeFromLeft(4);
+        s.keyK = keys.removeFromLeft(kw);
+        key(s.keyK, nullptr, s.volumeKeys, accent, onAccent);
+    }
     s.fader = {};
     s.checks.clear();
     s.names.clear();
@@ -1519,7 +1536,7 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
     // Mute and Bypass, outlined.
     {
         auto row = area.removeFromTop(44).withHeight(28);
-        auto button = [&](juce::Rectangle<int> b, const String& t, bool lit, juce::Colour on, juce::Colour onText, bool square) {
+        auto button = [&](juce::Rectangle<int> b, const String& t, bool lit, juce::Colour on, juce::Colour onText, bool square, bool glyph = false) {
             const float h = hv(b), m = an(tweenKey('d', b), lit, 150.f, 110.f);
             g.setColour(control.withAlpha(h * (1.f - m)));
             g.fillRoundedRectangle(b.toFloat(), 4.f);
@@ -1534,6 +1551,10 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
                 g.drawRect(sq.toFloat(), 1.5f);
                 inn = inn.withTrimmedRight(4);
             }
+            if (glyph) {
+                keyboardGlyph(g, inn.removeFromLeft(30).withTrimmedLeft(8).toFloat(), lit ? onText : dim);
+                inn = inn.withTrimmedRight(6);
+            }
             g.setFont(fonts::sans(13.f, 500));
             g.setColour(lit ? onText : text);
             g.drawText(t, inn, juce::Justification::centred);
@@ -1546,6 +1567,13 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
         row.removeFromLeft(8);
         drawerBypass = row.removeFromLeft(textWidth(g.getCurrentFont(), bt) + 20);
         button(drawerBypass, bt, bypassed, bypass, onBypass, false);
+        drawerKeys = {};
+        if (takesVolumeKeys(s)) {
+            const String kt = tr("volume_keys_9b2d");
+            row.removeFromLeft(8);
+            drawerKeys = row.removeFromLeft(textWidth(g.getCurrentFont(), kt) + 20 + 24);
+            button(drawerKeys, kt, s.volumeKeys, accent, onAccent, false, true);
+        }
         drawerRemove = {};
         if (removable(s)) {
             row.removeFromLeft(16);
@@ -2000,12 +2028,10 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
         const int x = section(g, area, tr("to_8f3a"), h, kScaleRoom);
         sendGrid(sends, x, area.getY() - h + kScaleRoom + 12);
     }
-    // Out: the meters across the section, then the volume under them on the same width, its number with a small unit. The toggle
-    // comes before its words.
-    drawerFader = volumeKeys = {};
+    // Out: the meters across the section, then the volume under them on the same width, its number with a small unit.
+    drawerFader = {};
     if (s.kind == Strip::Main || s.kind == Strip::Output) {
-        const bool keysRow = app::Core::kVolumeKeysEnabled && s.key != "zh-mic";
-        const int h = 180 + (keysRow ? 34 : 0);
+        const int h = 180;
         const int x = section(g, area, tr("out_4b19"), h);
         auto block = juce::Rectangle<int>(x, area.getY() - h + 16, area.getRight() - x, h - 28);
         int y = block.getY();
@@ -2086,19 +2112,6 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
         hFader(g, drawerFader, faderPos(s), text, kSendLaw, !s.ownLevel);
         const auto volNum = juce::Rectangle<int>(drawerFader.getRight() + 10, y - 9, 144, 32);
         volumeField(s, drawVolume(g, s, volNum, 24.f, 12.f, false).expanded(4, 0), 20.f);
-        if (keysRow) {
-            const bool on = keysOn(s);
-            auto pill = juce::Rectangle<int>(block.getX() + 26, y + 34, 28, 16);
-            g.setColour(on ? accent : line);
-            g.fillRoundedRectangle(pill.toFloat(), 8.f);
-            g.setColour(on ? onAccent : dim);
-            g.fillEllipse(juce::Rectangle<float>(float(on ? pill.getRight() - 14 : pill.getX() + 2), float(pill.getY() + 2), 12.f, 12.f));
-            g.setFont(fonts::sans(13.f));
-            g.setColour(dim);
-            auto label = juce::Rectangle<int>(pill.getRight() + 10, pill.getY() - 2, std::max(0, meterW - 38), 20);
-            g.drawFittedText(tr("mac_volume_keys_control_this_1d6c"), label, juce::Justification::centredLeft, 1, 0.85f);
-            volumeKeys = pill.getUnion(label);
-        }
     }
     // Listen: two groups. The selected segment is filled; a non-default choice is pink.
     if (s.listenKey) {
@@ -2368,7 +2381,7 @@ void ConsoleView::paintMiniStrip(Graphics& g, Strip& s, juce::Rectangle<int> r, 
     g.setFont(fonts::sans(11.f, 600));
     g.setColour(s.muted ? bg : dim);
     g.drawText("M", s.keyM, juce::Justification::centred);
-    s.keyB = s.keyL = {};
+    s.keyB = s.keyK = {};
     const auto volR = c.removeFromBottom(22);
     if (s.hasFader) volumeField(s, drawVolume(g, s, volR, 14.f, 10.f, true).expanded(3, 0), 13.f);
     // Meter (two thin bars) and fader.
@@ -2585,12 +2598,7 @@ void ConsoleView::mouseDown(const juce::MouseEvent& e) {
     if (open >= 0 && size_t(open) < strips.size()) {
         auto& s = strips[size_t(open)];
         if (p.y >= stripsArea().getY() + kCompactH && drawerTitle.contains(p)) { beginRename(open); return; }
-        if (volumeKeys.contains(p)) {
-            if (s.kind == Strip::Main || keysOn(s)) core.setVolumeKeysTarget({});
-            else core.setVolumeKeysTarget(s.name);
-            rebuild();
-            return;
-        }
+        if (!mini && drawerKeys.contains(p)) { toggleVolumeKeys(s); return; }
         if (drawerRemove.contains(p)) {
             if (s.kind == Strip::Output) core.removeOutputPath(s.name);
             else if (s.kind == Strip::Input) core.removeInputPath(s.name);
@@ -2701,6 +2709,7 @@ void ConsoleView::mouseDown(const juce::MouseEvent& e) {
         if (open < 0 && !mini && s.chainHit.contains(p)) { showChainMenu(int(i), s.chainHit); return; }
         if (s.keyM.contains(p)) { toggleMute(s); return; }
         if (s.keyB.contains(p)) { core.setEndpointBypassed(s.key, !core.endpointBypassed(s.key)); rebuild(); return; }
+        if (s.keyK.contains(p)) { toggleVolumeKeys(s); return; }
         if (open < 0 && !mini && s.readout.contains(p)) { resetMeasurements(s); return; }
         if (s.lampHit.contains(p)) { toggleMute(s); return; }
         if (s.header.contains(p)) { openDrawer(open == int(i) ? -1 : int(i)); if (onOpen) onOpen(int(i)); return; }
@@ -2761,15 +2770,7 @@ void ConsoleView::mouseDrag(const juce::MouseEvent& e) {
     const float pos = dragDrawerFader ? float(e.getPosition().x - drawerFader.getX()) / float(std::max(1, drawerFader.getWidth()))
                                       : 1.f - float(e.getPosition().y - s.fader.getY()) / float(std::max(1, s.fader.getHeight()));
     if (s.ownLevel) { applyLevel(s, pos); return; }
-    s.volumeDb = snapUnity(kSendLaw.db(juce::jlimit(0.f, 1.f, pos)), e.mods);
-    if (keysOn(s)) {
-        // The device's volume control is slow. Paint every move and push it a few times a second.
-        const auto now = juce::Time::getMillisecondCounter();
-        if (now - lastMasterMs >= 16) { lastMasterMs = now; pushMaster(core, s.volumeDb); }
-        repaint();
-    } else {
-        applyVolume(s, s.volumeDb);
-    }
+    applyVolume(s, snapUnity(kSendLaw.db(juce::jlimit(0.f, 1.f, pos)), e.mods));
 }
 
 void ConsoleView::mouseUp(const juce::MouseEvent& e) {
@@ -2792,8 +2793,6 @@ void ConsoleView::mouseUp(const juce::MouseEvent& e) {
         dragWidth = false;
         widthStrip = -1;
     }
-    if (dragStrip >= 0 && size_t(dragStrip) < strips.size() && keysOn(strips[size_t(dragStrip)]))
-        pushMaster(core, strips[size_t(dragStrip)].volumeDb);
     const bool was = dragStrip >= 0 || dragApp.isNotEmpty() || dragRoute.isNotEmpty();
     dragStrip = -1;
     dragDrawerFader = false;
@@ -2805,8 +2804,7 @@ void ConsoleView::mouseUp(const juce::MouseEvent& e) {
 
 void ConsoleView::zeroStrip(Strip& s) {
     if (s.ownLevel) return;   // the device's own volume has no unity: a reset would mean full volume
-    if (keysOn(s)) pushMaster(core, 0.f);
-    else if (s.kind == Strip::Main) core.setMainGainDb(0.f);
+    if (s.kind == Strip::Main) core.setMainGainDb(0.f);
     else if (s.kind == Strip::Output && s.key != "zh-mic") core.setOutputGainDb(s.name, 0.f);
     else if (s.kind == Strip::Input) core.setInputGainDb(s.name, 0.f);
     else return;
@@ -2826,12 +2824,11 @@ bool ConsoleView::renamable(const Strip& s) const {
     return s.kind == Strip::Input || s.kind == Strip::Main || s.kind == Strip::Output;
 }
 
-bool ConsoleView::keysOn(const Strip& s) const {
-    if (!app::Core::kVolumeKeysEnabled) return false;
-    const auto who = core.volumeKeysTarget();
-    if (s.kind == Strip::Main) return who.isEmpty();
-    if (s.kind == Strip::Output && s.key != "zh-mic") return who == s.name;
-    return false;
+bool ConsoleView::takesVolumeKeys(const Strip& s) { return s.kind == Strip::Main || (s.kind == Strip::Output && s.key != "zh-mic"); }
+
+void ConsoleView::toggleVolumeKeys(const Strip& s) {
+    core.setVolumeKeysTarget(s.volumeKeys ? String() : s.kind == Strip::Main ? String("main") : s.name);
+    rebuild();
 }
 
 void ConsoleView::beginRename(int strip) {
@@ -2928,7 +2925,7 @@ void ConsoleView::growWindowFor(int stripsTotal) {
 
 // Everything a click does, so the pointer says so before the click.
 bool ConsoleView::clickableAt(juce::Point<int> p) const {
-    for (auto* r : {&bypassButton, &settingsButton, &matrixButton, &scenePicker, &addInput, &addOutput, &drawerMute, &drawerBypass, &drawerRemove,
+    for (auto* r : {&bypassButton, &settingsButton, &matrixButton, &scenePicker, &addInput, &addOutput, &drawerMute, &drawerBypass, &drawerKeys, &drawerRemove,
                     &drawerAdd, &drawerClose, &sourceHit, &backToFull})
         if (r->contains(p)) return true;
     for (auto& [k, r] : routeConnects) if (r.contains(p)) return true;
@@ -2940,7 +2937,7 @@ bool ConsoleView::clickableAt(juce::Point<int> p) const {
     for (auto& [id, r] : drawerChecks) if (r.contains(p)) return true;
     for (auto& [id, r] : drawerMore) if (r.contains(p)) return true;
     for (auto& s : strips) {
-        for (auto* r : {&s.keyM, &s.keyB, &s.latency, &s.add})
+        for (auto* r : {&s.keyM, &s.keyB, &s.keyK, &s.latency, &s.add})
             if (r->contains(p)) return true;
         if (!mini && open < 0 && (s.routeHit.contains(p) || s.chainHit.contains(p))) return true;
         if (!mini && open >= 0 && s.chainHit.contains(p)) return true;
@@ -2998,8 +2995,7 @@ void ConsoleView::mouseExit(const juce::MouseEvent&) {
 }
 
 void ConsoleView::toggleMute(Strip& s) {
-    if (keysOn(s)) core.setMasterMuted(!s.muted);
-    else if (s.kind == Strip::Main) core.setMainOwnMuted(!s.muted);
+    if (s.kind == Strip::Main) core.setMainOwnMuted(!s.muted);
     else if (s.kind == Strip::Output) {
         for (auto& o : core.outputPaths())
             if (o.name == s.name) core.setOutputPath(o.name, o.pair, o.gainDb, !o.muted);

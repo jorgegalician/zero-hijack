@@ -170,11 +170,11 @@ public:
     // The listening pair's name. Empty stored name shows "Output 1/2" (the pair in use). Preview keeps its own label.
     juce::String mainStripName() const;
     void setMainName(const juce::String& name);   // empty restores the default
-    // "" is the listening pair. Otherwise the output whose fader the Mac volume keys move.
+    // The one strip the Mac volume keys move: "" none, "main" the listening pair, else an output's name.
     juce::String volumeKeysTarget() const;
-    void setVolumeKeysTarget(const juce::String& outputName);   // "" or "main" gives them back to the listening pair
+    void setVolumeKeysTarget(const juce::String& target);
     float mainGainDb() const;
-    void setMainGainDb(float gainDb);   // the listening pair's own fader, while the keys sit on another output
+    void setMainGainDb(float gainDb);   // the listening pair's own fader
     bool mainOwnMuted() const;
     void setMainOwnMuted(bool muted);
     void setInputChannel(const juce::String& name, int channel, bool mono);
@@ -206,37 +206,19 @@ public:
     juce::String monitorChannel() const;            // "" when stereo
     juce::String monitorBand() const;               // "" when full range
 
-    // The Mac volume keys (the driver's volume control) used to drive the listening pair, or one chosen output. Switched off for
-    // now: every strip has only its own fader, the system volume controls nothing, and the device's own level is left alone.
-    // Turning this on brings back the old behaviour (the keys target, the drawer toggle, the device-volume option).
-    static constexpr bool kVolumeKeysEnabled = false;
+    // Message thread, every tick: the system volume (the driver's volume control, which the keys and macOS' slider move) and
+    // the target strip's volume and mute are kept equal, whichever side moved. The driver's volume is never applied to audio.
+    void syncVolumeKeys();
     void adoptOwnVolumes();    // a strip whose device has its own volume hands its digital gain to it, never louder
     void retireVolumeKeys();   // once: the volume the keys had set becomes the strip's own level, and the system volume goes back to unity
 
-    // ---- master volume: the driver's volume control (the volume keys), applied after the chain. Message thread.
+    // ---- the driver's volume control (the volume keys). Message thread.
     float masterVolume() const { return preview_ ? 0.72f : engine_.masterVolume(); }   // 0..1
     bool masterMuted() const { return !preview_ && engine_.masterMuted(); }
     void setMasterVolume(float scalar) { if (!preview_) engine_.setMasterVolume(scalar); }
     void setMasterMuted(bool muted) { if (!preview_) engine_.setMasterMuted(muted); }
-    // True when the slider is the output device's own volume (it can go up as well as down; shown as a percentage).
-    bool masterIsHardware() const { return !preview_ && engine_.masterIsHardware(); }
-    // Linear gain the app itself applies for the master volume (the device does its own when it is hardware).
-    float masterDigitalGain() const { return masterMuted() ? 0.f : masterIsHardware() ? 1.f : juce::Decibels::decibelsToGain(volumeDb(masterVolume()), -1000.f); }
-    // How the master volume works per output device (by UID): 0 automatic, 1 the device's own volume, 2 digital only.
-    int volumeMode() const {
-        if (!kVolumeKeysEnabled) return 2;   // digital only: the device's own volume is not touched
-        auto it = volumeModes_.find(juce::String(engine_.deviceInfo().uid));
-        return it == volumeModes_.end() ? 0 : it->second;
-    }
-    void setVolumeMode(int mode) {
-        const juce::String uid(engine_.deviceInfo().uid);
-        if (uid.isEmpty()) return;
-        if (mode == 0) volumeModes_.erase(uid); else volumeModes_[uid] = mode;
-        stateDirty_ = true;
-        if (!preview_) engine_.syncVolume(mode);
-        changed();
-    }
     static float volumeDb(float scalar) { return scalar <= 0.f ? -1000.f : -64.f + 64.f * std::sqrt(scalar); }   // as the driver maps it
+    static float volumeScalar(float db) { return db <= -64.f ? 0.f : std::pow((std::min(db, 0.f) + 64.f) / 64.f, 2.f); }
 
     // ---- global bypass: audio skips every plugin (and their latency), which plugins are active is kept
     void setBypass(bool on);   // any thread
@@ -476,7 +458,9 @@ private:
     float mainGainDb_ = 0.f;                 // own fader while the volume keys sit on another output
     bool mainMuted_ = false;
     std::shared_ptr<std::atomic<float>> mainGainLin_;
-    juce::String volumeKeysTarget_;          // empty: the listening pair. Otherwise an output's name.
+    juce::String volumeKeysTarget_;          // see volumeKeysTarget()
+    float keysVolume_ = -1.f;                // the system volume last seen or written for the target; -1: not bound yet
+    bool keysMuted_ = false;
     juce::String legacyKeysTarget_;          // what the saved state had, kept until retireVolumeKeys() has moved that level
     bool volumeKeysRetired_ = false;
     bool endpointNameTaken(const juce::String& name, bool againstMainLabel) const;   // caller holds lock_
@@ -555,7 +539,6 @@ private:
     std::map<juce::String, AppPref> appPrefs_;   // by bundle id (by name for the odd process that has none)
     static juce::String prefKey(const juce::String& bundleID, const juce::String& name) { return bundleID.isNotEmpty() ? bundleID : name; }
     UiPrefs ui_;
-    std::map<juce::String, int> volumeModes_;   // device UID -> see volumeMode()
     juce::String preferredUID_, fallbackUID_, preferredName_, fallbackName_, analyzerName_;   // names: what to show while the device is away
     std::map<juce::String, int> learntSafety_;   // per output device (UID): the driver safety offset the tuner settled on
     mutable std::vector<engine::OutputDevice> deviceCache_;   // the list last shown, so a menu index maps to a UID

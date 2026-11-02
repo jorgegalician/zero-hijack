@@ -95,8 +95,9 @@ picker greys out pairs already in use. Strip anatomy, top to bottom:
    - Top-left, crossing the line above, is a small stack: max peak dB over LUFS-S, faint, 12 px.
    - Hover explains each number.
    - System uses LUFS. Hardware-input strips (Mic) show peak only, no LUFS.
-8. **Keys:** M (mute) and B (bypass) on every strip, plus L (listen) on outputs. Mute lit is white on dark; B lit is yellow;
-   L lit is pink.
+8. **Keys:** M (mute) and B (bypass) on every strip, plus a keyboard key on outputs: the Mac volume keys move that
+   strip. One output at most has it; pressing it on another moves it there, pressing it again turns it off. Mute lit is
+   white on dark; B lit is yellow; the keyboard lit is violet. Compact strips carry the same keys.
 
 ### 4.3 Drawer (opening a strip)
 
@@ -111,7 +112,7 @@ picker greys out pairs already in use. Strip anatomy, top to bottom:
   - On the right, "Latency" above the 36 px light number with a dotted underline. **Hover** shows the latency breakdown
     (chain with each plug-in, driver, buffer, device, total in samples and ms). **Click** pins it until you click
     anywhere else.
-- **Under the header:** Mute and Bypass buttons. Bypass on becomes a filled yellow "Bypassed" and dims the Chain section.
+- **Under the header:** Mute and Bypass buttons, and on outputs "Volume keys" (the keyboard glyph, violet when on). Bypass on becomes a filled yellow "Bypassed" and dims the Chain section.
 - **Sections:** stacked, each with a 110 px label column and a hairline on top. Which ones appear depends on the endpoint:
 
 | Endpoint | Sections |
@@ -139,7 +140,8 @@ picker greys out pairs already in use. Strip anatomy, top to bottom:
   - When the device is the end of the line and has a volume of its own (built-in speakers or headphone jack, Bluetooth,
     AirPlay, a display; one stereo pair), the fader **is** that volume, shown in % like macOS shows it (Bluetooth devices
     report no real dB), and the device's buttons move it. Interfaces keep a digital fader in dB.
-  - The "Mac volume keys control this" toggle under the fader.
+  - With the volume keys on, the Mac's volume (keys, menu bar slider) and mute are this strip's: either one moves the
+    other. A device with its own volume takes the system volume one to one; a dB fader follows the driver's curve.
 - **Listen section:** always visible, never in a dropdown, so you can check something in the mix in one click. It has two
   segmented controls:
   - Stereo / Mono / Side / Left / Right;

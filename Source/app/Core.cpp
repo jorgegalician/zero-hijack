@@ -235,6 +235,7 @@ void Core::startPreview() {
                                            {13, "Pro-C 2", "Pro-C 2", "FabFilter", "AudioUnit", true, 0, false}};
     chainName_ = u8("Room A");
     chainModified_ = false;
+    volumeKeysTarget_ = "main";   // Monitors A takes the Mac volume keys
     {   // demo endpoints for the console artboards: Monitors B muted, Headphones, Analyzer, a Mic
         OutputPathState o;
         o.name = "Monitors B"; o.pair = 2; o.muted = true; o.gainDb = -8.f; o.chainName = "Room B"; outputs_.push_back(o);
@@ -453,8 +454,8 @@ void Core::timerCallback() {
     if (volumeDirty_.exchange(false) || ++volumeTicks_ >= 40) {
         volumeTicks_ = 0;
         retireVolumeKeys();
-        engine_.syncVolume(volumeMode());
     }
+    syncVolumeKeys();
 
     // Once a second: housekeeping.
     static int tick = 0;
@@ -663,12 +664,6 @@ void Core::rebuildChainFrom(std::vector<SlotPtr> slots) {
         juce::ScopedLock sl(lock_);
         fresh->lanes = laneChains();
         fresh->system = system_.slots;
-        bool keysMain = kVolumeKeysEnabled && volumeKeysTarget_.isEmpty();
-        if (kVolumeKeysEnabled && !keysMain) {
-            bool found = false;
-            for (auto& o : outputs_) found = found || o.name == volumeKeysTarget_;
-            if (!found) { volumeKeysTarget_.clear(); keysMain = true; }
-        }
         for (auto& o : outputs_) {
             engine::OutputPath path;
             path.pair = o.pair;
@@ -678,7 +673,6 @@ void Core::rebuildChainFrom(std::vector<SlotPtr> slots) {
             path.gain = o.gainLin;
             path.fromSystem = o.fromSystemLin;
             path.muted = o.muted;
-            path.volumeKeys = kVolumeKeysEnabled && !keysMain && o.name == volumeKeysTarget_;
             path.bypass = o.bypass;
             path.side = o.side;
             path.meter = o.meter;
@@ -714,7 +708,6 @@ void Core::rebuildChainFrom(std::vector<SlotPtr> slots) {
         }
         storeGain(mainFromSystem_, mainFromSystemDb_ <= -99.f ? 0.f : juce::Decibels::decibelsToGain(mainFromSystemDb_));
         fresh->mainFromSystem = mainFromSystem_;
-        fresh->mainHasVolumeKeys = keysMain;
         fresh->mainMuted = mainMuted_;
         storeGain(mainGainLin_, mainGainDb_ <= -99.f ? 0.f : juce::Decibels::decibelsToGain(mainGainDb_));
         fresh->mainGain = mainGainLin_;
@@ -1258,17 +1251,15 @@ void Core::setMainName(const juce::String& name) {
 }
 
 juce::String Core::volumeKeysTarget() const {
-    if (!kVolumeKeysEnabled) return {};
     juce::ScopedLock sl(lock_);
     return volumeKeysTarget_;
 }
 
 void Core::retireVolumeKeys() {
-    if (kVolumeKeysEnabled || volumeKeysRetired_ || preview_ || !engine_.driverLinked()) return;
+    if (volumeKeysRetired_ || preview_ || !engine_.driverLinked()) return;
     const float driverDb = volumeDb(masterVolume());
     const bool driverMuted = masterMuted();
-    // When the device itself does the attenuating its own level stays where it is, so nothing is lowered digitally on top.
-    const float parked = masterIsHardware() ? 0.f : (driverDb <= -99.f ? -100.f : std::min(0.f, driverDb));
+    const float parked = driverDb <= -99.f ? -100.f : std::min(0.f, driverDb);
     std::vector<SlotPtr> master;
     {
         juce::ScopedLock sl(lock_);
@@ -1288,7 +1279,6 @@ void Core::retireVolumeKeys() {
     }
     setMasterVolume(1.f);        // the system volume goes back to unity and stays there
     setMasterMuted(false);
-    engine_.setVolumeKeysPair(-1);
     rebuildChainFrom(std::move(master));
     markDirty();
     changed();
@@ -1358,55 +1348,69 @@ void Core::setMainOwnMuted(bool muted) {
     rebuildChainFrom(std::move(master));
 }
 
-void Core::setVolumeKeysTarget(const juce::String& name) {
-    if (!kVolumeKeysEnabled) return;
-    const juce::String next = (name.isEmpty() || name == "main") ? juce::String() : name;
-    float wantDb = 0.f;
-    bool wantMute = false;
-    int hwPair = -1;
+void Core::setVolumeKeysTarget(const juce::String& target) {
     {
         juce::ScopedLock sl(lock_);
-        if (next == volumeKeysTarget_) return;
-        if (next.isNotEmpty()) {
-            auto* o = findOutput(outputOwner(next));
-            if (!o) return;
-            if (o->deviceUID.isEmpty()) hwPair = o->pair;
-        }
-        const float driverDb = volumeDb(masterVolume());
-        const float parked = driverDb <= -99.f ? -100.f : driverDb;
-        const bool driverMuted = masterMuted();
-        auto parkGain = [&](float db) { return db <= -99.f ? 0.f : juce::Decibels::decibelsToGain(db); };
-        if (volumeKeysTarget_.isEmpty()) {
-            mainGainDb_ = parked;
-            mainMuted_ = driverMuted;
-            storeGain(mainGainLin_, parkGain(mainGainDb_));
-        } else if (auto* o = findOutput(outputOwner(volumeKeysTarget_))) {
-            o->gainDb = parked;
-            o->muted = driverMuted;
-            storeGain(o->gainLin, parkGain(o->gainDb));
-        }
-        if (next.isEmpty()) {
-            wantDb = mainGainDb_;
-            wantMute = mainMuted_;
-        } else if (auto* o = findOutput(outputOwner(next))) {
-            wantDb = o->gainDb;
-            wantMute = o->muted;
-            o->muted = false;
-        }
-        volumeKeysTarget_ = next;
+        if (target == volumeKeysTarget_) return;
+        if (target.isNotEmpty() && target != "main" && !findOutput(outputOwner(target))) return;
+        volumeKeysTarget_ = target;
+        keysVolume_ = -1.f;   // bound on the next sync: the strip keeps its level and the system volume takes it
     }
-    std::vector<SlotPtr> master;
+    stateDirty_ = true;
+    syncVolumeKeys();
+    changed();
+}
+
+void Core::syncVolumeKeys() {
+    if (preview_ || !engine_.driverLinked()) return;
+    juce::String target;
+    float gainDb = 0.f;
+    bool muted = false;
+    int pair = 0;
     {
         juce::ScopedLock sl(lock_);
-        master = chain_->slots;
+        target = volumeKeysTarget_;
+        if (target == "main") { gainDb = mainGainDb_; muted = mainMuted_; }
+        else if (auto* o = target.isEmpty() ? nullptr : findOutput(outputOwner(target))) { gainDb = o->gainDb; muted = o->muted; pair = o->pair; }
+        else target = {};
     }
-    rebuildChainFrom(std::move(master));
-    if (preview_) return;
-    engine_.setVolumeKeysPair(hwPair);
-    engine_.syncVolume(volumeMode());
-    const float d = std::min(0.f, wantDb);
-    setMasterVolume(d <= -64.f ? 0.f : std::pow((d + 64.f) / 64.f, 2.f));
-    setMasterMuted(wantMute);
+    if (target.isEmpty()) { keysVolume_ = -1.f; return; }
+    const juce::String ownName = target == "main" ? juce::String() : target;
+    const auto own = ownVolume(ownName);
+    const float level = own ? *own : volumeScalar(gainDb);
+    auto setLevel = [&](float v) {
+        if (own) setOwnVolume(ownName, v);
+        else if (target == "main") setMainGainDb(std::max(-100.f, volumeDb(v)));
+        else setOutputGainDb(target, std::max(-100.f, volumeDb(v)));
+    };
+    auto setMuted = [&](bool m) {
+        if (target == "main") { setMainOwnMuted(m); return; }
+        float now = gainDb;
+        {
+            juce::ScopedLock sl(lock_);
+            if (auto* o = findOutput(outputOwner(target))) now = o->gainDb;
+        }
+        setOutputPath(target, pair, now, m);
+    };
+    const float drv = masterVolume();
+    const bool drvMuted = masterMuted();
+    constexpr float kEps = 0.004f;
+    if (keysVolume_ < 0.f) {
+        setMasterVolume(level);
+        setMasterMuted(muted);
+        keysVolume_ = level;
+        keysMuted_ = muted;
+        return;
+    }
+    if (std::abs(drv - keysVolume_) > kEps) {   // the keys or macOS' slider moved it
+        setLevel(drv);
+        keysVolume_ = drv;
+    } else if (std::abs(level - drv) > kEps) {   // the strip's fader or the device's buttons moved it
+        setMasterVolume(level);
+        keysVolume_ = level;
+    }
+    if (drvMuted != keysMuted_) { setMuted(drvMuted); keysMuted_ = drvMuted; }
+    else if (muted != drvMuted) { setMasterMuted(muted); keysMuted_ = muted; }
 }
 
 bool Core::outputRemovable(const juce::String& name) const {
@@ -2655,8 +2659,8 @@ void Core::writeEndpoints(juce::DynamicObject& root) {
         if (chainName_.isNotEmpty()) { root.setProperty("chainName", chainName_); if (chainModified_) root.setProperty("chainModified", true); }
         if (mainGainDb_ != 0.f) root.setProperty("mainGainDb", mainGainDb_);
         if (mainMuted_) root.setProperty("mainMuted", true);
-        if (volumeKeysTarget_.isNotEmpty()) root.setProperty("volumeKeys", volumeKeysTarget_);
-        if (!kVolumeKeysEnabled && !volumeKeysRetired_ && legacyKeysTarget_.isNotEmpty()) root.setProperty("volumeKeys", legacyKeysTarget_);   // not moved yet
+        if (volumeKeysTarget_.isNotEmpty()) root.setProperty("keysTarget", volumeKeysTarget_);
+        if (!volumeKeysRetired_ && legacyKeysTarget_.isNotEmpty()) root.setProperty("volumeKeys", legacyKeysTarget_);   // not moved yet
         if (volumeKeysRetired_) root.setProperty("volumeKeysRetired", true);
     }
 }
@@ -2718,11 +2722,6 @@ void Core::saveState() {
             u->setProperty("stripWidths", juce::var(sw.get()));
         }
         root->setProperty("ui", juce::var(u.get()));
-    }
-    {
-        juce::DynamicObject::Ptr m = new juce::DynamicObject();
-        for (auto& [uid, mode] : volumeModes_) m->setProperty(uid, mode);
-        root->setProperty("volumeModes", juce::var(m.get()));
     }
     {
         juce::Array<juce::var> apps;
@@ -2823,9 +2822,6 @@ void Core::loadState() {
             for (auto& nv : sw->getProperties()) ui_.stripWidths[nv.name.toString()] = juce::jlimit(64, 400, int(nv.value));
     }
     applyLanguage();
-    volumeModes_.clear();
-    if (auto* m = o->getProperty("volumeModes").getDynamicObject())
-        for (auto& nv : m->getProperties()) volumeModes_[nv.name.toString()] = int(nv.value);
     if (auto* arr = o->getProperty("apps").getArray())
         for (auto& a : *arr) {
             const juce::String name = a["name"].toString(), bundle = a["bundleID"].toString();
@@ -2896,24 +2892,12 @@ void Core::readEndpoints(const juce::DynamicObject& o) {
     if (chainName_.isNotEmpty() && !chainFile(chainName_).existsAsFile()) { chainName_ = {}; chainModified_ = false; }
     mainGainDb_ = o.hasProperty("mainGainDb") ? float(double(o.getProperty("mainGainDb"))) : 0.f;
     mainMuted_ = o.hasProperty("mainMuted") && bool(o.getProperty("mainMuted"));
-    volumeKeysTarget_ = o.getProperty("volumeKeys").toString();
-    if (!kVolumeKeysEnabled) {   // keep what the keys were on until retireVolumeKeys() moves that level to the strip
-        if (!volumeKeysRetired_ && volumeKeysTarget_.isNotEmpty()) legacyKeysTarget_ = volumeKeysTarget_;
+    // The old "volumeKeys" (the keys' level, kept until retireVolumeKeys() moves it to the strip) is not a target.
+    if (!volumeKeysRetired_) legacyKeysTarget_ = o.getProperty("volumeKeys").toString();
+    volumeKeysTarget_ = o.getProperty("keysTarget").toString();
+    if (volumeKeysTarget_ != "main" && std::none_of(outputs_.begin(), outputs_.end(), [&](auto& out) { return out.name == volumeKeysTarget_; }))
         volumeKeysTarget_ = {};
-    }
-    if (volumeKeysTarget_.isNotEmpty()) {
-        bool found = false;
-        for (auto& out : outputs_)
-            if (out.name == volumeKeysTarget_) { found = true; out.muted = false; }
-        if (!found) volumeKeysTarget_ = {};
-    }
-    if (!preview_) {
-        int pair = -1;
-        if (volumeKeysTarget_.isNotEmpty())
-            for (auto& out : outputs_)
-                if (out.name == volumeKeysTarget_ && out.deviceUID.isEmpty()) pair = out.pair;
-        engine_.setVolumeKeysPair(pair);
-    }
+    keysVolume_ = -1.f;
 
     if (auto* arr = o.getProperty("slots").getArray())
         for (auto& sv : *arr) {

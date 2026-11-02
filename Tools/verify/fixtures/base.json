@@ -12,7 +12,6 @@
   "lastUpdateCheck": "0",
   "mainGainDb": -30.0,
   "volumeKeysRetired": true,
-  "volumeModes": { "${OUTPUT_UID}": 2 },
   "ui": { "language": 2, "lufs": true },
   "apps": [],
   "slots": [],

@@ -377,12 +377,6 @@ float floatBits(uint32_t b) { float f; std::memcpy(&f, &b, sizeof f); return f; 
 }  // namespace
 
 float Engine::masterVolume() const {
-    if (hwMode_.load(std::memory_order_relaxed)) return hwVolume_.load(std::memory_order_relaxed);
-    auto* b = link_.block();
-    return b ? floatBits(b->volumeScalarBits.load(std::memory_order_relaxed)) : 1.f;
-}
-
-float Engine::masterVolumeFromDriver() const {
     auto* b = link_.block();
     return b ? floatBits(b->volumeScalarBits.load(std::memory_order_relaxed)) : 1.f;
 }
@@ -488,104 +482,10 @@ float Engine::ownVolumeAtDb(const std::string& uid, float db) {
     return d <= -64.f ? 0.f : std::pow((d + 64.f) / 64.f, 2.f);
 }
 
-// Where the device's volume is for the pair the engine plays on: that pair's own channel controls when the device has
-// them (an interface with a fader per output), else its main volume.
-bool Engine::deviceLevel(float& v) const {
-    if (volKind_ == VolKind::Channels) {
-        float a = 0, b = 0;
-        if (!readLevel(volDevice_, kAudioLevelControlPropertyScalarValue, volElem_, a) || !readLevel(volDevice_, kAudioLevelControlPropertyScalarValue, volElem_ + 1, b)) return false;
-        v = (a + b) * 0.5f;
-        return true;
-    }
-    return readLevel(volDevice_, kVirtualMainVolume, kAudioObjectPropertyElementMain, v);
-}
-
-void Engine::setDeviceLevel(float v) {
-    if (volKind_ == VolKind::Channels) {
-        writeLevel(volDevice_, kAudioLevelControlPropertyScalarValue, volElem_, v);
-        writeLevel(volDevice_, kAudioLevelControlPropertyScalarValue, volElem_ + 1, v);
-    } else {
-        writeLevel(volDevice_, kVirtualMainVolume, kAudioObjectPropertyElementMain, v);
-    }
-}
 
 void Engine::setMasterVolume(float scalar) {
     Float32 v = std::clamp(scalar, 0.f, 1.f);
-    if (hwMode_.load(std::memory_order_relaxed)) {
-        setDeviceLevel(v);
-        float got = v;
-        deviceLevel(got);   // the device may round to its own steps
-        hwVolume_.store(got, std::memory_order_relaxed);
-        lastDeviceVol_ = got;
-        lastDriverVol_ = v;
-    }
     setControl(kAudioVolumeControlClassID, kAudioLevelControlPropertyScalarValue, &v, sizeof v);
-}
-
-void Engine::setVolumeKeysPair(int pair) {
-    keysPair_.store(pair, std::memory_order_relaxed);
-    keysGen_.fetch_add(1, std::memory_order_relaxed);
-    volPair_ = -999;   // the next syncVolume binds the device's own level to this pair
-}
-
-void Engine::syncVolume(int policy) {
-    const AudioObjectID dev = state_.load() == State::Running ? device_ : kAudioObjectUnknown;
-    const int assigned = keysPair_.load(std::memory_order_relaxed);
-    const int pair = assigned >= 0 ? assigned : mainOut_.load(std::memory_order_relaxed);
-    if (dev != volDevice_ || policy != volPolicy_ || pair != volPair_) {
-        volDevice_ = dev;
-        volPolicy_ = policy;
-        volPair_ = pair;
-        lastDeviceVol_ = -1.f;
-        lastDriverVol_ = -1.f;
-        volKind_ = VolKind::None;
-        // policy: 0 automatic, 1 the device's volume, 2 digital volume only
-        const bool allowed = policy == 1 || (policy == 0 && trustsHardwareVolume(deviceInfo().transport));
-        if (dev != kAudioObjectUnknown && allowed) {
-            const AudioObjectPropertyElement first = AudioObjectPropertyElement(pair + 1);
-            if (settable(dev, kAudioLevelControlPropertyScalarValue, first) && settable(dev, kAudioLevelControlPropertyScalarValue, first + 1)) {
-                volKind_ = VolKind::Channels;
-                volElem_ = first;
-            } else if (settable(dev, kVirtualMainVolume, kAudioObjectPropertyElementMain)) {
-                volKind_ = VolKind::Main;
-            }
-        }
-        const bool wasHardware = hwMode_.exchange(volKind_ != VolKind::None, std::memory_order_relaxed);
-        if (wasHardware && volKind_ == VolKind::None) {
-            // Back to the digital volume: start from unity, not from whatever the device's level left in the driver.
-            Float32 unity = 1.f;
-            setControl(kAudioVolumeControlClassID, kAudioLevelControlPropertyScalarValue, &unity, sizeof unity);
-        }
-    }
-    if (!hwMode_.load(std::memory_order_relaxed)) return;
-    float dv = 0;
-    if (!deviceLevel(dv)) return;
-    const float drv = masterVolumeFromDriver();
-    constexpr float kEps = 0.004f;
-    if (lastDeviceVol_ < 0.f) {
-        // First look at this device: the driver's control follows the device. The one exception is a device that is louder than
-        // the slider the user had: until now the slider attenuated digitally, and handing the volume over to the device must
-        // not make the output louder, so the device is brought down to the slider first.
-        if (drv < dv) {
-            setDeviceLevel(drv);
-            deviceLevel(dv);   // the device may round to its own steps
-        }
-        Float32 v = dv;
-        setControl(kAudioVolumeControlClassID, kAudioLevelControlPropertyScalarValue, &v, sizeof v);
-        lastDriverVol_ = dv;
-    } else if (std::fabs(drv - lastDriverVol_) > kEps) {
-        // The volume keys or macOS' slider moved the driver: pass it to the device.
-        setDeviceLevel(drv);
-        deviceLevel(dv);
-        lastDriverVol_ = drv;
-    } else if (std::fabs(dv - lastDeviceVol_) > kEps) {
-        // The device's own buttons moved it: the driver's control follows so the on-screen display agrees.
-        Float32 v = dv;
-        setControl(kAudioVolumeControlClassID, kAudioLevelControlPropertyScalarValue, &v, sizeof v);
-        lastDriverVol_ = dv;
-    }
-    lastDeviceVol_ = dv;
-    hwVolume_.store(dv, std::memory_order_relaxed);
 }
 
 void Engine::setMasterMuted(bool muted) {
@@ -1390,27 +1290,6 @@ void Engine::process(AudioBufferList* out, const AudioTimeStamp* outTime) {
         }
     };
 
-    // The driver volume (the Mac volume keys), ramped so a step never clicks. One strip owns it.
-    // hardwareDoesIt: this interface's own level is doing the attenuating, so only mute stays digital.
-    auto applyKeys = [&](float* l, float* r, bool hardwareDoesIt) {
-        const float target = b->muted.load(std::memory_order_relaxed) ? 0.f
-                           : (hardwareDoesIt && hwMode_.load(std::memory_order_relaxed)) ? 1.f
-                           : floatBits(b->volumeGainBits.load(std::memory_order_relaxed));
-        const uint32_t gen = keysGen_.load(std::memory_order_relaxed);
-        if (gen != appliedKeysGen_) {
-            appliedKeysGen_ = gen;
-            masterGain_ = target;
-        }
-        if (target == masterGain_ && masterGain_ == 1.f) return;
-        const float from = masterGain_;
-        const float step = (target - from) / float(std::max(1, frames));
-        for (int f = 0; f < frames; ++f) {
-            const float g = from + step * float(f + 1);
-            l[f] *= g;
-            r[f] *= g;
-        }
-        masterGain_ = target;
-    };
 
     // Further output pairs, each with its own amount of system sound and of every input. Muted ones stay silent
     // (the buffers were zeroed above). The listening pair is written after its own chain, below.
@@ -1424,13 +1303,9 @@ void Engine::process(AudioBufferList* out, const AudioTimeStamp* outTime) {
                 return in.toMix ? 1.f : 0.f;
             });
             runSlots(o.slots, pathL_.data(), pathR_.data(), frames, bypass || o.bypass);
-            if (o.volumeKeys) {
-                applyKeys(pathL_.data(), pathR_.data(), o.side == nullptr);
-            } else {
-                const float g = loadGain(o.gain, 1.f);
-                if (g != 1.f)
-                    for (int f = 0; f < frames; ++f) { pathL_[size_t(f)] *= g; pathR_[size_t(f)] *= g; }
-            }
+            const float g = loadGain(o.gain, 1.f);
+            if (g != 1.f)
+                for (int f = 0; f < frames; ++f) { pathL_[size_t(f)] *= g; pathR_[size_t(f)] *= g; }
             if (o.meter) {
                 raise(o.meter->l, peakOf(pathL_.data(), frames));
                 raise(o.meter->r, peakOf(pathR_.data(), frames));
@@ -1469,8 +1344,6 @@ void Engine::process(AudioBufferList* out, const AudioTimeStamp* outTime) {
     raise(meters_.outL, outPkL);
     raise(meters_.outR, outPkR);
     {
-        const float o = std::max(meters_.outL.load(std::memory_order_relaxed), meters_.outR.load(std::memory_order_relaxed));
-        raise(meters_.panelOut, o);
         raise(meters_.iconL, outPkL);
         raise(meters_.iconR, outPkR);
     }
@@ -1483,10 +1356,7 @@ void Engine::process(AudioBufferList* out, const AudioTimeStamp* outTime) {
     }
     monitor_.process(mainL_.data(), mainR_.data(), frames, MonChannel(monChannel_.load(std::memory_order_relaxed)),
                      MonBand(monBand_.load(std::memory_order_relaxed)));
-    // Master volume sits on the main pair, unless a further output was given the volume keys.
-    if (!chain || chain->mainHasVolumeKeys) {
-        applyKeys(mainL_.data(), mainR_.data(), true);
-    } else {
+    if (chain) {
         const float g = chain->mainMuted ? 0.f : loadGain(chain->mainGain, 1.f);
         if (g != 1.f)
             for (int f = 0; f < frames; ++f) { mainL_[size_t(f)] *= g; mainR_[size_t(f)] *= g; }

@@ -2,7 +2,6 @@
 #include "Views.h"
 
 #include "platform/Platform.h"
-#include "ui/MasterVolume.h"
 
 namespace zh::ui {
 
@@ -150,15 +149,11 @@ private:
 // Everything inside the panel; it scrolls when it does not fit on the screen.
 class Tray::Panel : public juce::Component, private juce::ChangeListener, private juce::Timer {
 public:
-    Panel(app::Core& c, Tray* t) : core(c), tray(t), volume(c) {
+    Panel(app::Core& c, Tray* t) : core(c), tray(t) {
         setOpaque(false);
         addAndMakeVisible(view);
         view.setViewedComponent(&content, false);
         view.setScrollBarsShown(true, false);
-        content.addAndMakeVisible(volume);
-        volume.setVisible(app::Core::kVolumeKeysEnabled);
-        volume.showCaption = false;
-        volume.unitless = true;
         content.addAndMakeVisible(bypass);
         bypass.setButtonText({});
         bypass.onClick = [this] { core.setBypass(bypass.getToggleState()); };
@@ -197,7 +192,6 @@ public:
         about.onClick = [this] { if (!tray) return; tray->hide(true); if (tray->showAbout) tray->showAbout(); };
         quit.onClick = [this] { if (!tray) return; tray->hide(true); if (tray->quit) tray->quit(); };
         core.addChangeListener(this);
-        volume.level = 0.f;
         // The approved menu bar is the mini console (docs/DESIGN.md §5); the older rows stay out of sight until removed.
         mini = std::make_unique<ConsoleView>(core);
         mini->mini = true;
@@ -213,7 +207,7 @@ public:
         core.removeChangeListener(this);
     }
 
-    void wake() { if (!isTimerRunning()) startTimerHz(30); volume.wake(); }   // the timers stop while the panel is hidden
+    void wake() { if (!isTimerRunning()) startTimerHz(30); }   // the timers stop while the panel is hidden
 
     void rebuild() {
         prefs = core.uiPrefs();
@@ -367,7 +361,6 @@ private:
         deviceHit.setBounds(0, y, w - 200, 48);
         y += 48 + 8;
         volumeRow = {0, y, w, 44};
-        volume.setBounds(volumeRow.reduced(12, 0).withTrimmedLeft(70).withSizeKeepingCentre(volumeRow.getWidth() - 24 - 70, 30));
         y += 44;
         size_t p = 0;
         appsTop = y + 14;
@@ -537,15 +530,11 @@ private:
         if (getHeight() != before && tray) tray->reposition();
     }
 
-    // Peak bars: apps as the driver measured them, the output after the chain and the master volume.
+    // Peak bars: apps as the driver measured them.
     // Fast attack, slow fall, like the window's meters.
     void timerCallback() override {
         if (!isShowing()) { stopTimer(); return; }
         auto pos = [](float lin) { return lin <= 0.f ? 0.f : juce::jlimit(0.f, 1.f, (20.f * std::log10(lin) + 60.f) / 60.f); };
-        float out = core.engine().meters().panelOut.exchange(0.f);
-        if (core.isPreview()) out = 0.45f;
-        out *= core.masterDigitalGain();
-        volume.setLevel(std::max(pos(out), volume.level * 0.86f));
         auto peaks = core.takeAppPeaks();
         for (auto& a : appItems) {
             if (!prefs.appLevel) { a->setLevel(-1.f); continue; }
@@ -569,7 +558,6 @@ private:
     double rate = 48000;
     juce::Viewport view;
     Content content{*this};
-    MasterVolume volume;
     juce::ToggleButton bypass;
     juce::TextButton deviceHit, pin, chainBtn, save, open, feedback, about, quit;
     Seg channels, bands;
@@ -603,16 +591,15 @@ Tray::Tray(app::Core& c, std::function<void()> show, std::function<void()> ab, s
     iconTimer = std::make_unique<TitleTimer>([this] { animateIcon(); }, kIconMs);
 }
 
-// The icon's two bars are a stereo meter of the output (after the master volume). Quantised so the image only
+// The icon's two bars are a stereo meter of the output. Quantised so the image only
 // changes when it shows.
 void Tray::animateIcon() {
     auto& m = core.engine().meters();
     const float in[2] = {m.iconL.exchange(0.f), m.iconR.exchange(0.f)};
     if (!core.uiPrefs().trayMeter) { item->setLevels(nullptr); iconTimer->stopTimer(); return; }
-    const float gain = core.masterDigitalGain();
     float lv[2];
     for (int i = 0; i < 2; ++i) {
-        const float v = in[i] * gain;
+        const float v = in[i];
         const float t = v <= 0.f ? 0.f : juce::jlimit(0.f, 1.f, (20.f * std::log10(v) + 50.f) / 50.f);
         iconLevel[i] = t > iconLevel[i] ? t : iconLevel[i] * 0.8f;
         lv[i] = std::round(iconLevel[i] * 11.f) / 11.f;

@@ -245,14 +245,11 @@ public:
         maxWidth = 1100;
         addAndMakeVisible(readDelay);
         for (auto* s : {&device, &buffer}) addAndMakeVisible(*s);
-        addAndMakeVisible(hwVolume);
         makeSwitch(*this, adaptive);
         adaptive.onClick = [this] { if (!updating) core.setBufferAdaptive(adaptive.getToggleState()); };
         device.onPick = [this](int i) { if (i >= 0 && i < int(devices.size())) core.setOutputDevice(devices[size_t(i)]); };
         buffer.onPick = [this](int i) { if (i >= 0 && i <= int(bufferSizes.size())) core.setBuffer(i < int(bufferSizes.size()) ? bufferSizes[size_t(i)] : 0); };
         readDelay.onChoose = [this](int i) { static const int v[] = {0, 16, 32, 64, 128}; core.setReadDelay(uint32_t(v[i])); };
-        makeSwitch(*this, hwVolume);
-        hwVolume.onClick = [this] { if (!updating) core.setVolumeMode(hwVolume.getToggleState() ? 1 : 2); };
     }
     void sync() override {
         const juce::ScopedValueSetter<bool> g(updating, true);
@@ -293,7 +290,6 @@ public:
         const int rd[] = {0, 16, 32, 64, 128};
         readDelay.setSelected(0);
         for (int i = 0; i < 5; ++i) if (uint32_t(rd[i]) == cfg.readDelay) readDelay.setSelected(i);
-        hwVolume.setToggleState(core.masterIsHardware(), juce::dontSendNotification);
         adaptive.setToggleState(core.bufferAdaptive(), juce::dontSendNotification);
         adaptive.setEnabled(cfg.bufferFrames != 0 && !core.bufferSetByDevice());
         resized();
@@ -308,15 +304,13 @@ public:
         adaptive.setBounds(opt(tr("buffer_adaptive_title_8c31"), tr("buffer_adaptive_body_2e90"), 34, 20));
         readDelay.setBounds(opt(tr("extra_read_margin_f628"),
                                     tr("adds_that_much_latency_to_341c"), readDelay.preferredWidth(), 34));
-        if (app::Core::kVolumeKeysEnabled) hwVolume.setBounds(opt(tr("vol_device_title_5e13"), tr("vol_device_body_c2a7"), 34, 20));
-        hwVolume.setVisible(app::Core::kVolumeKeysEnabled);
     }
 private:
     Dd readDelay;
     Select device, buffer;
     std::vector<uint32_t> bufferSizes;
     std::vector<String> devices;
-    juce::ToggleButton hwVolume, adaptive;
+    juce::ToggleButton adaptive;
     engine::Config cfg;
     engine::DeviceInfo info;
 };
