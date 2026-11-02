@@ -387,6 +387,8 @@ void ConsoleView::collectA11y(std::vector<A11ySpec>& out) {
         }
         for (auto& [k, r] : appMutes) add(tr("mute_3d6a") + " " + k, 1, r);
         for (auto& [k, r] : appAdds) add(tr("add_plug_in_a669") + ": " + k, 0, r);
+        for (auto& pin : appPins) add(tr("pin_8a3e") + pin.name, 1, pin.r, pin.pinned);
+        add(tr("pin_app_50fe"), 0, pinAppHit);
         for (auto& [k, r] : routeConnects) add(k, 1, r);
         for (auto& h : listenHits) add(tr("listen_label") + ": " + h.label, 1, h.r, h.on);
     }
@@ -1529,6 +1531,8 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
     appAdds.clear();
     appFaders.clear();
     appMutes.clear();
+    appPins.clear();
+    pinAppHit = {};
     // A routed send: live square, name, fader and a readout. Unrouted: a hollow square and Connect.
     auto sendRow = [&](juce::Rectangle<int> row, const String& name, bool on, float db, const String& dragName,
                        const String& connectKey, bool unitDb, const String& note) {
@@ -1587,7 +1591,7 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
         const auto info = core.deviceInfo();
         const double rate = info.sampleRate > 0 ? info.sampleRate : 48000.0;
         constexpr int kAppH = 56 + kScaleRoom;
-        int h = 12;
+        int h = 12 + 44;   // the rows, then "+ Pin app"
         for (auto& a : rows) {
             h += kAppH;
             if (openApps.count(a.key)) {
@@ -1643,6 +1647,14 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
                     g.drawText(t, b, juce::Justification::centred);
                 };
                 key(mute, "M", a.muted);
+                // Pinned: a filled pin in accent; otherwise an outline, brighter on hover.
+                const auto pinR = juce::Rectangle<int>(mute.getRight() + 6, ry + 6, 24, 22);
+                appPins.push_back({a.key, a.name, a.bundleID, a.pinned, pinR});
+                {
+                    const auto ic = pinR.withSizeKeepingCentre(16, 16).toFloat();
+                    if (a.pinned) icon(g, icons::pin, ic, accent, 1.6f, true);
+                    icon(g, icons::pin, ic, a.pinned ? accent : faint.interpolatedWith(text, hv(pinR)), 1.6f);
+                }
                 if (core.ui().appLevel) {
                     app::AppPeak lv;
                     if (auto it = appLevels.find(a.key); it != appLevels.end()) lv = it->second;
@@ -1656,7 +1668,7 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
                     g.setColour(dim);
                     g.drawText(String(int(slots.size())) + " " + (slots.size() == 1 ? tr("plug_in_lc_3f2e") : tr("plug_ins_4a10"))
                                + u8(" · ") + num(ms, ms < 10.0 ? 2 : 1) + " ms",
-                               mute.getRight() + 12, ry + 6, std::max(0, right - mute.getRight() - 12), 22, juce::Justification::centredLeft);
+                               pinR.getRight() + 12, ry + 6, std::max(0, right - pinR.getRight() - 12), 22, juce::Justification::centredLeft);
                 }
             }
             y += kAppH;
@@ -1723,6 +1735,13 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
             appAdds.push_back({a.key, add});
             y += 36;
             rowLine(x, y, right - x);
+        }
+        {
+            g.setFont(fonts::sans(13.f, 600));
+            const String pinT = "+ " + tr("pin_app_50fe");
+            pinAppHit = {x, y + 4, textWidth(g.getCurrentFont(), pinT) + 8, 36};
+            g.setColour(accent.interpolatedWith(accentSoft, hv(pinAppHit)));
+            g.drawText(pinT, pinAppHit, juce::Justification::centredLeft);
         }
         // Apps playing outside Zero Hijack, named, with the way to route them.
         juce::StringArray outside;
@@ -1932,22 +1951,21 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
             y += 36;
         }
     }
-    // Out: meters beside the volume. The number has no unit. The toggle comes before its words.
+    // Out: the meters across the section, then the volume under them on the same width. The number has no unit. The toggle
+    // comes before its words.
     drawerFader = volumeKeys = {};
     if (s.kind == Strip::Main || s.kind == Strip::Output) {
-        const int h = 150;
+        const bool keysRow = app::Core::kVolumeKeysEnabled && s.key != "zh-mic";
+        const int h = 180 + (keysRow ? 34 : 0);
         const int x = section(g, area, tr("out_4b19"), h);
         auto block = juce::Rectangle<int>(x, area.getY() - h + 16, area.getRight() - x, h - 28);
-        auto volCol = block.removeFromRight(250);
-        volCol.removeFromTop(10);   // room above for the fader's dB numbers
-        block.removeFromRight(40);
         int y = block.getY();
-        const int meterW = std::max(80, block.getWidth() - 16 - 10 - 50 - 10 - 64);
+        const int meterW = std::max(80, block.getWidth() - 26 - 10 - 50 - 10 - 84);
         dbScale({block.getX() + 26, y, meterW, 12});
         g.setFont(fonts::label());
         g.setColour(faint);
         g.drawText(tr("peak_2a70"), block.getX() + 26 + meterW + 10, y, 50, 12, juce::Justification::centredRight);
-        g.drawText("LUFS", block.getX() + 26 + meterW + 70, y, 64, 12, juce::Justification::centredRight);
+        g.drawText("LUFS", block.getX() + 26 + meterW + 70, y, 84, 12, juce::Justification::centredRight);
         y += 18;
         float ref = 0.f;
         for (auto& o : strips) if (o.kind == Strip::System) { ref = o.recentPeak; break; }
@@ -1960,8 +1978,8 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
         auto meterRow = [&](const char* lab, float lin, float hold, bool lufsCell) {
             g.setFont(fonts::label());
             g.setColour(faint);
-            g.drawText(lab, block.getX(), y - 4, 16, 14, juce::Justification::centredLeft);
-            auto m = juce::Rectangle<int>(block.getX() + 26, y, meterW, 6);
+            g.drawText(lab, block.getX(), y - 2, 16, 14, juce::Justification::centredLeft);
+            auto m = juce::Rectangle<int>(block.getX() + 26, y, meterW, 10);
             g.setColour(panelLine);
             g.fillRect(m);
             if (!s.muted && lin > 1e-4f) {
@@ -1971,25 +1989,25 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
             if (!s.muted && hold > 1e-4f) {
                 const int tx = m.getX() + int(float(m.getWidth()) * meterPos(hold));
                 g.setColour(text);
-                g.fillRect(tx, m.getY() - 3, 1, 12);
+                g.fillRect(tx, m.getY() - 3, 1, m.getHeight() + 6);
             }
             g.setFont(fonts::mono(13.f));
             g.setColour(text);
-            noteNum({m.getRight() + 10, y - 4, 50, 14});
-            g.drawText(dbText(toDb(hold)), m.getRight() + 10, y - 4, 50, 14, juce::Justification::centredRight);
+            noteNum({m.getRight() + 10, y - 2, 50, 14});
+            g.drawText(dbText(toDb(hold)), m.getRight() + 10, y - 2, 50, 14, juce::Justification::centredRight);
             if (lufsCell) {
-                g.setFont(fonts::mono(18.f, 300));
-                noteNum({m.getRight() + 70, y - 2, 64, 28});
-                g.drawText(s.lufs > -100.f ? num(s.lufs, 1) : u8("—"), m.getRight() + 70, y - 2, 64, 28, juce::Justification::centredRight);
+                g.setFont(fonts::mono(22.f, 300));
+                noteNum({m.getRight() + 70, y - 2, 84, 32});
+                g.drawText(s.lufs > -100.f ? num(s.lufs, 1) : u8("—"), m.getRight() + 70, y - 2, 84, 32, juce::Justification::centredRight);
             }
-            y += 16;
+            y += 20;
         };
         meterRow("L", s.peakL, s.holdL, true);
         meterRow("R", s.meters == 1 ? 0.f : s.peakR, s.meters == 1 ? 0.f : s.holdR, false);
         g.setFont(fonts::label());
         g.setColour(faint);
         g.drawText(u8("Δ"), block.getX(), y, 16, 12, juce::Justification::centredLeft);
-        auto bars = juce::Rectangle<int>(block.getX() + 26, y + 1, meterW, 9);
+        auto bars = juce::Rectangle<int>(block.getX() + 26, y + 1, meterW, 11);
         auto one = [&](juce::Rectangle<int> bar, float delta) {
             g.setColour(control);
             g.fillRect(bar);
@@ -2001,34 +2019,38 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
             g.setColour(dim);
             g.fillRect(cx, bar.getY() - 2, 1, bar.getHeight() + 4);
         };
-        one(bars.withHeight(3), havePeak ? dPeak : 0.f);
-        one(bars.withTrimmedTop(6).withHeight(3), haveLufs ? dLufs : 0.f);
+        one(bars.withHeight(4), havePeak ? dPeak : 0.f);
+        one(bars.withTrimmedTop(7).withHeight(4), haveLufs ? dLufs : 0.f);
         g.setFont(fonts::mono(13.f));
         g.setColour(text);
         noteNum({block.getX() + 26 + meterW + 10, y - 2, 50, 14});
-        noteNum({block.getX() + 26 + meterW + 70, y - 2, 64, 14});
+        noteNum({block.getX() + 26 + meterW + 70, y - 2, 84, 14});
         g.drawText(havePeak ? dbText(dPeak) : String(u8("—")), block.getX() + 26 + meterW + 10, y - 2, 50, 14, juce::Justification::centredRight);
-        g.drawText(haveLufs ? dbText(dLufs) : String(u8("—")), block.getX() + 26 + meterW + 70, y - 2, 64, 14, juce::Justification::centredRight);
+        g.drawText(haveLufs ? dbText(dLufs) : String(u8("—")), block.getX() + 26 + meterW + 70, y - 2, 84, 14, juce::Justification::centredRight);
         drawerReadout = nums.expanded(4, 4);
+        // Volume: the word over the gutter, the fader on the meters' width, the number in the readout column.
+        y += 64;   // past the Δ bars: the word, then room for the fader's dB numbers
         g.setFont(fonts::label());
         g.setColour(faint);
-        g.drawText(tr("volume_7e5a"), volCol.getX(), volCol.getY(), 56, 16, juce::Justification::centredLeft);
-        drawerFader = {volCol.getX() + 66, volCol.getY(), std::max(40, volCol.getWidth() - 66 - 48), 14};
+        g.drawText(tr("volume_7e5a"), block.getX(), y - 44, 120, 16, juce::Justification::centredLeft);
+        drawerFader = {block.getX() + 26, y, meterW, 14};
         hFader(g, drawerFader, kSendLaw.pos(s.volumeDb), text, kSendLaw, true);
-        g.setFont(fonts::mono(13.f));
-        g.setColour(text);
-        g.drawText(dbText(s.volumeDb), volCol.getRight() - 44, volCol.getY(), 44, 16, juce::Justification::centredRight);
-        volumeField(s, {volCol.getRight() - 44, volCol.getY() - 3, 44, 22}, 13.f);
-        if (app::Core::kVolumeKeysEnabled && s.key != "zh-mic") {
+        const auto volNum = juce::Rectangle<int>(drawerFader.getRight() + 10, y - 9, 144, 32);
+        g.setFont(fonts::mono(24.f, 300));
+        g.setColour(s.muted ? dim : text);
+        g.drawText(dbText(s.volumeDb), volNum, juce::Justification::centredRight);
+        const int vw = textWidth(g.getCurrentFont(), dbText(s.volumeDb)) + 8;
+        volumeField(s, volNum.withTrimmedLeft(volNum.getWidth() - vw), 20.f);
+        if (keysRow) {
             const bool on = keysOn(s);
-            auto pill = juce::Rectangle<int>(volCol.getX(), volCol.getY() + 30, 28, 16);
+            auto pill = juce::Rectangle<int>(block.getX() + 26, y + 34, 28, 16);
             g.setColour(on ? accent : line);
             g.fillRoundedRectangle(pill.toFloat(), 8.f);
             g.setColour(on ? onAccent : dim);
             g.fillEllipse(juce::Rectangle<float>(float(on ? pill.getRight() - 14 : pill.getX() + 2), float(pill.getY() + 2), 12.f, 12.f));
             g.setFont(fonts::sans(13.f));
             g.setColour(dim);
-            auto label = juce::Rectangle<int>(pill.getRight() + 10, pill.getY() - 2, std::max(0, volCol.getRight() - pill.getRight() - 10), 20);
+            auto label = juce::Rectangle<int>(pill.getRight() + 10, pill.getY() - 2, std::max(0, meterW - 38), 20);
             g.drawFittedText(tr("mac_volume_keys_control_this_1d6c"), label, juce::Justification::centredLeft, 1, 0.85f);
             volumeKeys = pill.getUnion(label);
         }
@@ -2593,6 +2615,9 @@ void ConsoleView::mouseDown(const juce::MouseEvent& e) {
             if (r.contains(p)) { core.openEditor(id); return; }
         for (auto& [key, r] : appMutes)
             if (r.contains(p)) { for (auto& a : core.appRows()) if (a.key == key) core.setAppMuted(key, !a.muted); repaint(); return; }
+        for (auto& pin : appPins)
+            if (pin.r.contains(p)) { core.setAppPinned(pin.key, pin.name, pin.bundleID, !pin.pinned); rebuild(); return; }
+        if (pinAppHit.contains(p)) { showPinMenu(); return; }
         for (auto& [key, r] : appFaders)
             if (r.expanded(0, 6).contains(p)) {
                 if (e.getNumberOfClicks() == 2) { core.setAppGain(key, 0.f); rebuild(); return; }
@@ -2865,6 +2890,8 @@ bool ConsoleView::clickableAt(juce::Point<int> p) const {
         if (r->contains(p)) return true;
     for (auto& [k, r] : routeConnects) if (r.contains(p)) return true;
     for (auto& [k, r] : appMutes) if (r.contains(p)) return true;
+    for (auto& pin : appPins) if (pin.r.contains(p)) return true;
+    if (pinAppHit.contains(p)) return true;
     for (auto& [k, r] : appChevrons) if (r.contains(p)) return true;
     for (auto& [k, r] : appAdds) if (r.contains(p)) return true;
     for (auto& [id, r] : drawerChecks) if (r.contains(p)) return true;
@@ -3209,6 +3236,44 @@ static void askName(const String& title, const String& message, const String& in
         if (n.isNotEmpty()) done(n);
     }), true);
     if (auto* field = w->getTextEditor("v")) field->grabKeyboardFocus();   // the name can be typed at once
+}
+
+// Pin an app that is not playing: one open in the Dock, or any app bundle chosen from disk.
+void ConsoleView::showPinMenu() {
+    juce::PopupMenu m;
+    std::set<String> listed;
+    for (auto& r : core.appRows()) if (r.pinned) listed.insert(r.key);
+    std::vector<platform::NamedApp> items;
+    for (auto& a : platform::regularApps()) {
+        if (listed.count(u8(a.bundleID)) || u8(a.bundleID) == "com.zerohijack.app") continue;
+        items.push_back(a);
+        auto img = appIcon(u8(a.bundleID), u8(a.name));
+        m.addItem(juce::PopupMenu::Item(u8(a.name)).setID(int(items.size())).setImage(img.isValid() ? std::make_unique<juce::DrawableImage>(img) : nullptr));
+    }
+    if (items.empty()) m.addItem(-1, tr("no_other_open_apps_d143"), false);
+    m.addSeparator();
+    m.addItem(10000, tr("other_app_f6fa"));
+    m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this).withTargetScreenArea(localAreaToGlobal(pinAppHit)),
+                    [this, items, safe = juce::Component::SafePointer<ConsoleView>(this)](int r) {
+        if (!safe) return;
+        if (r > 0 && r <= int(items.size())) {
+            const auto& a = items[size_t(r - 1)];
+            core.setAppPinned(u8(a.bundleID), u8(a.name), u8(a.bundleID), true);
+            rebuild();
+        }
+        if (r != 10000) return;
+        appChooser = std::make_unique<juce::FileChooser>(tr("choose_an_app_to_pin_8507"), juce::File("/Applications"), "*.app");
+        appChooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                                [this, safe](const juce::FileChooser& fc) {
+            if (!safe) return;
+            const auto f = fc.getResult();
+            if (f == juce::File()) return;
+            const auto a = platform::appAt(f.getFullPathName().toStdString());
+            if (a.bundleID.empty()) return;
+            core.setAppPinned(u8(a.bundleID), u8(a.name), u8(a.bundleID), true);
+            rebuild();
+        });
+    });
 }
 
 void ConsoleView::showChainMenu(int strip, juce::Rectangle<int> at) {

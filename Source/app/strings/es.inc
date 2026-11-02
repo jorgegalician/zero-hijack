@@ -414,3 +414,8 @@
 {"load_the_scene_5f03", "Cargar la escena"},
 {"bypass_lc_7e19", "el bypass"},
 {"with_stream_deck_s_shortcuts_9e61", "Con la acción de Atajos de Stream Deck: un botón por cadena, uno por escena y otro para el bypass."},
+{"choose_an_app_to_pin_8507", "Elige una app para fijar"},
+{"no_other_open_apps_d143", "No hay más apps abiertas"},
+{"other_app_f6fa", "Otra app…"},
+{"pin_app_50fe", "Fijar app"},
+{"pin_8a3e", "Fijar "},

@@ -128,11 +128,11 @@ picker greys out pairs already in use. Strip anatomy, top to bottom:
   - A failed plug-in is a red row with a **reload icon** (retry) and a **trash icon** (remove), and the text "Plug-in
     error". Keep it that short.
 - **Out section:**
-  - L and R meters with a scale, peak per channel and one LUFS figure.
+  - L and R meters (10 px) across the section, with a scale, peak per channel and one LUFS figure on the right.
   - A **Δ meter**: two-sided, so it can show positive and negative values. It compares peak and LUFS with what reaches
     the endpoint.
-  - The Volume fader.
-  - The "Mac volume keys control this" toggle.
+  - Under the meters: the Volume fader on the meters' width, its number large (24 px, light) in the readout column.
+  - The "Mac volume keys control this" toggle under the fader.
 - **Listen section:** always visible, never in a dropdown, so you can check something in the mix in one click. It has two
   segmented controls:
   - Stereo / Mono / Side / Left / Right;
@@ -140,9 +140,12 @@ picker greys out pairs already in use. Strip anatomy, top to bottom:
   - Anything other than Stereo · Full turns on Altered.
 - **Apps section (System):** each app row has:
   - a **chevron**, accent when the app has plug-ins and grey when it has none;
-  - the real app icon, its name, a fader, dB, and M/S;
+  - the real app icon, its name, a fader, dB, M, and a **pin** (filled accent when pinned, an outline otherwise). A
+    pinned app stays listed while it is silent; unpinning a silent app removes its row.
   - for apps with plug-ins, a summary ("2 plug-ins · 0,00 ms").
   - Clicking the chevron expands the app's plug-ins (same row style) with "+ Add plug-in".
+  - "+ Pin app" in accent text ends the list. Its menu lists the apps open in the Dock, then "Other app…" (a file chooser
+    in /Applications).
   - Idle apps are dimmed.
   - A footnote names apps that play outside Zero Hijack, with "How to route them".
 

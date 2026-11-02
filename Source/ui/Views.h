@@ -182,6 +182,11 @@ private:
     void showRouteMenu(int strip, juce::Rectangle<int> at);
     void showChainMenu(int strip, juce::Rectangle<int> at);
     std::vector<std::pair<juce::String, juce::Rectangle<int>>> appChevrons, appAdds, appFaders, appMutes;
+    struct AppPin { juce::String key, name, bundleID; bool pinned; juce::Rectangle<int> r; };
+    std::vector<AppPin> appPins;           // each app row's pin: a pinned app stays listed while it is silent
+    juce::Rectangle<int> pinAppHit;        // "+ Pin app" under the list
+    std::unique_ptr<juce::FileChooser> appChooser;
+    void showPinMenu();
     juce::String dragApp;                                           // the app whose row fader is being dragged     // app key → chevron / its "+ Add plug-in"   // slot id → check mark / name
     std::map<juce::String, app::AppPeak> appLevels;                 // linear left and right peak per app, sampled on the timer
     void stereoBars(juce::Graphics&, juce::Rectangle<int> area, float left, float right) const;   // two thin horizontal meters, L over R

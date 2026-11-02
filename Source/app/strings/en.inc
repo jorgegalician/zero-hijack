@@ -414,3 +414,8 @@
 {"load_the_scene_5f03", "Load the scene"},
 {"bypass_lc_7e19", "bypass"},
 {"with_stream_deck_s_shortcuts_9e61", "With Stream Deck's Shortcuts action: one button per chain, one per scene and one for bypass."},
+{"choose_an_app_to_pin_8507", "Choose an app to pin"},
+{"no_other_open_apps_d143", "No other open apps"},
+{"other_app_f6fa", "Other app…"},
+{"pin_app_50fe", "Pin app"},
+{"pin_8a3e", "Pin "},
