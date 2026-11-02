@@ -247,7 +247,7 @@ public:
     // Left and right peak per app, for the stereo meters. The driver publishes one peak per app for now, so both sides show
     // it until it reports each channel.
     std::map<juce::String, AppPeak> takeAppPeaksStereo();
-    static constexpr float kAppMinDb = -60.f, kAppMaxDb = 12.f;
+    static constexpr float kAppMinDb = -60.f, kAppMaxDb = 6.f;   // no fader goes above +6 dB
 
     // ---- interface preferences
     UiPrefs uiPrefs() const { return ui_; }          // a copy, to change and hand back

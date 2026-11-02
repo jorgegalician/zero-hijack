@@ -85,8 +85,8 @@ picker greys out pairs already in use. Strip anatomy, top to bottom:
 5. **Latency:** a number with a dotted underline, then "ms".
 6. **Meter and fader:** vertical; a meter per channel with a peak tick, and a fader with a 2 px handle.
    - **Fader law** (every dB fader): linear in dB from −6 dB to the top; a soft curve from −12 to −6 dB; a steep
-     cubic fall below −12 dB. Send, volume and app faders put −12 dB at 25 % and −6 dB at 45 %, so the top 55 % is
-     the −6…+6 dB range (0 dB at 72.5 %). Meters stay linear in dB; the strip fader has its own hairline marks (0, −6,
+     fall below −12 dB (power 1.8). Every fader puts −12 dB at 31 % and −6 dB at 49 %, so the top 51 % is the −6…+6 dB
+     range (0 dB at 74.5 %). Meters stay linear in dB; the strip fader has its own hairline marks (0, −6,
      −12, −24 dB) on its right, since it no longer shares the meter's scale.
    - **Typed values:** clicking the dB number beside any fader turns it into a field. Return or a click elsewhere
      applies it, Esc cancels. "−3", "−3,5", "+2 dB" and "-inf" all work.
@@ -103,7 +103,8 @@ picker greys out pairs already in use. Strip anatomy, top to bottom:
 - **Opening:** clicking a strip header shrinks the console to a compact row. Each strip in the row keeps its name, chain
   name · plug-in count, latency, a mini meter and the M/B/L keys. The open strip has the `selected` background.
   The others take the console's header hover, since a click switches the drawer to them.
-- **Closing:** the × in the drawer's top-right corner, or Esc, closes it and restores the full console.
+- **Closing:** Esc, or a click on the open strip in the compact row, closes it and restores the full console. There is no
+  close button.
 - **Drawer header:**
   - A label line: `Output · USB Audio Interface, 5/6 ▾`. Clicking it changes the device.
   - The endpoint name, 32 px bold.
@@ -127,6 +128,7 @@ picker greys out pairs already in use. Strip anatomy, top to bottom:
   - "+ Add plug-in" in accent text ends the list. Inside drawers it's spelled out; in console strips it's only the icon.
   - A failed plug-in is a red row with a **reload icon** (retry) and a **trash icon** (remove), and the text "Plug-in
     error". Keep it that short.
+- **From and To sections:** the sends sit in two columns, filled top to bottom, each fader taking its column's width.
 - **Out section:**
   - L and R meters (10 px) across the section, with a scale, peak per channel and one LUFS figure on the right.
   - A **Δ meter**: two-sided, so it can show positive and negative values. It compares peak and LUFS with what reaches
@@ -142,7 +144,8 @@ picker greys out pairs already in use. Strip anatomy, top to bottom:
   - a **chevron**, accent when the app has plug-ins and grey when it has none;
   - the real app icon, its name, a fader, dB, M, and a **pin** (filled accent when pinned, an outline otherwise). A
     pinned app stays listed while it is silent; unpinning a silent app removes its row.
-  - for apps with plug-ins, a summary ("2 plug-ins · 0,00 ms").
+  - for apps with plug-ins, a summary ("2 plug-ins · 0,00 ms") under the name, so the fader keeps the row's width.
+  - App faders run from −60 to +6 dB, like every other fader.
   - Clicking the chevron expands the app's plug-ins (same row style) with "+ Add plug-in".
   - "+ Pin app" in accent text ends the list. Its menu lists the apps open in the Dock, then "Other app…" (a file chooser
     in /Applications).

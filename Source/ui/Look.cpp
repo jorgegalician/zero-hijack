@@ -306,7 +306,7 @@ void showFeedbackMenu(juce::Component& target) {
 // ------------------------------------------------------------------ faders
 
 namespace {
-constexpr float kSteepPow = 3.f;
+constexpr float kSteepPow = 1.8f;
 // The -12..-6 dB zone as a cubic (Hermite) from 0 to 1 over t = 0..1, leaving with slope m0 and arriving with m1, so the
 // fader has no kink where the zones meet.
 float softCurve(float t, float m0, float m1) {

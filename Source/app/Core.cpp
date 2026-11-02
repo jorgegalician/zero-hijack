@@ -2795,7 +2795,7 @@ void Core::loadState() {
             const juce::String name = a["name"].toString(), bundle = a["bundleID"].toString();
             const juce::String key = prefKey(bundle, name);
             if (key.isEmpty()) continue;
-            appPrefs_[key] = {bundle, name, bool(a["pinned"]), float(double(a["gainDb"])), bool(a["muted"])};
+            appPrefs_[key] = {bundle, name, bool(a["pinned"]), juce::jlimit(kAppMinDb, kAppMaxDb, float(double(a["gainDb"]))), bool(a["muted"])};
         }
 
     readEndpoints(*o);

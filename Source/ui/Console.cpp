@@ -340,7 +340,6 @@ void ConsoleView::collectA11y(std::vector<A11ySpec>& out) {
     add(tr("a11y_add_output"), 0, addOutput);
     if (open >= 0 && size_t(open) < strips.size()) {
         const String who = strips[size_t(open)].name;
-        add(tr("close_3c98") + " " + who, 0, drawerClose);
         if (renamable(strips[size_t(open)])) add(tr("rename_4e18") + " " + who, 0, drawerTitle);
         if (!drawerFader.isEmpty()) {
             A11ySpec sp;
@@ -1426,14 +1425,6 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
     routeConnects.clear();
     routeLabels.clear();
     toMicRow = toMixRow = {};
-    // Close sits just above the title, into the right padding.
-    drawerClose = {area.getRight() - 4, area.getY() - 8, 16, 16};
-    {
-        const float t = hv(drawerClose.expanded(6));
-        g.setColour(control.withAlpha(t));
-        g.fillRoundedRectangle(drawerClose.expanded(6).toFloat(), 4.f);
-        icon(g, icons::close, drawerClose.toFloat(), dim.interpolatedWith(text, t), 1.8f);
-    }
     auto head = area.removeFromTop(64);
     // The close control occupies the corner. The latency block stops short of it, with the artboard's gap.
     auto latCol = head.removeFromRight(240).withTrimmedRight(36).withTrimmedBottom(14);
@@ -1548,17 +1539,33 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
         g.setColour(on ? text : faint);
         g.drawFittedText(name, row.getX() + 20, row.getY(), 100, row.getHeight(), juce::Justification::centredLeft, 1, 0.9f);
         if (!on) return;
-        auto fader = juce::Rectangle<int>(row.getX() + 132, row.getCentreY() - 7, 220, 14);
+        // The fader takes the row; a note keeps its room after the number only when the fader still gets 160 px.
+        g.setFont(fonts::label());
+        const int noteW = note.isNotEmpty() ? textWidth(g.getCurrentFont(), note) + 16 : 0;
+        const bool showNote = noteW > 0 && row.getWidth() - 132 - 72 - noteW >= 160;
+        auto fader = juce::Rectangle<int>(row.getX() + 132, row.getCentreY() - 7, std::max(60, row.getWidth() - 132 - 72 - (showNote ? noteW : 0)), 14);
         hFader(g, fader, kSendLaw.pos(db), text, kSendLaw, true);
         if (dragName.isNotEmpty()) { routeFaders.push_back({dragName, fader.expanded(0, 8)}); routeLabels[dragName] = name; }
         g.setFont(fonts::mono(13.f));
         g.setColour(text);
         g.drawText(dbText(db) + (unitDb ? " dB" : String()), fader.getRight() + 8, row.getY(), 64, row.getHeight(), juce::Justification::centredRight);
         if (dragName.isNotEmpty()) routeField(dragName, {fader.getRight() + 8, row.getY(), 64, row.getHeight()});
-        if (note.isNotEmpty()) {
+        if (showNote) {
             g.setFont(fonts::label());
             g.setColour(faint);
             g.drawText(note, fader.getRight() + 80, row.getY(), std::max(0, row.getRight() - fader.getRight() - 80), row.getHeight(), juce::Justification::centredLeft);
+        }
+    };
+    // Sends in two columns, filled top to bottom, as in the System drawer's To. Returns the section height it needs.
+    struct Send { String name; bool on; float db; String dragName, connectKey, note; };
+    auto sendGridHeight = [](size_t n) { return kScaleRoom + 16 + int((n + 1) / 2) * 36 + 8; };
+    auto sendGrid = [&](const std::vector<Send>& sends, int x, int y0) {
+        const int rowsN = std::max(1, int((sends.size() + 1) / 2));
+        const int colW = std::max(200, (area.getRight() - x - 40) / 2);
+        for (size_t i = 0; i < sends.size(); ++i) {
+            const int col = int(i) / rowsN, row = int(i) % rowsN;
+            const auto& sd = sends[i];
+            sendRow({x + col * (colW + 40), y0 + row * 36, colW, 28}, sd.name, sd.on, sd.db, sd.dragName, sd.connectKey, true, sd.note);
         }
     };
     auto dbScale = [&](juce::Rectangle<int> r) {
@@ -1626,9 +1633,10 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
                 const int nw = textWidth(g.getCurrentFont(), a.name);
                 g.drawText(a.name, nameX, ry + 6, nw + 2, 22, juce::Justification::centredLeft);
                 int nameEnd = nameX + nw;
-                // chevron 16, icon 20, name 120, then the 200 px fader. A long name pushes the fader right.
+                // chevron 16, icon 20, name 120, then the fader up to the dB, M and pin on the right.
                 const int faderX = std::max(nameEnd + 16, x + 192);
-                const auto fader = juce::Rectangle<int>(faderX, ry + 10, 200, 14);
+                const int tail = 12 + 56 + 12 + 24 + 6 + 24;
+                const auto fader = juce::Rectangle<int>(faderX, ry + 10, std::max(120, right - tail - faderX), 14);
                 appFaders.push_back({a.key, fader});
                 const float pos = kAppLaw.pos(a.muted ? app::Core::kAppMinDb : a.gainDb);
                 hFader(g, fader, pos, text, kAppLaw, true);
@@ -1666,9 +1674,10 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
                     const double ms = 1000.0 * lat / rate;
                     g.setFont(fonts::sans(12.f));
                     g.setColour(dim);
-                    g.drawText(String(int(slots.size())) + " " + (slots.size() == 1 ? tr("plug_in_lc_3f2e") : tr("plug_ins_4a10"))
-                               + u8(" · ") + num(ms, ms < 10.0 ? 2 : 1) + " ms",
-                               pinR.getRight() + 12, ry + 6, std::max(0, right - pinR.getRight() - 12), 22, juce::Justification::centredLeft);
+                    // Under the name, so the fader keeps the row's width.
+                    g.drawFittedText(String(int(slots.size())) + " " + (slots.size() == 1 ? tr("plug_in_lc_3f2e") : tr("plug_ins_4a10"))
+                                     + u8(" · ") + num(ms, ms < 10.0 ? 2 : 1) + " ms",
+                                     {nameX, ry + 26, std::max(0, faderX - 12 - nameX), 16}, juce::Justification::centredLeft, 1, 0.85f);
                 }
             }
             y += kAppH;
@@ -1776,13 +1785,14 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
         g.drawText(cur, sourceHit.withTrimmedLeft(12), juce::Justification::centredLeft);
         icon(g, icons::chevron, juce::Rectangle<float>(float(sourceHit.getRight() - 22), float(sourceHit.getCentreY() - 6), 12.f, 12.f), dim, 2.f);
         y += 40;
-        const int mw = std::min(520, area.getRight() - x - 76);
-        dbScale({x, y, mw, 12});
+        // The same width and columns as the Out meters of an output drawer.
+        const int mx = x + 26, mw = std::max(80, area.getRight() - x - 26 - 10 - 50 - 10 - 84);
+        dbScale({mx, y, mw, 12});
         g.setFont(fonts::label());
         g.setColour(faint);
-        g.drawText(tr("peak_2a70"), x + mw + 12, y, 64, 12, juce::Justification::centredRight);
+        g.drawText(tr("peak_2a70"), mx + mw + 10, y, 50, 12, juce::Justification::centredRight);
         y += 18;
-        auto meter = juce::Rectangle<int>(x, y, mw, 6);
+        auto meter = juce::Rectangle<int>(mx, y, mw, 10);
         g.setColour(panelLine);
         g.fillRect(meter);
         const float lin = s.peakL;
@@ -1791,34 +1801,30 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
         if (s.holdL > 1e-4f) {
             const int tx = meter.getX() + int(float(meter.getWidth()) * meterPos(s.holdL));
             g.setColour(text);
-            g.fillRect(tx, meter.getY() - 3, 1, 12);
+            g.fillRect(tx, meter.getY() - 3, 1, meter.getHeight() + 6);
         }
         g.setFont(fonts::mono(13.f));
         g.setColour(text);
-        g.drawText(dbText(toDb(s.holdL)), meter.getRight() + 12, y - 4, 64, 16, juce::Justification::centredRight);
+        g.drawText(dbText(toDb(s.holdL)), meter.getRight() + 10, y - 2, 50, 14, juce::Justification::centredRight);
         g.setFont(fonts::label());
         g.setColour(faint);
-        g.drawText(tr("gain_is_set_on_the_interface_7d4b"), x, y + 16, area.getRight() - x, 16, juce::Justification::centredLeft);
+        g.drawText(tr("gain_is_set_on_the_interface_7d4b"), mx, y + 20, area.getRight() - mx, 16, juce::Justification::centredLeft);
     } else {
         int nIn = 0;
         for (auto& in : core.inputPaths()) ++nIn;
         const bool micOut = s.key == "zh-mic";
         const String dest = micOut ? String("zh-mic") : s.kind == Strip::Main ? String("main") : s.name;
-        const int rowsN = (micOut ? 0 : 1) + nIn;
-        const int h = kScaleRoom + 16 + rowsN * 36 + 8;
-        const int x = section(g, area, tr("from_5a3c"), h, kScaleRoom);
-        int y = area.getY() - h + kScaleRoom + 12;
-        if (!micOut) {
-            const float sysDb = core.systemSendDb(dest);
-            sendRow({x, y, area.getRight() - x, 28}, tr("system_5f1a"), true, sysDb, "sys:" + dest, {}, true, {});
-            y += 36;
-        }
+        std::vector<Send> sends;
+        if (!micOut) sends.push_back({tr("system_5f1a"), true, core.systemSendDb(dest), "sys:" + dest, {}, {}});
         for (auto& in : core.inputPaths()) {
             const bool on = core.routeOn(in.name, dest);
             const String key = routeKey(in.name, dest);
-            sendRow({x, y, area.getRight() - x, 28}, in.name, on, core.routeDb(in.name, dest), on ? key : String(), key, true, {});
-            y += 36;
+            sends.push_back({in.name, on, core.routeDb(in.name, dest), on ? key : String(), key, {}});
         }
+        (void) nIn;
+        const int h = sendGridHeight(sends.size());
+        const int x = section(g, area, tr("from_5a3c"), h, kScaleRoom);
+        sendGrid(sends, x, area.getY() - h + kScaleRoom + 12);
     }
     {
         const int h = std::max(64, 54 + int(s.slots.size()) * kRowH);
@@ -1937,19 +1943,17 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
         std::vector<const Strip*> outs;
         for (auto& o : strips)
             if ((o.kind == Strip::Main || o.kind == Strip::Output) && o.key != "zh-mic") outs.push_back(&o);
-        const int rowsN = 1 + int(outs.size());
-        const int h = kScaleRoom + 12 + rowsN * 36 + 8;
-        const int x = section(g, area, tr("to_8f3a"), h, kScaleRoom);
-        int y = area.getY() - h + kScaleRoom + 10;
-        sendRow({x, y, area.getRight() - x, 28}, "ZH Mic", toMic, micDb, toMic ? micKey : String(), micKey, true, toMic ? note : String());
-        y += 36;
+        std::vector<Send> sends;
+        sends.push_back({"ZH Mic", toMic, micDb, toMic ? micKey : String(), micKey, toMic ? note : String()});
         for (auto& o : outs) {
             const String dest = o->kind == Strip::Main ? String("main") : o->name;
             const bool on = core.routeOn(s.name, dest);
             const String key = routeKey(s.name, dest);
-            sendRow({x, y, area.getRight() - x, 28}, o->name, on, core.routeDb(s.name, dest), on ? key : String(), key, true, {});
-            y += 36;
+            sends.push_back({o->name, on, core.routeDb(s.name, dest), on ? key : String(), key, {}});
         }
+        const int h = sendGridHeight(sends.size());
+        const int x = section(g, area, tr("to_8f3a"), h, kScaleRoom);
+        sendGrid(sends, x, area.getY() - h + kScaleRoom + 12);
     }
     // Out: the meters across the section, then the volume under them on the same width. The number has no unit. The toggle
     // comes before its words.
@@ -2542,7 +2546,6 @@ void ConsoleView::mouseDown(const juce::MouseEvent& e) {
             }
     if (open >= 0 && size_t(open) < strips.size()) {
         auto& s = strips[size_t(open)];
-        if (drawerClose.contains(p)) { openDrawer(-1); return; }
         if (p.y >= stripsArea().getY() + kCompactH && drawerTitle.contains(p)) { beginRename(open); return; }
         if (volumeKeys.contains(p)) {
             if (s.kind == Strip::Main || keysOn(s)) core.setVolumeKeysTarget({});

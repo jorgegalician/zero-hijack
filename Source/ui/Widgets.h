@@ -134,7 +134,7 @@ private:
 class GainSlider : public juce::Component {
 public:
     std::function<void(float)> onChange;   // dB
-    float minDb = -60.f, maxDb = 12.f;
+    float minDb = -60.f, maxDb = 6.f;
     float level = -1.f;                    // 0..1 thin meter under the track; < 0 hides it
     bool dimmed = false;
     float thumbPx = 14.f;
