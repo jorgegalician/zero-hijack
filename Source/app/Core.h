@@ -130,6 +130,9 @@ public:
     void setOutputGainDb(const juce::String& name, float gainDb);   // live, while a fader moves: no chain publish
     static juce::String outputOwner(const juce::String& name) { return "out:" + name; }
     static bool isOutputOwner(const juce::String& owner) { return owner.startsWith("out:"); }
+    static constexpr const char* kSystemOwner = "system";   // the System input's own chain, on every app before the routes
+    static bool isSystemOwner(const juce::String& owner) { return owner == kSystemOwner; }
+    static bool isEndpointOwner(const juce::String& owner) { return isOutputOwner(owner) || isInputOwner(owner) || isSystemOwner(owner); }
 
     // ---- scenes: the routing and every chain (endpoints, app chains, plug-in states), saved under a name and recalled
     // in one go (docs/DESIGN.md §2). The output device itself is not part of a scene.
@@ -473,6 +476,9 @@ private:
     bool endpointNameTaken(const juce::String& name, bool againstMainLabel) const;   // caller holds lock_
     InputPathState* findInput(const juce::String& owner);   // under lock_
     std::vector<OutputPathState> outputs_;   // under lock_
+    struct SystemChainState { std::vector<engine::SlotPtr> slots; juce::String chainName; bool chainModified = false; };
+    SystemChainState system_;   // under lock_
+    SystemChainState* findSystem(const juce::String& owner) { return isSystemOwner(owner) ? &system_ : nullptr; }   // under lock_
     OutputPathState* findOutput(const juce::String& owner);   // by owner key; under lock_   // the driver lane of each app chain; kept while it exists so audio never jumps
     std::map<juce::String, std::vector<SlotView>> demoAppSlots_;
     int nextId_ = 1;

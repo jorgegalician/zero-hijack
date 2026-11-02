@@ -557,6 +557,7 @@ std::vector<SlotPtr> Core::allSlots() const {
     for (auto& [key, list] : appChains_) all.insert(all.end(), list.begin(), list.end());
     for (auto& o : outputs_) all.insert(all.end(), o.slots.begin(), o.slots.end());
     for (auto& i : inputs_) all.insert(all.end(), i.slots.begin(), i.slots.end());
+    all.insert(all.end(), system_.slots.begin(), system_.slots.end());
     return all;
 }
 
@@ -573,6 +574,8 @@ bool Core::ownerOf(int id, juce::String& owner) const {
     for (auto& i : inputs_)
         for (auto& s : i.slots)
             if (s->id == id) { owner = inputOwner(i.name); return true; }
+    for (auto& s : system_.slots)
+        if (s->id == id) { owner = kSystemOwner; return true; }
     return false;
 }
 
@@ -587,6 +590,7 @@ std::vector<SlotPtr> Core::listOf(const juce::String& owner) const {
         for (auto& i : inputs_) if (inputOwner(i.name) == owner) return i.slots;
         return {};
     }
+    if (isSystemOwner(owner)) return system_.slots;
     auto it = appChains_.find(owner);
     return it == appChains_.end() ? std::vector<SlotPtr>() : it->second;
 }
@@ -597,7 +601,7 @@ void Core::setList(const juce::String& owner, std::vector<SlotPtr> slots) {
         rebuildChainFrom(std::move(slots));
         return;
     }
-    if (isOutputOwner(owner) || isInputOwner(owner)) {
+    if (isEndpointOwner(owner)) {
         std::vector<SlotPtr> master;
         {
             juce::ScopedLock sl(lock_);
@@ -608,6 +612,7 @@ void Core::setList(const juce::String& owner, std::vector<SlotPtr> slots) {
             };
             if (auto* o = findOutput(owner)) touch(o);
             else if (auto* i = findInput(owner)) touch(i);
+            else if (auto* y = findSystem(owner)) touch(y);
             master = chain_->slots;
         }
         rebuildChainFrom(std::move(master));
@@ -655,6 +660,7 @@ void Core::rebuildChainFrom(std::vector<SlotPtr> slots) {
     {
         juce::ScopedLock sl(lock_);
         fresh->lanes = laneChains();
+        fresh->system = system_.slots;
         bool keysMain = kVolumeKeysEnabled && volumeKeysTarget_.isEmpty();
         if (kVolumeKeysEnabled && !keysMain) {
             bool found = false;
@@ -991,7 +997,7 @@ int Core::appChainCount() const {
 }
 
 bool Core::canAddToApp(const juce::String& appKey) const {
-    if (appKey.isEmpty() || isOutputOwner(appKey) || isInputOwner(appKey)) return true;
+    if (appKey.isEmpty() || isEndpointOwner(appKey)) return true;
     if (preview_) return true;
     juce::ScopedLock sl(lock_);
     return appChains_.count(appKey) || int(appChains_.size()) < kMaxAppChains;
@@ -1105,6 +1111,7 @@ void Core::removeInputPath(const juce::String& name) {
 }
 
 void Core::setInputPath(const juce::String& name, float gainDb, bool muted, bool toMix, bool toMic) {
+    stateDirty_ = true;
     std::vector<SlotPtr> master;
     {
         juce::ScopedLock sl(lock_);
@@ -1120,6 +1127,7 @@ void Core::setInputPath(const juce::String& name, float gainDb, bool muted, bool
 }
 
 void Core::setInputChannel(const juce::String& name, int channel, bool mono) {
+    stateDirty_ = true;
     {
         juce::ScopedLock sl(lock_);
         auto* i = findInput(inputOwner(name));
@@ -1295,12 +1303,14 @@ bool Core::mainOwnMuted() const {
 }
 
 void Core::setMainGainDb(float gainDb) {
+    stateDirty_ = true;
     juce::ScopedLock sl(lock_);
     mainGainDb_ = gainDb <= -99.f ? -100.f : gainDb;
     storeGain(mainGainLin_, mainGainDb_ <= -99.f ? 0.f : juce::Decibels::decibelsToGain(mainGainDb_));
 }
 
 void Core::setMainOwnMuted(bool muted) {
+    stateDirty_ = true;
     std::vector<SlotPtr> master;
     {
         juce::ScopedLock sl(lock_);
@@ -1381,6 +1391,7 @@ float Core::sendLinear(const InputPathState& in, const juce::String& dest) const
 }
 
 void Core::setOutputGainDb(const juce::String& name, float gainDb) {
+    stateDirty_ = true;
     juce::ScopedLock sl(lock_);
     auto* o = findOutput(outputOwner(name));
     if (!o) return;
@@ -1389,6 +1400,7 @@ void Core::setOutputGainDb(const juce::String& name, float gainDb) {
 }
 
 void Core::setInputGainDb(const juce::String& name, float gainDb) {
+    stateDirty_ = true;
     juce::ScopedLock sl(lock_);
     auto* in = findInput(inputOwner(name));
     if (!in) return;
@@ -1417,6 +1429,7 @@ float Core::routeDb(const juce::String& input, const juce::String& dest) const {
 }
 
 void Core::setRouteDb(const juce::String& input, const juce::String& dest, float db) {
+    stateDirty_ = true;
     juce::ScopedLock sl(lock_);
     auto* in = findInput(inputOwner(input));
     if (!in) return;
@@ -1428,6 +1441,7 @@ void Core::setRouteDb(const juce::String& input, const juce::String& dest, float
 }
 
 void Core::setRouteOn(const juce::String& input, const juce::String& dest, bool on) {
+    stateDirty_ = true;
     juce::ScopedLock sl(lock_);
     auto* in = findInput(inputOwner(input));
     if (!in) return;
@@ -1446,6 +1460,7 @@ float Core::systemSendDb(const juce::String& dest) const {
 }
 
 void Core::setSystemSendDb(const juce::String& dest, float db) {
+    stateDirty_ = true;
     juce::ScopedLock sl(lock_);
     const float stored = db <= -99.f ? -100.f : db;
     const float g = stored <= -99.f ? 0.f : juce::Decibels::decibelsToGain(stored);
@@ -1464,6 +1479,7 @@ void Core::broadcast() {
 }
 
 void Core::setOutputPath(const juce::String& name, int pair, float gainDb, bool muted) {
+    stateDirty_ = true;
     std::vector<SlotPtr> master;
     {
         juce::ScopedLock sl(lock_);
@@ -1613,6 +1629,7 @@ juce::String Core::endpointChain(const juce::String& owner) const {
     juce::ScopedLock sl(lock_);
     for (auto& o : outputs_) if (outputOwner(o.name) == owner) return o.chainName;
     for (auto& i : inputs_) if (inputOwner(i.name) == owner) return i.chainName;
+    if (isSystemOwner(owner)) return system_.chainName;
     return {};
 }
 
@@ -1620,6 +1637,7 @@ bool Core::endpointChainModified(const juce::String& owner) const {
     juce::ScopedLock sl(lock_);
     for (auto& o : outputs_) if (outputOwner(o.name) == owner) return o.chainModified;
     for (auto& i : inputs_) if (inputOwner(i.name) == owner) return i.chainModified;
+    if (isSystemOwner(owner)) return system_.chainModified;
     return false;
 }
 
@@ -1633,6 +1651,7 @@ void Core::saveEndpointChain(const juce::String& owner, const juce::String& rawN
         auto mark = [&](auto* e) { if (e) { e->chainName = name; e->chainModified = false; } };
         mark(findOutput(owner));
         mark(findInput(owner));
+        mark(findSystem(owner));
     }
     clearError();
     stateDirty_ = true;
@@ -1680,6 +1699,7 @@ void Core::loadEndpointChain(const juce::String& owner, const juce::String& rawN
             auto mark = [&](auto* e) { if (e && !e->slots.empty()) { e->chainName = name; e->chainModified = false; } };
             mark(findOutput(owner));
             mark(findInput(owner));
+            mark(findSystem(owner));
         }
         if (errors->isEmpty()) clearError();
         else lastError_ = Error{Err::PluginLoad, errors->joinIntoString("  ").toStdString()};
@@ -2525,6 +2545,20 @@ void Core::writeEndpoints(juce::DynamicObject& root) {
                 }
                 slotsVar.add(juce::var(o.get()));
             }
+        for (auto& s : system_.slots) {
+            juce::DynamicObject::Ptr o = new juce::DynamicObject();
+            o->setProperty("id", s->id);
+            o->setProperty("app", juce::String(kSystemOwner));
+            o->setProperty("active", s->wantActive.load());
+            if (!s->alias.empty()) o->setProperty("alias", u8(s->alias));
+            if (auto xml = s->description.createXml()) o->setProperty("description", xml->toString());
+            if (s->plugin) {
+                juce::MemoryBlock state;
+                s->plugin->getStateInformation(state);
+                o->setProperty("state", state.toBase64Encoding());
+            }
+            slotsVar.add(juce::var(o.get()));
+        }
         // Slots that have not finished loading yet must survive a quit.
         for (auto& p : pending_) {
             juce::DynamicObject::Ptr o = new juce::DynamicObject();
@@ -2580,6 +2614,7 @@ void Core::writeEndpoints(juce::DynamicObject& root) {
         root.setProperty("inputs", ins);
         if (mainFromSystemDb_ != 0.f) root.setProperty("mainFromSystemDb", mainFromSystemDb_);
         if (mainName_.isNotEmpty()) root.setProperty("mainName", mainName_);
+        if (system_.chainName.isNotEmpty()) { root.setProperty("systemChain", system_.chainName); if (system_.chainModified) root.setProperty("systemChainModified", true); }
         if (chainName_.isNotEmpty()) { root.setProperty("chainName", chainName_); if (chainModified_) root.setProperty("chainModified", true); }
         if (mainGainDb_ != 0.f) root.setProperty("mainGainDb", mainGainDb_);
         if (mainMuted_) root.setProperty("mainMuted", true);
@@ -2815,6 +2850,10 @@ void Core::readEndpoints(const juce::DynamicObject& o) {
             }
 
     mainName_ = o.getProperty("mainName").toString();
+    system_ = {};
+    system_.chainName = o.getProperty("systemChain").toString();
+    system_.chainModified = bool(o.getProperty("systemChainModified"));
+    if (system_.chainName.isNotEmpty() && !chainFile(system_.chainName).existsAsFile()) system_ = {};
     chainName_ = o.getProperty("chainName").toString();   // the listening pair's saved chain, so a recalled scene names it right
     chainModified_ = bool(o.getProperty("chainModified"));
     if (chainName_.isNotEmpty() && !chainFile(chainName_).existsAsFile()) { chainName_ = {}; chainModified_ = false; }
@@ -2888,6 +2927,10 @@ void Core::instantiateSaved() {
                 }
                 if (isInputOwner(key)) {
                     if (auto* in = findInput(key)) in->slots = std::move(list);
+                    continue;
+                }
+                if (isSystemOwner(key)) {
+                    system_.slots = std::move(list);
                     continue;
                 }
                 if (lane >= kMaxAppChains) break;

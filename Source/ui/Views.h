@@ -175,7 +175,8 @@ private:
     int hoveredSlot = 0;       // plug-in row under the pointer; 0 is none. Preview paints Pro-L 2 until the pointer moves
     int latencyAt(juce::Point<int>) const;   // the Altered banner's way out
     juce::Rectangle<int> drawerClose, drawerMute, drawerBypass, drawerAdd, drawerRemove;
-    std::vector<std::pair<juce::String, juce::Rectangle<int>>> listenHits;   // monitor name → segment
+    struct ListenHit { juce::String name, label; juce::Rectangle<int> r; bool on = false; };
+    std::vector<ListenHit> listenHits;   // the Listen segments as last painted
     std::vector<std::pair<int, juce::Rectangle<int>>> drawerChecks, drawerNames, drawerMore;   // slot id → check / name / ⋯
     void showSlotMenu(int id, juce::Rectangle<int> at);
     void showRouteMenu(int strip, juce::Rectangle<int> at);

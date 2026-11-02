@@ -1216,6 +1216,7 @@ void Engine::process(AudioBufferList* out, const AudioTimeStamp* outTime) {
     // The app mix, kept aside. Each destination takes its own amount of it. Inputs are mixed in afterwards, per send.
     std::memcpy(laneL_.data(), mainL_.data(), size_t(frames) * sizeof(float));
     std::memcpy(laneR_.data(), mainR_.data(), size_t(frames) * sizeof(float));
+    if (chain && !chain->system.empty()) runSlots(chain->system, laneL_.data(), laneR_.data(), frames, bypass || chain->appsBypass);
 
     // Hardware inputs, each through its own chain, captured once. A send is an extra gain on top of the input fader.
     int stored = 0;

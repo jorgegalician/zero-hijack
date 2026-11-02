@@ -136,6 +136,7 @@ struct Chain {
     bool mainMuted = false;                        // the main pair's own mute, while the volume keys sit on another output
     std::vector<SlotPtr> slots;
     std::vector<std::vector<SlotPtr>> lanes;
+    std::vector<SlotPtr> system;                   // the System input's chain: on the app mix, before it goes to any output
     std::vector<OutputPath> outputs;
     std::vector<InputPath> inputs;
     std::shared_ptr<std::atomic<float>> mainFromSystem;  // how much system sound the main pair receives

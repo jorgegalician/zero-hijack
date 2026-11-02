@@ -474,6 +474,7 @@ void ConsoleView::collectA11y(std::vector<A11ySpec>& out) {
         for (auto& [k, r] : appMutes) add(tr("mute_3d6a") + " " + k, 1, r);
         for (auto& [k, r] : appAdds) add(tr("add_plug_in_a669") + ": " + k, 0, r);
         for (auto& [k, r] : routeConnects) add(k, 1, r);
+        for (auto& h : listenHits) add(tr("listen_label") + ": " + h.label, 1, h.r, h.on);
     }
     add(tr("buffer_size_7b3e"), 0, footerHit);
     if (!out.empty() && out.back().r == footerHit) out.back().describe = [this] { return footerRateBuffer; };
@@ -613,7 +614,8 @@ void ConsoleView::rebuild() {
         return devFull;
     };
     const int nOut = 1 + int(core.outputPaths().size());   // the main pair plus every extra output; the virtual mic is not one of them
-    const String toOutputs = String(nOut) + " " + tr("outputs_3a9e").toLowerCase();
+    auto outputsText = [](int n) { return String(n) + " " + (n == 1 ? tr("output_c3c5") : tr("outputs_3a9e")).toLowerCase(); };
+    const String toOutputs = outputsText(nOut);
     auto listenLine = [&] {
         auto word = [](const String& id) -> String {
             if (id == "mono") return tr("mono_2c8b");
@@ -658,11 +660,15 @@ void ConsoleView::rebuild() {
         s.routeLabel = tr("to_8f3a");
         s.routeValue = toOutputs;
         s.route = s.routeLabel + " " + s.routeValue;
-        s.chain = tr("no_chain_41c2");
         s.drawerLabel = tr("input_6c2d") + u8(" · ") + tr("system_source_8c40");
         s.hasFader = false;
-        s.key = "system";
-        s.latencyParts = 0;   // nothing is added to System itself: its plug-ins are per app
+        s.key = app::Core::kSystemOwner;
+        s.latencyParts = 0;   // like an input: only its own plug-ins
+        s.slots = core.appSlots(s.key);
+        s.chain = s.slots.empty() ? tr("no_chain_41c2") : (core.endpointChain(s.key).isNotEmpty() ? core.endpointChain(s.key) : tr("unsaved_chain_5a90"));
+        int pluginLat = 0;
+        for (auto& v : s.slots) if (v.active) pluginLat += v.latency;
+        s.latencyMs = ms(pluginLat);
         next.push_back(std::move(s));
     }
     for (auto& in : core.inputPaths()) {
@@ -682,8 +688,8 @@ void ConsoleView::rebuild() {
         const bool mic = core.routeOn(in.name, "zh-mic");
         if (mic && ears == 0) s.routeValue = "ZH Mic";
         else if (ears == 0) s.routeValue = tr("not_routed_0c93");
-        else if (mic) s.routeValue = String(ears) + " " + tr("outputs_3a9e").toLowerCase() + u8(" · ZH Mic");
-        else s.routeValue = String(ears) + " " + tr("outputs_3a9e").toLowerCase();
+        else if (mic) s.routeValue = outputsText(ears) + u8(" · ZH Mic");
+        else s.routeValue = outputsText(ears);
         s.route = s.routeLabel + " " + s.routeValue;
         s.key = app::Core::inputOwner(in.name);
         s.latencyParts = 0;   // an input adds only its own plug-ins
@@ -1867,7 +1873,7 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
         }
     }
     // Chain: Plug-in | ms | smp.
-    if (s.kind != Strip::System) {
+    {
         const int h = 88 + int(s.slots.size()) * kRowH;
         auto chainArea = area.withHeight(h);
         const int x = section(g, area, tr("chain_7d22"), h);
@@ -1951,24 +1957,6 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
         drawerAdd = {x + 22, y, textWidth(g.getCurrentFont(), addT) + 8, 36};
         g.setColour(accent.interpolatedWith(accentSoft, hv(drawerAdd)));
         g.drawText(addT, drawerAdd, juce::Justification::centredLeft);
-    }
-    // System's own chain: the add action, then the saved-chain menu.
-    if (s.kind == Strip::System) {
-        const int x = section(g, area, tr("chain_7d22"), 48);
-        const int by = area.getY() - 34;
-        g.setFont(fonts::sans(13.f, 600));
-        g.setColour(accent);
-        const String addT = "+ " + tr("add_plug_in_a669");
-        drawerAdd = {x + 22, by, textWidth(g.getCurrentFont(), addT) + 8, 28};
-        g.setColour(accent.interpolatedWith(accentSoft, hv(drawerAdd)));
-        g.drawText(addT, drawerAdd, juce::Justification::centredLeft);
-        g.setFont(fonts::sans(13.f));
-        g.setColour(dim);
-        const String saved = tr("use_a_saved_chain_7b24") + u8(" ▾");
-        const int sw = textWidth(g.getCurrentFont(), saved);
-        s.chainHit = {drawerAdd.getRight() + 16, by, sw + 2, 28};
-        g.drawText(saved, s.chainHit, juce::Justification::centredLeft);
-        g.fillRect(s.chainHit.getX(), s.chainHit.getBottom() - 6, sw, 1);
     }
     // To. System fans out to the hardware outputs. An input reaches ZH Mic and, when connected, every output.
     if (s.kind == Strip::System) {
@@ -2160,7 +2148,7 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
                     g.setColour(dim);
                 }
                 g.drawText(label, b, juce::Justification::centred);
-                listenHits.push_back({def ? String(channel ? "stereo" : "full") : String(name), b});
+                listenHits.push_back({def ? String(channel ? "stereo" : "full") : String(name), label, b, on});
                 ax += ws[i] + 2;
                 ++i;
             }
@@ -2692,7 +2680,7 @@ void ConsoleView::mouseDown(const juce::MouseEvent& e) {
             if (r.contains(p)) { if (!openApps.erase(key)) openApps.insert(key); repaint(); return; }
         for (auto& [key, r] : appAdds)
             if (r.contains(p)) { if (onAddPlugin) onAddPlugin(key); return; }
-        for (auto& [name, r] : listenHits)
+        for (auto& [name, label, r, on] : listenHits)
             if (r.contains(p)) {
                 const bool channel = name == "stereo" || name == "mono" || name == "side" || name == "left" || name == "right";
                 const String cur = channel ? core.monitorChannel() : core.monitorBand();
@@ -3286,6 +3274,7 @@ void ConsoleView::showRouteMenu(int strip, juce::Rectangle<int> at) {
 static void askName(const String& title, const String& message, const String& initial, std::function<void(const String&)> done) {
     auto* w = new juce::AlertWindow(title, message, juce::MessageBoxIconType::NoIcon);
     w->addTextEditor("v", initial, {});
+    if (auto* field = w->getTextEditor("v")) field->setTitle(message);   // VoiceOver reads the prompt as the field's name
     w->addButton(tr("save_ad0f"), 1, juce::KeyPress(juce::KeyPress::returnKey));
     w->addButton(tr("cancel_463a"), 0, juce::KeyPress(juce::KeyPress::escapeKey));
     w->enterModalState(true, juce::ModalCallbackFunction::create([w, done = std::move(done)](int res) {
@@ -3293,6 +3282,7 @@ static void askName(const String& title, const String& message, const String& in
         const auto n = w->getTextEditorContents("v").trim();
         if (n.isNotEmpty()) done(n);
     }), true);
+    if (auto* field = w->getTextEditor("v")) field->grabKeyboardFocus();   // the name can be typed at once
 }
 
 void ConsoleView::showChainMenu(int strip, juce::Rectangle<int> at) {
@@ -3300,7 +3290,7 @@ void ConsoleView::showChainMenu(int strip, juce::Rectangle<int> at) {
     const auto& s = strips[size_t(strip)];
     juce::PopupMenu m;
     const auto chains = core.chainInfos();
-    const bool endpoint = s.kind == Strip::Main || s.kind == Strip::Output || s.kind == Strip::Input;
+    const bool endpoint = s.kind == Strip::Main || s.kind == Strip::Output || s.kind == Strip::Input || s.kind == Strip::System;
     const bool canMatch = endpoint && core.running() && !core.isPreview() && !matchOn && !s.slots.empty();
     std::vector<int> ids;
     for (auto& v : s.slots) ids.push_back(v.id);
@@ -3314,7 +3304,7 @@ void ConsoleView::showChainMenu(int strip, juce::Rectangle<int> at) {
         m.addItem(3002, tr("save_as_new_chain_4b9a"), !s.slots.empty());
         m.addSeparator();
         m.addItem(2001, tr("match_chain_menu"), canMatch);
-    } else if (s.kind == Strip::Output || s.kind == Strip::Input) {
+    } else if (s.kind == Strip::Output || s.kind == Strip::Input || s.kind == Strip::System) {
         // The saved chains (the same ones the listening pair uses), then an empty chain, and saving what is on the strip.
         const String current = core.endpointChain(s.key);
         for (int i = 0; i < int(chains.size()); ++i) m.addItem(i + 1, chains[size_t(i)].name, true, chains[size_t(i)].name == current);

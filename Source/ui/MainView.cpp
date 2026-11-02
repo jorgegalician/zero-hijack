@@ -354,7 +354,7 @@ public:
         console.onMatrix = [this] { if (onMatrix) onMatrix(); };
         console.onAddPlugin = [this](const String& owner) {
             // Into that endpoint's chain, at the end; the main output's chain has no owner key.
-            openBrowser(-1, owner == "system" ? String() : owner, {});
+            openBrowser(-1, owner, {});
         };
         console.onDragWindow = [this](bool twice) { if (getPeer()) platform::dragWindow(getPeer()->getNativeHandle(), twice); };
         console.onLatency = [this](juce::Rectangle<int> area, const std::vector<app::SlotView>& slots, int parts, bool pin) { showLatency(area, slots, parts, pin); };
