@@ -21,4 +21,4 @@ By hand, on a Mac with the driver installed (`build/Release/hal-probe`, `build/R
 | Clean install | `.pkg` on a fresh user / VM | Open Anyway once; first-run sheet; nothing on channels 3/4; buffer untouched |
 | Updates | install N, grant Documents access, install N+1 | no new permission prompt |
 
-See [latency-matrix.md](latency-matrix.md) for the device matrix.
+See [LATENCY.md](LATENCY.md) for the device matrix.

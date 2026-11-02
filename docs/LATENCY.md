@@ -14,6 +14,21 @@ chunks, about 1.5–1.9 ms; with big chunks (a browser alone) about 0.5 ms.
 
 The formula was measured on a USB interface. Other transports start from the same formula plus an extra (and the tuner may go
 further above the estimate): see `Source/engine/Latency.h`. Those extras are reasoned, not measured; the matrix in
-[latency-matrix.md](latency-matrix.md) is where measured values replace them.
+the matrix below is where measured values replace them.
 
 Settings › Advanced › Copy diagnostics shows `driverSafety`, `driverCycleFrames` and `minMarginFrames`.
+
+## Device matrix
+
+Record, per device and rate: `minMarginFrames`, dropouts, the driver's settled safety offset and the added latency shown in
+the window. Play audio for 5 minutes at the device's default buffer, then read the values from Copy diagnostics. Also note
+hot-unplug and sleep/wake behaviour.
+
+| Device | Transport | Rate | Buffer | Settled safety | Added (ms) | Dropouts |
+|---|---|---|---|---|---|---|
+| USB interface (reference) | USB | 48 kHz | 64 | 118 | ~1.5 | 0 |
+| USB interface (reference) | USB | 44.1 / 88.2 / 96 / 192 kHz | 64 | 118 / 142 / 142 / 190 | | 0 |
+| MacBook Pro Speakers | Built-in | 48 kHz | 64 | 174 | | 0 |
+
+Not measured: AirPods (A2DP, and with mic at 16/24 kHz), other USB class-compliant interfaces, HDMI / DisplayPort,
+AirPlay, aggregate devices.

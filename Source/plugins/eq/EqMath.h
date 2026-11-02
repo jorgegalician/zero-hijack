@@ -27,7 +27,7 @@ enum class Type { Peak = 0, LowShelf = 1, HighShelf = 2, HighPass = 3, LowPass =
 inline bool isCut(Type t) { return t == Type::HighPass || t == Type::LowPass; }
 
 // Analog: the response of the analog prototype, matched up to Nyquist. Cookbook: the Audio EQ Cookbook's bilinear
-// coefficients, which is what Equalizer APO, AutoEQ and oratory1990 assume.
+// coefficients, which is what Equalizer APO and AutoEQ assume.
 enum class Definition { Analog = 0, Cookbook = 1 };
 
 struct Band {

@@ -237,18 +237,18 @@ struct MigrationTests : public juce::UnitTest {
     }
 };
 
-// The oratory1990 correction for the Sennheiser HD650 (v2.9), as the PDF lists it.
-const char* kHd650 = R"apo(Preamp: -9.3 dB
-Filter 1: ON PK Fc 20 Hz Gain 4.0 dB Q 1.10
-Filter 2: ON PK Fc 97 Hz Gain -2.5 dB Q 0.70
-Filter 3: ON LSC Fc 105 Hz Gain 5.5 dB Q 0.71
-Filter 4: ON PK Fc 215 Hz Gain -1.7 dB Q 1.10
-Filter 5: ON PK Fc 1300 Hz Gain -1.5 dB Q 1.50
-Filter 6: ON HSC Fc 2000 Hz Gain 3.5 dB Q 0.71
-Filter 7: ON PK Fc 2700 Hz Gain -1.4 dB Q 3.00
-Filter 8: ON PK Fc 3300 Hz Gain -3.7 dB Q 2.70
-Filter 9: ON PK Fc 5350 Hz Gain -3.4 dB Q 3.00
-Filter 10: ON HSC Fc 11000 Hz Gain -2.5 dB Q 0.71
+// A ten-band headphone-style correction of our own: peaks, a low shelf and two high shelves, with a band at 20 Hz range.
+const char* kHeadphones = R"apo(Preamp: -6.8 dB
+Filter 1: ON PK Fc 25 Hz Gain 3.0 dB Q 1.00
+Filter 2: ON PK Fc 110 Hz Gain -2.0 dB Q 0.80
+Filter 3: ON LSC Fc 120 Hz Gain 4.0 dB Q 0.71
+Filter 4: ON PK Fc 240 Hz Gain -1.2 dB Q 1.00
+Filter 5: ON PK Fc 1100 Hz Gain -1.0 dB Q 1.40
+Filter 6: ON HSC Fc 2200 Hz Gain 3.0 dB Q 0.71
+Filter 7: ON PK Fc 2900 Hz Gain -1.5 dB Q 2.50
+Filter 8: ON PK Fc 3600 Hz Gain -3.0 dB Q 2.50
+Filter 9: ON PK Fc 5200 Hz Gain -2.8 dB Q 3.00
+Filter 10: ON HSC Fc 10000 Hz Gain -2.0 dB Q 0.71
 )apo";
 
 struct EqTests : public juce::UnitTest {
@@ -269,15 +269,15 @@ struct EqTests : public juce::UnitTest {
     }
 
     void runTest() override {
-        const auto hd = eq::parseApo(kHd650);
+        const auto hd = eq::parseApo(kHeadphones);
 
-        beginTest("the APO text of the HD650 is read in full");
+        beginTest("the APO text of a ten-band preset is read in full");
         expect(hd.hasPreamp);
-        expectWithinAbsoluteError(hd.preampDb, -9.3, 1e-9);
+        expectWithinAbsoluteError(hd.preampDb, -6.8, 1e-9);
         expectEquals(int(hd.bands.size()), 10);
         expectEquals(hd.skipped, 0);
-        expect(hd.bands[2].type == eq::Type::LowShelf && hd.bands[2].hz == 105.0 && hd.bands[2].gainDb == 5.5 && hd.bands[2].q == 0.71);
-        expect(hd.bands[9].type == eq::Type::HighShelf && hd.bands[9].gainDb == -2.5);
+        expect(hd.bands[2].type == eq::Type::LowShelf && hd.bands[2].hz == 120.0 && hd.bands[2].gainDb == 4.0 && hd.bands[2].q == 0.71);
+        expect(hd.bands[9].type == eq::Type::HighShelf && hd.bands[9].gainDb == -2.0);
 
         beginTest("APO text round-trips; filters the EQ does not have are counted");
         {
@@ -309,10 +309,10 @@ struct EqTests : public juce::UnitTest {
             expectWithinAbsoluteError(eq::toDb(std::abs(eq::digital(eq::cookbook(ls, 48000.0), 1.0, 48000.0))), 8.0, 0.01);
         }
 
-        beginTest("auto preamp of the HD650 is the PDF's -9.3 dB");
+        beginTest("auto preamp is minus the peak of the curve");
         for (double fs : {44100.0, 48000.0, 96000.0}) {
-            expectWithinAbsoluteError(eq::autoPreampDb(hd.bands, fs, eq::Definition::Cookbook), -9.27, 0.03);
-            expectWithinAbsoluteError(eq::autoPreampDb(hd.bands, fs, eq::Definition::Analog), -9.27, 0.03);
+            expectWithinAbsoluteError(eq::autoPreampDb(hd.bands, fs, eq::Definition::Cookbook), -6.82, 0.03);
+            expectWithinAbsoluteError(eq::autoPreampDb(hd.bands, fs, eq::Definition::Analog), -6.82, 0.03);
         }
         expect(eq::autoPreampDb({}, 48000.0, eq::Definition::Analog) == 0.0);
         expect(eq::autoPreampDb({eq::Band{eq::Type::Peak, true, 1000.0, -6.0, 1.0}}, 48000.0, eq::Definition::Analog) == 0.0);   // only cuts

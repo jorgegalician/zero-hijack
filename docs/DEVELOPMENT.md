@@ -13,7 +13,7 @@
 - `Source/hosting/` — plug-in discovery (in child processes) and loading.
 - `Source/app/` — `Core` (everything the UI, the menu bar and Shortcuts act through), state migration, strings.
 - `Source/platform/` — what needs AppKit / ServiceManagement / Security (login agent, admin prompt, sleep and wake…).
-- `Source/ui/` — window, settings, menu-bar panel, first-run sheet, themes.
+- `Source/ui/` — window, settings, menu-bar panel, first-run sheet, look (dark only).
 - `Tests/` — unit tests (`ctest`). `Tools/` — install, signing, packaging and probe scripts.
 
 ## Build

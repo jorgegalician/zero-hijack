@@ -4,7 +4,7 @@
 
 namespace zh::plugins {
 
-// The built-in parametric EQ: peak and shelf bands, zero latency. See docs/EQ-DESIGN.md.
+// The built-in parametric EQ: peak and shelf bands, zero latency.
 inline constexpr const char* kEqId = "ZeroHijack:Eq";
 
 juce::PluginDescription eqDescription();

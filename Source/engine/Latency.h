@@ -50,7 +50,7 @@ constexpr Kind kindOf(uint32_t t) {
 // AVB) is what the formula was measured on, so it adds nothing: whatever lead such a device asks for itself is added from
 // its own declared safety offset. The other kinds have irregular or large buffers; they start generous and the tuner
 // brings the offset down when the margin allows. These values come from reasoning about each transport, not from
-// measurements: the matrix in docs/latency-matrix.md is where measured numbers replace them.
+// measurements: the matrix in docs/LATENCY.md is where measured numbers replace them.
 constexpr uint32_t startExtra(Kind k, uint32_t buffer) {
     switch (k) {
     case Kind::Direct: return 0;

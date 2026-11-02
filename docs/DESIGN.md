@@ -1,8 +1,7 @@
 # Zero Hijack: master design direction
 
 Status: **approved 2026-10-29**. This file and the canvas page it points to are the source of truth for the main window and
-the menu bar window. When code, older docs or older mock-ups disagree with them, they win. `docs/UI-BRIEF.md` is kept only
-for its history.
+the menu bar window. When code, older docs or older mock-ups disagree with them, they win. Earlier briefs were removed; git history has them.
 
 ## 1. Where the design lives
 

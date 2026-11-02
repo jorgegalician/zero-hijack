@@ -17,8 +17,6 @@ You approve it once; nothing else in the installation prompts.
 
 Every new download is a new file, so macOS asks again for each update's `.pkg`.
 
-Screenshots of steps 2–3 for your macOS version belong in `docs/img/` (not included yet).
-
 ## If something goes wrong
 
 - *The sound does not come back after installing:* wait ten seconds; if there is still none, open Settings › Sound and pick
