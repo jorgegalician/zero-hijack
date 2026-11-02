@@ -47,6 +47,8 @@ on screen.
 - VoiceOver names for icon-only buttons.
 - Motion only for state changes. Respect Reduce Motion.
 - `Zero Hijack --preview <dir>` renders every window for checking.
+- To prove behaviour in the running app, use the `verify-zero-hijack` skill (`Tools/verify/zhv`). It needs accessibility titles on every
+  control, so a new custom-drawn control needs a VoiceOver title.
 
 ### Design Principles
 1. **Quiet when fine, loud when not.** There's no word for the normal state, only a lamp. Every other state has its own

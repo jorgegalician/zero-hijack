@@ -64,8 +64,18 @@ public:
     SlotPtr slot;
 };
 
+namespace {
+// ZH_DATA_DIR moves every file the app keeps (state, chains, scenes, plug-in list, crash marker) to another folder, so
+// the verification harness (Tools/verify) can run the app from a fixture without touching the user's own data.
+juce::File dataRoot() {
+    const auto override = juce::SystemStats::getEnvironmentVariable("ZH_DATA_DIR", {});
+    if (override.isNotEmpty() && juce::File::isAbsolutePath(override)) return juce::File(override);
+    return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory).getChildFile("ZeroHijack");
+}
+}  // namespace
+
 juce::File Core::markerFile() {
-    return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory).getChildFile("ZeroHijack").getChildFile("running");
+    return dataRoot().getChildFile("running");
 }
 
 void Core::noteRisk(const SlotPtr& s) {
@@ -165,7 +175,7 @@ void Core::appsWorkerLoop() {
 }
 
 juce::File Core::dataDir() const {
-    return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory).getChildFile("ZeroHijack");
+    return dataRoot();
 }
 
 void Core::changed() {

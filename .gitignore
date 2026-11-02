@@ -5,3 +5,4 @@ ThirdParty/
 latency-results.csv
 dist/
 build-release/
+Tools/verify/zhv

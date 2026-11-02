@@ -161,6 +161,7 @@ private:
     int dragStrip = -1;
     int open = -1;   // strip whose drawer is open
     juce::Rectangle<int> backToFull, drawerLatency, drawerFader, volumeKeys, routeHelp, toMicRow, toMixRow, drawerTitle, footerHit, dropoutsHit, drawerReadout;
+    juce::String footerRateBuffer, footerDropouts;   // the footer text as last painted, for the accessibility layer
     juce::Rectangle<int> sourceHit;   // the Source dropdown in the input drawer
     std::vector<std::pair<juce::String, juce::Rectangle<int>>> routeFaders, routeConnects;
     std::map<juce::String, juce::String> routeLabels;   // what each send fader is called, for VoiceOver
@@ -234,6 +235,7 @@ private:
         std::function<void(double)> set;
         double lo = 0, hi = 1, step = 1.0, fine = 0.1;
         juce::String unit = " dB";
+        std::function<juce::String()> describe;   // read live: the numbers a painted readout shows
     };
     std::vector<A11ySpec> a11yShown;
     std::vector<std::unique_ptr<juce::Component>> a11yItems;

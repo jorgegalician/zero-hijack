@@ -26,6 +26,7 @@ public:
         sel = i == owner.selected;
         fav = owner.core.favoritePlugins().contains(d.fileOrIdentifier);
         add.setButtonText(tr("add_079a"));
+        add.setTitle(tr("add_079a") + " " + d.name);   // VoiceOver: which plug-in this Add is for
         setKind(add, sel ? "primary" : "");
         repaint();
     }
@@ -93,6 +94,11 @@ public:
     // call into the half-destroyed model (pure virtual call).
     ~List() override { setModel(nullptr); }
     int getNumRows() override { return owner.shown.size(); }
+    juce::String getNameForRow(int row) override {   // the row's VoiceOver title
+        if (row < 0 || row >= owner.shown.size()) return {};
+        const auto& d = owner.shown.getReference(row);
+        return d.name + (d.manufacturerName.isNotEmpty() ? ", " + d.manufacturerName : juce::String()) + ", " + shortFormat(d.pluginFormatName);
+    }
     void paintListBoxItem(int, Graphics&, int, int, bool) override {}
     juce::Component* refreshComponentForRow(int row, bool, juce::Component* existing) override {
         if (row < 0 || row >= owner.shown.size()) { delete existing; return nullptr; }

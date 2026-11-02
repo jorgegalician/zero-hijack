@@ -216,6 +216,7 @@ public:
     std::function<void()> press;
     std::function<double()> get;
     std::function<void(double)> set;
+    std::function<juce::String()> describe;
     double lo = 0, hi = 1, step = 1.0, fine = 0.1;
     juce::String unit = " dB";
 
@@ -244,6 +245,7 @@ public:
                 if (item.kind == 1) { s = s.withCheckable(); if (item.on) s = s.withChecked(); }
                 return s;
             }
+            juce::String getDescription() const override { return item.describe ? item.describe() : juce::String(); }
             A11yItem& item;
         };
         if (kind == 2)
@@ -313,6 +315,13 @@ void ConsoleView::collectA11y(std::vector<A11ySpec>& out) {
             add(who + ": " + s.route, 0, s.routeHit);
             add(who + ": " + s.chain, 0, s.chainHit);
             add(tr("a11y_reset_peak") + ": " + who, 0, s.readout);
+            if (!out.empty() && out.back().r == s.readout)
+                out.back().describe = [this, kind = s.kind, who] {
+                    for (auto& st : strips)
+                        if (st.kind == kind && st.name == who)
+                            return dbText(st.maxPeakDb) + " dB, " + (st.lufs > -100.f ? num(st.lufs, 1) : u8("—")) + " LUFS";
+                    return String();
+                };
         }
         for (auto& [id, r] : s.checks) {
             String nm = tr("plug_in_lc_3f2e");
@@ -467,7 +476,9 @@ void ConsoleView::collectA11y(std::vector<A11ySpec>& out) {
         for (auto& [k, r] : routeConnects) add(k, 1, r);
     }
     add(tr("buffer_size_7b3e"), 0, footerHit);
+    if (!out.empty() && out.back().r == footerHit) out.back().describe = [this] { return footerRateBuffer; };
     add(tr("a11y_reset_dropouts"), 0, dropoutsHit);
+    if (!out.empty() && out.back().r == dropoutsHit) out.back().describe = [this] { return footerDropouts; };
 }
 
 void ConsoleView::syncA11y() {
@@ -489,6 +500,7 @@ void ConsoleView::syncA11y() {
         item.press = w.press;
         item.get = w.get;
         item.set = w.set;
+        item.describe = w.describe;
         item.lo = w.lo;
         item.hi = w.hi;
         item.step = w.step;
@@ -1380,6 +1392,8 @@ void ConsoleView::paintFooter(Graphics& g, juce::Rectangle<int> r) {
     footerHit = rateR.getUnion(bufR);
     put(sep, false);
     dropoutsHit = put(drop, true);
+    footerRateBuffer = rate + sep + buf;
+    footerDropouts = drop;
 }
 
 int ConsoleView::problemCount() const {
