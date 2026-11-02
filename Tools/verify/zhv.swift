@@ -13,7 +13,8 @@ import Foundation
 
 let fm = FileManager.default
 let home = fm.homeDirectoryForCurrentUser
-let root = home.appendingPathComponent("Library/Caches/ZeroHijackVerify")
+// ZHV_HOME moves sessions and evidence elsewhere: inside a VM, Tools/verify/vm.sh points it at a folder shared with the host.
+let root = ProcessInfo.processInfo.environment["ZHV_HOME"].map { URL(fileURLWithPath: $0) } ?? home.appendingPathComponent("Library/Caches/ZeroHijackVerify")
 let sessionFile = root.appendingPathComponent("session.json")
 let defaultApp = "/Applications/Zero Hijack.app"
 let bundleID = "com.zerohijack.app"

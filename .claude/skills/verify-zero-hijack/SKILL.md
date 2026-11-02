@@ -7,6 +7,34 @@ description: Run the installed Zero Hijack macOS app in an isolated session, dri
 
 The harness is one CLI, `Tools/verify/zhv`. Build it once per checkout with `Tools/verify/build.sh`. Run `Tools/verify/zhv help` for every command.
 
+**Run it in a VM by default.** `Tools/verify/vm.sh` runs the same `zhv` inside a throwaway macOS VM (Tart), so the user's own app and audio are never touched. Use the host only for what a VM cannot show (see [Where to run](#where-to-run)).
+
+## Where to run
+
+| | VM (`vm.sh`) | Host (`zhv` directly) |
+|---|---|---|
+| The user's app and audio | untouched | quit for the session, then relaunched |
+| Start state | the same image every run | a fixture, on this Mac's devices |
+| Output device | "Apple Virtual Sound Device", silent (`--no-audio`) | a real device (the user's by default) |
+| Proves | UI, accessibility, routing, chains, persistence, levels | the same, plus real hardware |
+| Cannot prove | latency and dropout figures, interfaces (Babyface, AirPods), hardware volume, unplug, sleep/wake, third-party plug-ins | — |
+
+```sh
+Tools/verify/vm.sh image                 # once: makes "zh-verify" from Cirrus' macOS 15 image (~33 GB first download)
+sh Tools/install-app.sh                  # the VM installs the app INSTALLED on this Mac, with its driver
+Tools/verify/vm.sh up                    # clone, boot silent and headless, install app + driver, zhv doctor (~20 s)
+Tools/verify/vm.sh zhv start             # then every zhv command, unchanged: vm.sh zhv <command> …
+Tools/verify/vm.sh zhv tone --db -40 --secs 1
+Tools/verify/vm.sh down                  # stop and delete the clone
+```
+
+- Evidence goes straight to the host: `~/Library/Caches/ZeroHijackVerify/vm/share/runs/<run-id>/evidence/`. The VM writes there through a shared folder, and `down` keeps it.
+- `vm.sh sh "<command>"` runs a shell command in the VM, for example `vm.sh sh "log show --last 2m --predicate 'process == \"Zero Hijack\"'"`.
+- Cirrus' image comes with SIP off, auto-login, passwordless `sudo`, and Accessibility and Screen Recording granted to `tart-guest-agent`, which is the process `vm.sh` runs commands under. `vm.sh image` checks all of that.
+- The guest uses English with a decimal point, so readouts are `−40.0 dB`.
+- One clone at a time (`zh-verify-run`); macOS allows at most two VMs per Mac.
+- Tart is installed from its GitHub release (`~/Applications/tart.app`, linked as `/opt/homebrew/bin/tart`): the `cirruslabs/cli` Homebrew tap fails on current Homebrew.
+
 ## How it works and why
 
 - **One session per Mac.** There is one driver and one app instance (`InterProcessLock`). `zhv start` quits the user's own instance and starts the installed app with `ZH_DATA_DIR` pointing at a fresh copy of a fixture. `zhv stop` quits it and relaunches the user's instance if it was running. The user's `~/Library/ZeroHijack` is never read or written by the session app. The user's audio pauses for the length of the session. Keep sessions short and always stop them.

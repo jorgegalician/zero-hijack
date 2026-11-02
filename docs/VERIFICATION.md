@@ -3,7 +3,8 @@
 Automated: `ctest --test-dir build -C Release`.
 
 Driving the real app: `Tools/verify/zhv` runs the installed app in an isolated session (`ZH_DATA_DIR` on a fixture), drives
-it through its accessibility tree, plays test tones into the driver and checks the strips' peak readouts. How to use it,
+it through its accessibility tree, plays test tones into the driver and checks the strips' peak readouts.
+`Tools/verify/vm.sh` runs the same harness in a throwaway macOS VM (Tart), away from the user's own app and audio. How to use it,
 and the feature map, are in [`.claude/skills/verify-zero-hijack/SKILL.md`](../.claude/skills/verify-zero-hijack/SKILL.md).
 
 By hand, on a Mac with the driver installed (`build/Release/hal-probe`, `build/Release/attach-probe`):
