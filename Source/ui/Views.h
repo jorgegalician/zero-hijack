@@ -255,6 +255,10 @@ private:
     void syncA11y();
     void pressAt(juce::Point<int> p);
     void applyVolume(Strip& s, float db);
+    void applyLevel(Strip& s, float level);   // a strip on a device with its own volume (Strip::ownLevel)
+    static float faderPos(const Strip& s);
+    static juce::String volumeText(const Strip& s);
+    juce::Rectangle<int> drawVolume(juce::Graphics& g, const Strip& s, juce::Rectangle<int> r, float numPx, float unitPx, bool centred, int minX = 0);
     bool atUnity = false;       // the dragged fader sits on its 0 dB detent
     float snapUnity(float db, const juce::ModifierKeys& mods);
     void meterMarks(juce::Graphics& g, juce::Rectangle<int> meterBox, int x, int labelsFrom = -1) const;   // hairline scale beside a peak meter; labelsFrom: the left limit for dB numbers (none when -1)

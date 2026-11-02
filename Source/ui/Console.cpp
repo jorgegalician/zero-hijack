@@ -127,6 +127,7 @@ struct ConsoleView::Strip {
     int channel = 0, meters = 2;
     bool mono = true;
     bool muted = false, altered = false, hasFader = true, showLufs = true, listenKey = false, bypassed = false;
+    std::optional<float> ownLevel;   // the fader is the device's own volume (0..1), shown in %
     juce::Rectangle<int> lampHit;   // the state lamp: a click mutes the strip
     // Hit areas from the last paint.
     juce::Rectangle<int> header, fader, keyM, keyB, keyL, latency, routeHit, chainHit, readout;
@@ -154,6 +155,38 @@ float ConsoleView::snapUnity(float db, const juce::ModifierKeys& mods) {
     return 0.f;
 }
 
+// Where a strip's fader sits (0..1) and what its number says: the device's own volume in %, else dB on the fader law.
+float ConsoleView::faderPos(const Strip& s) { return s.ownLevel ? *s.ownLevel : kSendLaw.pos(s.hasFader ? s.volumeDb : 0.f); }
+String ConsoleView::volumeText(const Strip& s) { return s.ownLevel ? num(std::round(*s.ownLevel * 100.f), 0) : dbText(s.hasFader ? s.volumeDb : 0.f); }
+
+// The volume number with its unit after it, small and faint like the latency's "ms", aligned right (or centred) in `r`.
+// Returns where the number is, for the typed field.
+// A number that would reach left of `minX` steps down in size until it fits.
+juce::Rectangle<int> ConsoleView::drawVolume(Graphics& g, const Strip& s, juce::Rectangle<int> r, float numPx, float unitPx, bool centred, int minX) {
+    const String n = volumeText(s);
+    const String unit = s.ownLevel ? "%" : "dB";
+    const auto unitFont = fonts::sans(unitPx, 500);
+    const int uw = textWidth(unitFont, unit), gap = std::max(2, int(unitPx * 0.3f));
+    auto numFont = fonts::mono(numPx, 300);
+    while (numPx > 14.f && r.getRight() - (textWidth(numFont, n) + gap + uw) < minX) numFont = fonts::mono(numPx -= 1.f, 300);
+    const int nw = textWidth(numFont, n);
+    const int x = centred ? r.getCentreX() - (nw + gap + uw) / 2 : r.getRight() - (nw + gap + uw);
+    g.setFont(numFont);
+    g.setColour(s.muted ? dim : text);
+    g.drawText(n, x, r.getY(), nw + 2, r.getHeight(), juce::Justification::centredLeft);
+    g.setFont(unitFont);
+    g.setColour(faint);
+    const int base = int(numPx * 0.18f);   // sits on the number's baseline, not its centre
+    g.drawText(unit, x + nw + gap, r.getY() + base, uw + 2, r.getHeight(), juce::Justification::centredLeft);
+    return {x, r.getY(), nw, r.getHeight()};
+}
+
+void ConsoleView::applyLevel(Strip& s, float level) {
+    s.ownLevel = juce::jlimit(0.f, 1.f, level);
+    core.setOwnVolume(s.kind == Strip::Main ? String() : s.name, *s.ownLevel);
+    repaint();
+}
+
 void ConsoleView::applyVolume(Strip& s, float db) {
     s.volumeDb = db;
     if (keysOn(s)) pushMaster(core, s.volumeDb);
@@ -171,6 +204,11 @@ void ConsoleView::volumeField(const Strip& s, juce::Rectangle<int> r, float px) 
         for (auto& st : strips) if (st.kind == kind && st.name == name) return &st;
         return nullptr;
     };
+    if (s.ownLevel) {
+        dbFields.push_back({r, 0.f, 100.f, false, [find] { auto* st = find(); return st && st->ownLevel ? std::round(*st->ownLevel * 100.f) : 0.f; },
+                            [this, find](float pct) { if (auto* st = find()) applyLevel(*st, pct / 100.f); }, px});
+        return;
+    }
     dbFields.push_back({r, -60.f, 6.f, true, [find] { auto* st = find(); return st ? st->volumeDb : 0.f; },
                         [this, find](float db) { if (auto* st = find()) { applyVolume(*st, db); core.broadcast(); } }, px});
 }
@@ -259,12 +297,14 @@ void ConsoleView::collectA11y(std::vector<A11ySpec>& out) {
             const auto kind = s.kind;
             const String name = s.name;
             sp.get = [this, kind, name]() -> double {
-                for (auto& st : strips) if (st.kind == kind && st.name == name) return st.volumeDb;
+                for (auto& st : strips) if (st.kind == kind && st.name == name) return st.ownLevel ? std::round(*st.ownLevel * 100.0) : st.volumeDb;
                 return 0.0;
             };
-            sp.set = [this, kind, name](double db) {
-                for (auto& st : strips) if (st.kind == kind && st.name == name) { applyVolume(st, float(db)); break; }
+            sp.set = [this, kind, name](double v) {
+                for (auto& st : strips)
+                    if (st.kind == kind && st.name == name) { st.ownLevel ? applyLevel(st, float(v / 100.0)) : applyVolume(st, float(v)); break; }
             };
+            if (s.ownLevel) { sp.lo = 0; sp.hi = 100; sp.unit = " %"; }
             out.push_back(std::move(sp));
         }
     }
@@ -349,8 +389,15 @@ void ConsoleView::collectA11y(std::vector<A11ySpec>& out) {
             sp.lo = kSendLaw.db(0.f);
             sp.hi = kSendLaw.db(1.f);
             const auto kind = strips[size_t(open)].kind;
-            sp.get = [this, kind, who]() -> double { for (auto& st : strips) if (st.kind == kind && st.name == who) return st.volumeDb; return 0.0; };
-            sp.set = [this, kind, who](double db) { for (auto& st : strips) if (st.kind == kind && st.name == who) { applyVolume(st, float(db)); break; } };
+            sp.get = [this, kind, who]() -> double {
+                for (auto& st : strips) if (st.kind == kind && st.name == who) return st.ownLevel ? std::round(*st.ownLevel * 100.0) : st.volumeDb;
+                return 0.0;
+            };
+            sp.set = [this, kind, who](double v) {
+                for (auto& st : strips)
+                    if (st.kind == kind && st.name == who) { st.ownLevel ? applyLevel(st, float(v / 100.0)) : applyVolume(st, float(v)); break; }
+            };
+            if (strips[size_t(open)].ownLevel) { sp.lo = 0; sp.hi = 100; sp.unit = " %"; }
             out.push_back(std::move(sp));
         }
         for (auto& [k, r] : routeFaders) {
@@ -637,6 +684,7 @@ void ConsoleView::rebuild() {
         s.chain = core.currentChain().isNotEmpty() ? core.currentChain() : (s.slots.empty() ? tr("no_chain_41c2") : tr("unsaved_chain_5a90"));
         s.latencyMs = ms(base + core.totalLatencySamples());
         s.volumeDb = keys ? app::Core::volumeDb(core.masterVolume()) : core.mainGainDb();
+        if (!keys) s.ownLevel = core.ownVolume({});
         s.muted = keys ? core.masterMuted() : core.mainOwnMuted();
         s.altered = core.monitorChannel().isNotEmpty() || core.monitorBand().isNotEmpty();
         s.listenKey = true;
@@ -669,6 +717,7 @@ void ConsoleView::rebuild() {
         }
         s.latencyMs = ms(base + pluginLat);
         s.volumeDb = keys ? app::Core::volumeDb(core.masterVolume()) : o.gainDb;
+        if (!keys) s.ownLevel = core.ownVolume(o.name);
         s.muted = keys ? core.masterMuted() : o.muted;
         s.listenKey = true;
         s.drawerLabel = tr("output_2f6b") + u8(" · ") + who + ", " + pair;
@@ -1226,13 +1275,9 @@ void ConsoleView::paintStrip(Graphics& g, Strip& s, juce::Rectangle<int> r) {
         g.drawText(dbText(s.maxPeakDb), inn.getX(), s.showLufs ? cy - 15 : cy - 7, rw, 14, juce::Justification::centredLeft);
         if (s.showLufs)
             g.drawText(s.lufs > -100.f ? num(s.lufs, 1) : u8("—"), inn.getX(), cy + 1, rw, 14, juce::Justification::centredLeft);
-        g.setFont(fonts::mono(24.f, 300));
-        g.setColour(s.muted ? dim : text);
-        g.drawText(s.hasFader ? dbText(s.volumeDb) : dbText(0.f), inn, juce::Justification::centredRight);
-        if (s.hasFader) {
-            const int vw = textWidth(g.getCurrentFont(), dbText(s.volumeDb)) + 8;
-            volumeField(s, {inn.getRight() - vw, inn.getY() + 8, vw, inn.getHeight() - 16}, 20.f);
-        }
+        const int peakW = std::max(textWidth(g.getCurrentFont(), dbText(s.maxPeakDb)), s.showLufs ? textWidth(g.getCurrentFont(), s.lufs > -100.f ? num(s.lufs, 1) : u8("—")) : 0);
+        const auto vol = drawVolume(g, s, inn, 24.f, 12.f, false, inn.getX() + peakW + 8);
+        if (s.hasFader) volumeField(s, vol.expanded(4, 0).withTrimmedTop(8).withTrimmedBottom(8), 20.f);
     }
     {
         auto mf = col.withTrimmedLeft(14).withTrimmedRight(16).withTrimmedTop(14).withTrimmedBottom(8);
@@ -1262,8 +1307,8 @@ void ConsoleView::paintStrip(Graphics& g, Strip& s, juce::Rectangle<int> r) {
         auto track = faderCol.withTrimmedLeft(9).withWidth(1);
         g.setColour(line);
         g.fillRect(track);
-        vFaderMarks(g, track, faderCol.getRight() + 3);
-        const float pos = kSendLaw.pos(s.hasFader ? s.volumeDb : 0.f);
+        if (!s.ownLevel) vFaderMarks(g, track, faderCol.getRight() + 3);
+        const float pos = faderPos(s);
         const int y = track.getBottom() - int(float(track.getHeight()) * pos);
         g.setColour(s.muted ? dim : text);
         g.fillRect(track.getX() - 1, y, 3, std::max(0, track.getBottom() - y));
@@ -1955,7 +2000,7 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
         const int x = section(g, area, tr("to_8f3a"), h, kScaleRoom);
         sendGrid(sends, x, area.getY() - h + kScaleRoom + 12);
     }
-    // Out: the meters across the section, then the volume under them on the same width. The number has no unit. The toggle
+    // Out: the meters across the section, then the volume under them on the same width, its number with a small unit. The toggle
     // comes before its words.
     drawerFader = volumeKeys = {};
     if (s.kind == Strip::Main || s.kind == Strip::Output) {
@@ -2038,13 +2083,9 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
         g.setColour(faint);
         g.drawText(tr("volume_7e5a"), block.getX(), y - 44, 120, 16, juce::Justification::centredLeft);
         drawerFader = {block.getX() + 26, y, meterW, 14};
-        hFader(g, drawerFader, kSendLaw.pos(s.volumeDb), text, kSendLaw, true);
+        hFader(g, drawerFader, faderPos(s), text, kSendLaw, !s.ownLevel);
         const auto volNum = juce::Rectangle<int>(drawerFader.getRight() + 10, y - 9, 144, 32);
-        g.setFont(fonts::mono(24.f, 300));
-        g.setColour(s.muted ? dim : text);
-        g.drawText(dbText(s.volumeDb), volNum, juce::Justification::centredRight);
-        const int vw = textWidth(g.getCurrentFont(), dbText(s.volumeDb)) + 8;
-        volumeField(s, volNum.withTrimmedLeft(volNum.getWidth() - vw), 20.f);
+        volumeField(s, drawVolume(g, s, volNum, 24.f, 12.f, false).expanded(4, 0), 20.f);
         if (keysRow) {
             const bool on = keysOn(s);
             auto pill = juce::Rectangle<int>(block.getX() + 26, y + 34, 28, 16);
@@ -2328,11 +2369,8 @@ void ConsoleView::paintMiniStrip(Graphics& g, Strip& s, juce::Rectangle<int> r, 
     g.setColour(s.muted ? bg : dim);
     g.drawText("M", s.keyM, juce::Justification::centred);
     s.keyB = s.keyL = {};
-    g.setFont(fonts::mono(14.f, 300));
-    g.setColour(s.muted ? faint : text);
     const auto volR = c.removeFromBottom(22);
-    g.drawText(s.hasFader ? dbText(s.volumeDb) : String(), volR, juce::Justification::centred);
-    if (s.hasFader) volumeField(s, volR, 13.f);
+    if (s.hasFader) volumeField(s, drawVolume(g, s, volR, 14.f, 10.f, true).expanded(3, 0), 13.f);
     // Meter (two thin bars) and fader.
     auto mf = c.reduced(0, 6);
     auto meters = mf.removeFromLeft(12);
@@ -2352,8 +2390,8 @@ void ConsoleView::paintMiniStrip(Graphics& g, Strip& s, juce::Rectangle<int> r, 
         auto track = s.fader.withSizeKeepingCentre(2, s.fader.getHeight());
         g.setColour(line);
         g.fillRect(track);
-        vFaderMarks(g, track, s.fader.getRight() + 1);
-        const int y = track.getBottom() - int(float(track.getHeight()) * kSendLaw.pos(s.volumeDb));
+        if (!s.ownLevel) vFaderMarks(g, track, s.fader.getRight() + 1);
+        const int y = track.getBottom() - int(float(track.getHeight()) * faderPos(s));
         g.setColour(text);
         g.fillRect(s.fader.getX() + 2, y - 1, s.fader.getWidth() - 4, 2);
     }
@@ -2722,6 +2760,7 @@ void ConsoleView::mouseDrag(const juce::MouseEvent& e) {
     auto& s = strips[size_t(dragStrip)];
     const float pos = dragDrawerFader ? float(e.getPosition().x - drawerFader.getX()) / float(std::max(1, drawerFader.getWidth()))
                                       : 1.f - float(e.getPosition().y - s.fader.getY()) / float(std::max(1, s.fader.getHeight()));
+    if (s.ownLevel) { applyLevel(s, pos); return; }
     s.volumeDb = snapUnity(kSendLaw.db(juce::jlimit(0.f, 1.f, pos)), e.mods);
     if (keysOn(s)) {
         // The device's volume control is slow. Paint every move and push it a few times a second.
@@ -2765,6 +2804,7 @@ void ConsoleView::mouseUp(const juce::MouseEvent& e) {
 }
 
 void ConsoleView::zeroStrip(Strip& s) {
+    if (s.ownLevel) return;   // the device's own volume has no unity: a reset would mean full volume
     if (keysOn(s)) pushMaster(core, 0.f);
     else if (s.kind == Strip::Main) core.setMainGainDb(0.f);
     else if (s.kind == Strip::Output && s.key != "zh-mic") core.setOutputGainDb(s.name, 0.f);

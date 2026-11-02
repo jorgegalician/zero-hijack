@@ -134,6 +134,11 @@ picker greys out pairs already in use. Strip anatomy, top to bottom:
   - A **Δ meter**: two-sided, so it can show positive and negative values. It compares peak and LUFS with what reaches
     the endpoint.
   - Under the meters: the Volume fader on the meters' width, its number large (24 px, light) in the readout column.
+    Every volume number carries its unit small and faint after it, like latency's "ms": "dB", or "%" for a device's
+    own volume. In a strip the number steps down in size before it would touch the peak and LUFS pair.
+  - When the device is the end of the line and has a volume of its own (built-in speakers or headphone jack, Bluetooth,
+    AirPlay, a display; one stereo pair), the fader **is** that volume, shown in % like macOS shows it (Bluetooth devices
+    report no real dB), and the device's buttons move it. Interfaces keep a digital fader in dB.
   - The "Mac volume keys control this" toggle under the fader.
 - **Listen section:** always visible, never in a dropdown, so you can check something in the mix in one click. It has two
   segmented controls:

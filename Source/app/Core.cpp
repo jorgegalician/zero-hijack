@@ -465,6 +465,7 @@ void Core::timerCallback() {
     // driver let go of the shared block (coreaudiod restarted, another user's app took it).
     updateIdle();
     updateBuffer();
+    adoptOwnVolumes();
     if (engine_.state() == State::Running) {
         const uint64_t cycles = engine_.health().cycles.load();
         if (engine_.paused()) {
@@ -1308,6 +1309,41 @@ void Core::setMainGainDb(float gainDb) {
     juce::ScopedLock sl(lock_);
     mainGainDb_ = gainDb <= -99.f ? -100.f : gainDb;
     storeGain(mainGainLin_, mainGainDb_ <= -99.f ? 0.f : juce::Decibels::decibelsToGain(mainGainDb_));
+}
+
+std::string Core::ownVolumeDevice(const juce::String& name) const {
+    juce::ScopedLock sl(lock_);
+    if (name.isNotEmpty())
+        for (auto& o : outputs_)
+            if (o.name == name && o.deviceUID.isNotEmpty()) return o.deviceUID.toStdString();
+    return engine_.config().deviceUID;
+}
+
+std::optional<float> Core::ownVolume(const juce::String& name) const {
+    if (preview_) return std::nullopt;
+    const std::string uid = ownVolumeDevice(name);
+    if (!engine::Engine::hasOwnVolume(uid)) return std::nullopt;
+    return engine::Engine::ownVolume(uid);
+}
+
+void Core::setOwnVolume(const juce::String& name, float scalar) {
+    if (!preview_) engine::Engine::setOwnVolume(ownVolumeDevice(name), scalar);
+}
+
+void Core::adoptOwnVolumes() {
+    if (preview_) return;
+    auto adopt = [&](const std::string& uid, float& gainDb, std::shared_ptr<std::atomic<float>>& lin) {
+        if (gainDb == 0.f || !engine::Engine::hasOwnVolume(uid)) return;
+        const float at = engine::Engine::ownVolumeAtDb(uid, gainDb);
+        if (at < engine::Engine::ownVolume(uid)) engine::Engine::setOwnVolume(uid, at);
+        gainDb = 0.f;
+        storeGain(lin, 1.f);
+        stateDirty_ = true;
+    };
+    const std::string mainUID = engine_.config().deviceUID;
+    juce::ScopedLock sl(lock_);
+    adopt(mainUID, mainGainDb_, mainGainLin_);
+    for (auto& o : outputs_) adopt(o.deviceUID.isEmpty() ? mainUID : o.deviceUID.toStdString(), o.gainDb, o.gainLin);
 }
 
 void Core::setMainOwnMuted(bool muted) {

@@ -7,6 +7,7 @@
 #include <set>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <condition_variable>
 #include <thread>
 
@@ -128,6 +129,10 @@ public:
     bool renameOutput(const juce::String& from, const juce::String& to);
     void setOutputPath(const juce::String& name, int pair, float gainDb, bool muted);
     void setOutputGainDb(const juce::String& name, float gainDb);   // live, while a fader moves: no chain publish
+    // The device's own volume (0..1) when the output's device has one (Engine::hasOwnVolume): the strip's fader is then that,
+    // and its digital gain stays at 0 dB. Empty for an interface. An empty name is the main output.
+    std::optional<float> ownVolume(const juce::String& name) const;
+    void setOwnVolume(const juce::String& name, float scalar);
     static juce::String outputOwner(const juce::String& name) { return "out:" + name; }
     static bool isOutputOwner(const juce::String& owner) { return owner.startsWith("out:"); }
     static constexpr const char* kSystemOwner = "system";   // the System input's own chain, on every app before the routes
@@ -205,6 +210,7 @@ public:
     // now: every strip has only its own fader, the system volume controls nothing, and the device's own level is left alone.
     // Turning this on brings back the old behaviour (the keys target, the drawer toggle, the device-volume option).
     static constexpr bool kVolumeKeysEnabled = false;
+    void adoptOwnVolumes();    // a strip whose device has its own volume hands its digital gain to it, never louder
     void retireVolumeKeys();   // once: the volume the keys had set becomes the strip's own level, and the system volume goes back to unity
 
     // ---- master volume: the driver's volume control (the volume keys), applied after the chain. Message thread.
@@ -479,6 +485,7 @@ private:
     struct SystemChainState { std::vector<engine::SlotPtr> slots; juce::String chainName; bool chainModified = false; };
     SystemChainState system_;   // under lock_
     SystemChainState* findSystem(const juce::String& owner) { return isSystemOwner(owner) ? &system_ : nullptr; }   // under lock_
+    std::string ownVolumeDevice(const juce::String& name) const;   // the output's device UID; "" is the main output
     OutputPathState* findOutput(const juce::String& owner);   // by owner key; under lock_   // the driver lane of each app chain; kept while it exists so audio never jumps
     std::map<juce::String, std::vector<SlotView>> demoAppSlots_;
     int nextId_ = 1;

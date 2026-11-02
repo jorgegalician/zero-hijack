@@ -218,6 +218,14 @@ public:
     static std::vector<OutputDevice> inputDevices();
     static bool deviceAvailable(const std::string& uid);
     static OutputDevice deviceForUID(const std::string& uid);   // empty when absent
+    // A device that is the end of the line (the Mac's speakers or headphone jack, Bluetooth, AirPlay, a display), has one
+    // stereo pair and a volume of its own: its strip's fader is that volume. Interfaces keep theirs: it is their mixer.
+    // The volume is the device's scalar (0..1), what macOS' slider and the device's buttons move: a Bluetooth device's "dB"
+    // is a straight line over its range and reads back 0 dB whatever the level.
+    static bool hasOwnVolume(const std::string& uid);
+    static float ownVolume(const std::string& uid);
+    static void setOwnVolume(const std::string& uid, float scalar);
+    static float ownVolumeAtDb(const std::string& uid, float db);   // where `db` sits on the device's own curve
     static std::string uidForName(const std::string& name);     // migration of old states: exact name, then a part of it
     static uint32_t outputChannels(const std::string& uid);     // 0 if there is no such device
     // Common rates the device accepts, ascending; empty if there is no such device.

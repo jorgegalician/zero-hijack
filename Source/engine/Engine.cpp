@@ -444,7 +444,49 @@ bool trustsHardwareVolume(uint32_t transport) {
            transport == kAudioDeviceTransportTypeBluetoothLE || transport == kAudioDeviceTransportTypeAirPlay ||
            transport == kAudioDeviceTransportTypeHDMI || transport == kAudioDeviceTransportTypeDisplayPort;
 }
+
+// Where a direct device keeps its volume: its main control, else the first pair's two channel controls (element 1 then 2).
+AudioObjectPropertyElement ownVolumeElement(AudioObjectID dev) {
+    if (dev == kAudioObjectUnknown || channelsOf(dev) > 2) return 0xFFFFFFFF;
+    UInt32 transport = 0;
+    getProp(dev, kAudioDevicePropertyTransportType, transport);
+    if (!trustsHardwareVolume(transport)) return 0xFFFFFFFF;
+    if (settable(dev, kAudioDevicePropertyVolumeScalar, kAudioObjectPropertyElementMain)) return kAudioObjectPropertyElementMain;
+    if (settable(dev, kAudioDevicePropertyVolumeScalar, 1) && settable(dev, kAudioDevicePropertyVolumeScalar, 2)) return 1;
+    return 0xFFFFFFFF;
+}
 }  // namespace
+
+bool Engine::hasOwnVolume(const std::string& uid) { return ownVolumeElement(findDevice(uid)) != 0xFFFFFFFF; }
+
+float Engine::ownVolume(const std::string& uid) {
+    const AudioObjectID dev = findDevice(uid);
+    const AudioObjectPropertyElement el = ownVolumeElement(dev);
+    float v = 0, right = 0;
+    if (el == 0xFFFFFFFF || !readLevel(dev, kAudioDevicePropertyVolumeScalar, el, v)) return 0.f;
+    if (el != kAudioObjectPropertyElementMain && readLevel(dev, kAudioDevicePropertyVolumeScalar, el + 1, right)) v = std::max(v, right);
+    return v;
+}
+
+void Engine::setOwnVolume(const std::string& uid, float scalar) {
+    const AudioObjectID dev = findDevice(uid);
+    const AudioObjectPropertyElement el = ownVolumeElement(dev);
+    if (el == 0xFFFFFFFF) return;
+    writeLevel(dev, kAudioDevicePropertyVolumeScalar, el, std::clamp(scalar, 0.f, 1.f));
+    if (el != kAudioObjectPropertyElementMain) writeLevel(dev, kAudioDevicePropertyVolumeScalar, el + 1, std::clamp(scalar, 0.f, 1.f));
+}
+
+float Engine::ownVolumeAtDb(const std::string& uid, float db) {
+    const AudioObjectID dev = findDevice(uid);
+    const AudioObjectPropertyElement el = ownVolumeElement(dev);
+    if (el == 0xFFFFFFFF || db <= -99.f) return 0.f;
+    AudioObjectPropertyAddress a{kAudioDevicePropertyVolumeDecibelsToScalar, kAudioObjectPropertyScopeOutput, el};
+    Float32 v = std::min(db, 0.f);
+    UInt32 size = sizeof v;
+    if (AudioObjectGetPropertyData(dev, &a, 0, nullptr, &size, &v) == noErr) return std::clamp(float(v), 0.f, 1.f);
+    const float d = std::min(db, 0.f);   // no curve of its own: the one macOS' slider uses for the driver
+    return d <= -64.f ? 0.f : std::pow((d + 64.f) / 64.f, 2.f);
+}
 
 // Where the device's volume is for the pair the engine plays on: that pair's own channel controls when the device has
 // them (an interface with a fader per output), else its main volume.
