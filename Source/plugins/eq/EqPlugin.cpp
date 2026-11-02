@@ -110,6 +110,19 @@ public:
         publish(true);
     }
     void releaseResources() override {}
+    // The engine calls this while the device is stopped, before it starts again: a curve changed during the pause
+    // applies at once instead of fading in over the first sound.
+    void reset() override {
+        if (mid_.load() & 4) {
+            reader_ = mid_.exchange(reader_) & 3;
+            cur_ = designs_[reader_];
+        } else if (fadeLeft_ > 0) {
+            cur_ = next_;
+        }
+        fadeLeft_ = 0;
+        stCur_.clear();
+        stNext_.clear();
+    }
     bool isBusesLayoutSupported(const BusesLayout& l) const override {
         return l.getMainInputChannelSet() == juce::AudioChannelSet::stereo() && l.getMainOutputChannelSet() == juce::AudioChannelSet::stereo();
     }

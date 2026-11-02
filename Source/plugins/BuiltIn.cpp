@@ -54,6 +54,7 @@ public:
         smoothed.setCurrentAndTargetValue(linear());
     }
     void releaseResources() override {}
+    void reset() override { smoothed.setCurrentAndTargetValue(linear()); }   // after a pause: the new level from the first sample
     bool isBusesLayoutSupported(const BusesLayout& l) const override {
         const auto in = l.getMainInputChannelSet();
         return in == l.getMainOutputChannelSet() && (in == juce::AudioChannelSet::stereo() || in == juce::AudioChannelSet::mono());

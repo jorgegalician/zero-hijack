@@ -817,6 +817,21 @@ bool Engine::resumeIO() {
     wasRunning_ = false;
     settleFrames_ = 0;
     link_.bumpEpoch();
+    // The audio thread is stopped, and a pause only comes after every tail has rung out: reset each plug-in, as a DAW does
+    // on play, so a setting changed during the silence holds from the first sample instead of gliding in.
+    if (const Chain* c = current_.load(std::memory_order_acquire)) {
+        auto resetAll = [](const std::vector<SlotPtr>& slots) {
+            for (auto& s : slots) {
+                if (s && s->plugin) s->plugin->reset();
+                if (s && s->plugin2) s->plugin2->reset();
+            }
+        };
+        resetAll(c->slots);
+        resetAll(c->system);
+        for (auto& lane : c->lanes) resetAll(lane);
+        for (auto& o : c->outputs) resetAll(o.slots);
+        for (auto& in : c->inputs) resetAll(in.slots);
+    }
     if (AudioDeviceStart(device_, proc_) != noErr) return false;
     paused_ = false;
     return true;

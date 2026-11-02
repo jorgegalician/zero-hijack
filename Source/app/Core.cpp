@@ -3086,7 +3086,7 @@ Error Core::installDriver() {
     const std::string script =
         "set -e; T=$(/usr/bin/mktemp -d /private/var/tmp/zerohijack.XXXXXX); "
         "/usr/bin/ditto " + shellQuote(src) + " \"$T/ZeroHijack.driver\"; " + verify +
-        "/bin/rm -rf /Library/Audio/Plug-Ins/HAL/ZeroHijack.driver; "
+        "/bin/mkdir -p /Library/Audio/Plug-Ins/HAL; /bin/rm -rf /Library/Audio/Plug-Ins/HAL/ZeroHijack.driver; "
         "/bin/mv \"$T/ZeroHijack.driver\" /Library/Audio/Plug-Ins/HAL/ZeroHijack.driver; /bin/rmdir \"$T\"; "
         "/usr/sbin/chown -R root:wheel /Library/Audio/Plug-Ins/HAL/ZeroHijack.driver; "
         "/bin/chmod -R go-w /Library/Audio/Plug-Ins/HAL/ZeroHijack.driver; "

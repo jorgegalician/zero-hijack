@@ -26,6 +26,7 @@ else
 fi
 T=$(sudo mktemp -d /private/var/tmp/zerohijack.XXXXXX)
 sudo ditto "$SRC" "$T/ZeroHijack.driver"
+sudo mkdir -p "$(dirname "$DST")"   # a fresh macOS install can lack it
 sudo rm -rf "$DST"
 sudo mv "$T/ZeroHijack.driver" "$DST"
 sudo rmdir "$T"
