@@ -54,15 +54,19 @@ $Z press "Add Gain"                            # browser rows: "Gain, Zero Hijac
 $Z press "Open Gain"; $Z set Gain -6 --role slider   # plug-in window "Gain" has a slider also titled "Gain"
 $Z set "Volume Output 1/2" -20                 # sliders take a number; choice controls take the item label
 $Z press "Mute Output 1/2"; $Z expect "Mute Output 1/2" --checked
-$Z click "Output 1/2: No chain"                # popup menus need the real pointer (see Gotchas)
-$Z read-text --window menu                     # OCR of the open menu
-$Z click-text "Save as new chain"              # click a menu item by its words
+$Z menu "System: Unsaved chain"                # brings the app forward, opens the menu, lists its enabled items
+$Z press "Save as new chain…" --role menuitem  # menu items are MenuItem elements
+$Z type "Room S"; $Z key return                # the name dialog focuses its field
+$Z expect "System: Room S"
+$Z restart                                     # same data folder: proves what survives a relaunch
+$Z read-text --window menu                     # OCR, for disabled items or anything painted without accessibility
 $Z key escape                                  # close a menu
 ```
 
 - **Accessibility actions** (`press`, `set`, `focus`) work with the app in the background and do not move the user's pointer. Prefer them.
-- **Real events** (`click`, `drag`, `key`, `type`) activate the app and move the pointer. Use them when the proof is about hit-testing or keyboard handling, and for popup menus.
-- **OCR** (`read-text`, `click-text`) is the fallback for painted surfaces that have no accessibility. On macOS, Vision reads the tick mark as `v`. `click-text` ignores a leading tick and accepts a prefix.
+- **Real events** (`click`, `drag`, `key`, `type`) activate the app and move the pointer. Use them when the proof is about hit-testing or keyboard handling.
+- **Menus** go through `zhv menu "<button>"` and then `press "<item>" --role menuitem`.
+- **OCR** (`read-text`, `click-text`) is the fallback for anything painted without accessibility, and for disabled menu items. On macOS, Vision reads the tick mark as `v`. `click-text` ignores a leading tick and accepts a prefix.
 
 ## Evidence
 
@@ -79,7 +83,7 @@ Use these proof standards:
 - Prove the action **and** the resulting state. Pair a `press` or `set` with:
   - an `expect` on the control;
   - an `expect` on the audio, when the change affects sound;
-  - an `expect-state`, when the change must persist.
+  - an `expect-state`, when the change must persist, and `zhv restart` followed by `expect` when it must survive a relaunch.
 - Measure audio like this:
 
   ```sh
@@ -107,11 +111,11 @@ Tools/verify/zhv stop     # quits only the session's pid, saves state-final.json
 
 ## Gotchas
 
-- **Popup menus have no accessibility items.** JUCE's `PopupMenu` window reports a root with zero children in this app, which is also a VoiceOver bug. They also close immediately unless the app is frontmost. Open them with `click`, not `press`, then drive them with `read-text` and `click-text`, or `key down` and `key return`. Menus whose items are all disabled, such as System's "To all outputs", show text but nothing can be clicked.
+- **Popup menus close at once unless the app is frontmost**, so a background `press` on a menu button shows nothing. Use `zhv menu`. JUCE leaves **disabled items** out of the accessibility tree: a menu whose items are all disabled (the route menus, a chain menu with nothing to save, the buffer menu when the device sets the buffer) shows no `MenuItem`s. `read-text --window menu` still reads them.
+- **The name dialog's text field** ("New chain", "New scene") is not in the accessibility tree (a JUCE `AlertWindow` gap). It has keyboard focus when the dialog opens, so `zhv type` then `zhv key return` works.
 - **`cmd+w` on the console hides it.** The close button does too, and the app keeps running. Run `zhv show` to bring it back. Close plug-in windows with their own close control, not `cmd+w`.
 - **Numbers follow the Mac's locale, not the app language.** On this Mac, readouts are `−40,0 dB` with a Unicode minus and a decimal comma. `expect --db` parses both. `--value` compares exact text, such as `--value "-6.0 dB"`: slider values use a point.
-- **Adding from System's "+"** puts the plug-in on the main output chain (`Output 1/2: Gain`). This is how the app behaves today.
-- **Most console edits persist only at quit.** For example, `setMainGainDb` does not mark state dirty. `expect-state` on a fader times out until another change saves state. Check `state-final.json` after `stop`.
+- **System has its own chain** (owner key `system`; its slots are saved with `"app": "system"` and its name as `systemChain`). It runs on the app mix before any output. "Bypass System" bypasses it together with the per-app chains. The System meter reads before this chain, and outputs read after it.
 - **Strip meters are pre-fader.** Main and Output faders do not change their own readout. Prove a fader by its value and its persisted state.
 - **One session per Mac.** Two agents in two worktrees share it. `start` refuses while another session is live.
 

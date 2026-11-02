@@ -19,11 +19,11 @@ Z=Tools/verify/zhv
 $Z set "Volume Output 1/2" -40; $Z expect "Volume Output 1/2" --value "-40.0 dB"
 $Z press "Mute Output 1/2"; $Z expect "Mute Output 1/2" --checked
 $Z press "Open Output 1/2"; $Z expect "Close Output 1/2"; $Z press "Close Output 1/2"
-$Z stop; grep mainGainDb ~/Library/Caches/ZeroHijackVerify/runs/<run>/evidence/state-final.json   # -40.0
+$Z expect-state mainGainDb -40                                              # saved on the next tick
+$Z restart; $Z expect "Volume Output 1/2" --value "-40.0 dB"
 ```
 
 ## Gotchas
-- The main fader is saved only when something else saves state, or at quit (`Core::setMainGainDb` does not mark state dirty). Check `state-final.json`.
 - While a drawer is open, the strip-row titles change (route, chain and reset buttons disappear from the row). Run `zhv tree` again after opening one.
-- The drawer's Listen controls (Stereo/Mono/Side/Left/Right, Full/Lows/Low mids/Mids/Highs) were not in the accessibility tree on 2026-11-02. Use `click-text` (they are painted text) until they are exposed.
+- Listen controls in the drawer are toggles titled `Listen: Stereo`, `Listen: Mono` … `Listen: Highs`. Driven 2026-11-02: Mono on turned Stereo off; Stereo turned Mono off again.
 - Not yet driven: the effect of mute and bypass on the measured level. Mute is probably post-meter, so measure the downstream output, not the muted strip.

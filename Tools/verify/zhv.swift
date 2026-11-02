@@ -414,6 +414,7 @@ case "help":
                                       quit the user's instance, start the app on a fresh copy of fixture F
                                       (Tools/verify/fixtures/F.json, default base) and wait until the console is up
       stop                            quit the session's app, relaunch the user's instance if it was running; keeps evidence
+      restart                         quit and relaunch the session's app on the same data (persistence proofs)
       status                          the session: run id, pid, data and evidence folders
       show                            bring the console window back (cmd+w and the close button only hide it)
 
@@ -429,6 +430,8 @@ case "help":
       press <title>                   AXPress (buttons, toggles; console items run the same code as a click)
       set <title> <value>             set a slider (number) or a choice (item label)
       focus <title>
+      menu <title>                    bring the app forward, open the popup menu behind that button, list its enabled items;
+                                      then `press "<item>" --role menuitem`
     Act (real pointer and keyboard; activates the app, moves the cursor)
       click <title> [--right] [--double] [--at fx,fy]   click inside the element (fractions of its frame, default 0.5,0.5)
       drag <title> <dx> <dy>          press at the element's centre and drag by dx,dy points
@@ -535,6 +538,23 @@ case "show":
     guard windowIDs(s.pid).contains(where: { $0.title == "Zero Hijack" }) else { fail("the console window did not come back") }
     say("console window shown")
 
+case "restart":
+    // Quit and relaunch the session's app on the same data folder: proves what survives a relaunch.
+    var s = activeSession()
+    guard terminate(s.pid) else { fail("the session's app (pid \(s.pid)) did not quit") }
+    let marker = s.dataDir.appendingPathComponent("running")
+    try? fm.removeItem(at: marker)
+    let (rc, out) = run("/usr/bin/open", ["-n", "-g", "-a", s.app, "--env", "ZH_DATA_DIR=\(s.dataDir.path)"])
+    guard rc == 0 else { fail("open failed: \(out)") }
+    let end = Date().addingTimeInterval(20)
+    s.pid = 0
+    while Date() < end, s.pid == 0 { s.pid = appPIDs().first ?? 0; if s.pid == 0 { usleep(100_000) } }
+    guard s.pid != 0 else { fail("the app did not start again") }
+    saveSession(s)
+    while Date() < end, !fm.fileExists(atPath: marker.path) { usleep(100_000) }
+    _ = find(s.pid, Query(title: "Settings", role: "button"), timeout: max(0, end.timeIntervalSinceNow))
+    say("restarted: pid \(s.pid) on \(s.dataDir.path)")
+
 case "status":
     guard let s = loadSession() else { print("no session"); exit(1) }
     print("run \(s.runID)\npid \(s.pid) \(alive(s.pid) ? "alive" : "GONE")\nfixture \(s.fixture)\noutput \(s.outputUID)\ndata \(s.dataDir.path)\nevidence \(s.evidenceDir.path)")
@@ -570,6 +590,24 @@ case "set":
     guard r == .success else { fail("setting \(describe(e)) failed: \(r.rawValue)") }
     usleep(150_000)
     say("set \(describe(find(s.pid, Query(title: e.title, role: roleOpt, index: nthOpt), timeout: timeout)))")
+
+case "menu":
+    // JUCE closes a popup menu at once when the app is not frontmost, so the app is brought forward first. Disabled
+    // items are left out of the accessibility tree (JUCE); `read-text --window menu` shows every item.
+    let s = activeSession()
+    let e = find(s.pid, query(), timeout: timeout)
+    activate(s.pid)
+    let r = AXUIElementPerformAction(e.ax, "AXPress" as CFString)
+    guard r == .success else { fail("AXPress on \(describe(e)) failed: \(r.rawValue)") }
+    let end = Date().addingTimeInterval(timeout)
+    var items: [El] = []
+    while Date() < end {
+        items = elements(s.pid).filter { $0.role == "AXMenuItem" }
+        if windowIDs(s.pid).contains(where: { $0.title == "menu" }) && !items.isEmpty { break }
+        usleep(100_000)
+    }
+    guard windowIDs(s.pid).contains(where: { $0.title == "menu" }) else { fail("no menu opened from \(describe(e))") }
+    say("menu from \(describe(e)): " + (items.isEmpty ? "no enabled items" : items.map { "\"\($0.title)\"" }.joined(separator: ", ")))
 
 case "focus":
     let s = activeSession()

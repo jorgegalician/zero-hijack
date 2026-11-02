@@ -14,14 +14,17 @@ Click the chain or route text in a strip, then pick an item.
 ## Driving it with zhv
 ```sh
 Z=Tools/verify/zhv
-$Z click "Output 1/2: No chain"        # real click: menus close at once if the app is not frontmost
-$Z read-text --window menu             # "No saved chains yet / v No chain / Save / Save as new chain... / Match loudness..."
-$Z click-text "Save as new chain"      # not yet driven past this point: the name prompt that follows is unmapped
-$Z key escape
+$Z press "Add plug-in: System"; $Z press "Add Gain"; $Z expect "System: Gain" --checked
+$Z menu "System: Unsaved chain"                  # "No chain", "Save as new chain…", "Match loudness with a Gain at the end"
+$Z press "Save as new chain…" --role menuitem
+$Z type "Room S"; $Z key return
+$Z expect "System: Room S"; ls "$($Z status | awk '/^data/{print $2}')/chains"   # Room S-<hash>.json
+$Z expect-state systemChain '"Room S"'
+$Z restart; $Z expect "System: Room S"; $Z expect "System: Gain" --checked
 ```
-Proof for save (to write): the chain label becomes the name, `ls <data>/chains` shows the file, and `zhv state chainName` equals it.
+Driven 2026-11-02 for System. Output and input strips use the same menu. Not yet driven: loading a saved chain into another strip, the main output's chain list, scenes.
 
 ## Gotchas
-- JUCE popup menus expose no accessibility items here. Use OCR (`read-text`, `click-text`) or the keyboard.
-- `zhv press` on a menu button opens the menu only when the app is frontmost, and even then it closes before it can be read. Always use `click`.
+- Menus need the app frontmost: use `zhv menu`, not `press`. Disabled items are not `MenuItem`s; `read-text --window menu` shows them.
+- The name dialog's field is not in the accessibility tree, but it has focus: type, then return.
 - Painted text that is not in the accessibility tree, such as "To 1 outputs", can only be checked with `read-text` or a `shot`.

@@ -5,7 +5,7 @@ Each file is one user-facing feature. It says what the feature is, how a user re
 | Feature | File | Status |
 |---|---|---|
 | Audio through the driver, measured by the strips | [audio-path.md](audio-path.md) | driven 2026-11-02 |
-| Strip controls: mute, bypass, volume, peak reset | [strip-controls.md](strip-controls.md) | driven 2026-11-02 (mute, volume, drawer open/close, reset) |
+| Strip controls: mute, bypass, volume, peak reset | [strip-controls.md](strip-controls.md) | driven 2026-11-02 (mute, volume, drawer, Listen, reset, persistence) |
 | Plug-in chain: browser, add, enable, editor | [plugin-chain.md](plugin-chain.md) | driven 2026-11-02 |
-| Saved chains and the strip menus | [chains-and-menus.md](chains-and-menus.md) | menu opened and read 2026-11-02; save/load not yet driven |
+| Saved chains and the strip menus | [chains-and-menus.md](chains-and-menus.md) | save as new + restart driven 2026-11-02; load into another strip and scenes not yet driven |
 | First run | [first-run.md](first-run.md) | not yet driven |

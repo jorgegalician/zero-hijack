@@ -29,6 +29,6 @@ Measured 2026-11-02: −46.0 with Gain −6, −52.0 with −12, and −40.0 whe
 
 ## Gotchas
 - The plug-in window is also titled "Gain". Use `--role slider` for the slider.
-- `Add plug-in: System` adds to the main output's chain (the row appears as `Output 1/2: Gain`).
+- `Add plug-in: System` adds to System's own chain (`System: Gain`). That chain processes every app before the routes. Proof: −40 dBFS in, −50.0 on `Output 1/2` with Gain −10, −40.0 again with `Bypass System` on.
 - Do not close the plug-in window with `cmd+w` while the console is key: that hides the console instead. Leave plug-in windows open (`stop` closes everything) or use their close control.
 - Third-party plug-ins depend on what is installed on this Mac. Keep proofs on the built-in ones unless the feature is about hosting.
