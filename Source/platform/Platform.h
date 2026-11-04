@@ -1,6 +1,8 @@
 #pragma once
 
 #include <functional>
+#include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -65,6 +67,14 @@ struct BluetoothAudio { std::string address, name; };
 std::vector<BluetoothAudio> connectedBluetoothAudio();
 // Asks macOS to bring up the device's audio connection: its output device appears in Core Audio once it is up.
 void connectBluetoothAudio(const std::string& address);
+
+// In-ear detection of AirPods and other Bluetooth headphones, read from their Core Audio device (custom properties 'iede'
+// and 'iesb'). Empty when the device has no in-ear detection or it is switched off.
+struct InEarStatus { bool bothIn = false; };
+std::optional<InEarStatus> inEarStatus(const std::string& deviceUID);
+
+// Pause or resume the Now Playing app, as the AirPods do when a bud comes out. False if the system did not accept the command.
+bool sendMediaCommand(bool play);
 
 // Called when the user opens the app again while it is already running (Finder, Spotlight, `open`).
 void setReopenHandler(std::function<void()> handler);

@@ -445,6 +445,31 @@ void Core::updateIdle() {
     if (++idleTicks_ >= int(std::ceil(tail)) + 2) engine_.pauseIO();
 }
 
+// macOS pauses the Now Playing app when a bud comes out of AirPods, but only while they are the system output, and that
+// is Zero Hijack. The status is a plain property read; the HAL is not known to notify its changes, so it is polled.
+void Core::pollEarDetection() {
+    if (sleeping_ || engine_.state() != engine::State::Running) { ear_.reset(); return; }
+    const auto info = engine_.deviceInfo();
+    std::optional<platform::InEarStatus> status;
+    if (info.transport == kAudioDeviceTransportTypeBluetooth || info.transport == kAudioDeviceTransportTypeBluetoothLE)
+        status = platform::inEarStatus(engine_.config().deviceUID);
+    if (earUID_ != engine_.config().deviceUID) { earUID_ = engine_.config().deviceUID; ear_.reset(); }
+    const double now = juce::Time::getMillisecondCounterHiRes() / 1000.0;
+    // Apps keep the device open for a while after their player pauses: only sound counts as playing.
+    const uint64_t signal = engine_.health().signalCycles.load();
+    if (signal != earSignal_) { earSignal_ = signal; earAudibleAt_ = now; }
+    const bool playing = !engine_.paused() && now - earAudibleAt_ < 1.0;
+    switch (ear_.update(status.has_value(), status && status->bothIn, playing, now)) {
+        case EarDetection::Action::Pause:
+            os_log(appLog(), "a bud came out: pausing, accepted %d", int(platform::sendMediaCommand(false)));
+            break;
+        case EarDetection::Action::Play:
+            os_log(appLog(), "the buds are back in: resuming, accepted %d", int(platform::sendMediaCommand(true)));
+            break;
+        case EarDetection::Action::None: break;
+    }
+}
+
 void Core::timerCallback() {
     if (!started_) return;
     using engine::State;
@@ -457,6 +482,8 @@ void Core::timerCallback() {
     }
     syncVolumeKeys();
 
+    pollEarDetection();
+
     // Once a second: housekeeping.
     static int tick = 0;
     if (++tick % 4 != 0) return;
@@ -467,6 +494,10 @@ void Core::timerCallback() {
     updateIdle();
     updateBuffer();
     adoptOwnVolumes();
+    // Playing on the fallback while the chosen device has not come up yet: nothing else announces when its streams appear.
+    if (engine_.state() == State::Running && preferredUID_.isNotEmpty() && engine_.config().deviceUID != preferredUID_.toStdString() &&
+        engine::Engine::deviceAvailable(preferredUID_.toStdString()))
+        reconcile();
     if (engine_.state() == State::Running) {
         const uint64_t cycles = engine_.health().cycles.load();
         if (engine_.paused()) {
@@ -2409,7 +2440,16 @@ void Core::setOutputDevice(const juce::String& displayName) {
 }
 
 void Core::setOutputUID(const std::string& uid) {
-    if (uid.empty() || u8(uid) == preferredUID_) return;
+    if (uid.empty()) return;
+    if (u8(uid) == preferredUID_) {
+        // Already the chosen device, but audio may still be on the fallback: headphones that reconnect become the system
+        // output before their output streams exist. Go to them once they are usable, and meanwhile keep the system output
+        // on Zero Hijack (the timer comes back to this when they are).
+        if (engine_.config().deviceUID == uid) return;
+        if (engine::Engine::deviceAvailable(uid)) restartEngine();
+        else if (takeDefault_ && onboarded_) engine_.takeDefaultOutput();
+        return;
+    }
     // What was playing until now is where audio goes back to if the new device goes away.
     const std::string current = engine_.config().deviceUID;
     if (!current.empty() && current != uid) { fallbackUID_ = u8(current); fallbackName_ = u8(engine_.deviceInfo().name); }

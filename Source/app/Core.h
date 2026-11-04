@@ -11,6 +11,7 @@
 #include <condition_variable>
 #include <thread>
 
+#include "app/EarDetection.h"
 #include "common/Error.h"
 #include "engine/Engine.h"
 #include "engine/Latency.h"
@@ -376,6 +377,7 @@ private:
     void timerCallback() override;
     int markerTicks_ = 0;
     void reconcile();
+    void pollEarDetection();
     void rebuildChainFrom(std::vector<engine::SlotPtr> slots);
     // Where a slot lives: "" the monitor chain, else the app's key. False when no slot has that id.
     bool ownerOf(int id, juce::String& owner) const;
@@ -519,6 +521,10 @@ private:
     uint64_t lastCycles_ = 0;
     engine::latency::SafetyTuner tuner_;   // auto-tuning of the driver's safety offset
     int idleTicks_ = 0;
+    EarDetection ear_;
+    std::string earUID_;
+    uint64_t earSignal_ = 0;
+    double earAudibleAt_ = -1e9;
     int stalledTicks_ = 0, retryTicks_ = 0, editorSaveTicks_ = 0, reconcileDelay_ = 0, linkLostTicks_ = 0;
     bool onboarded_ = true;                 // false until the first-run setup is done
     bool followSystemOutput_ = true;

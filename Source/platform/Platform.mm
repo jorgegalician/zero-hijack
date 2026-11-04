@@ -10,6 +10,7 @@
 #import <objc/runtime.h>
 
 #include <atomic>
+#include <dlfcn.h>
 
 #include <libproc.h>
 #include <unistd.h>
@@ -587,4 +588,35 @@ namespace juce { AudioWorkgroup makeRealAudioWorkgroup(os_workgroup_t handle); }
 
 namespace zh::platform {
 juce::AudioWorkgroup workgroupFromHandle(void* osWorkgroup) { return juce::makeRealAudioWorkgroup(static_cast<os_workgroup_t>(osWorkgroup)); }
+std::optional<InEarStatus> inEarStatus(const std::string& deviceUID) {
+    CFStringRef cf = CFStringCreateWithBytes(nullptr, reinterpret_cast<const UInt8*>(deviceUID.data()), CFIndex(deviceUID.size()), kCFStringEncodingUTF8, false);
+    if (!cf) return std::nullopt;
+    AudioObjectID dev = kAudioObjectUnknown;
+    AudioObjectPropertyAddress t{kAudioHardwarePropertyTranslateUIDToDevice, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+    UInt32 size = sizeof dev;
+    const OSStatus err = AudioObjectGetPropertyData(kAudioObjectSystemObject, &t, sizeof cf, &cf, &size, &dev);
+    CFRelease(cf);
+    if (err != noErr || dev == kAudioObjectUnknown) return std::nullopt;
+    UInt32 enabled = 0;
+    UInt32 status[2] = {0, 0};
+    AudioObjectPropertyAddress ede{'iede', kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+    AudioObjectPropertyAddress esb{'iesb', kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+    size = sizeof enabled;
+    if (AudioObjectGetPropertyData(dev, &ede, 0, nullptr, &size, &enabled) != noErr || enabled != 1) return std::nullopt;
+    size = sizeof status;
+    if (AudioObjectGetPropertyData(dev, &esb, 0, nullptr, &size, status) != noErr || size != sizeof status) return std::nullopt;
+    return InEarStatus{status[0] == 1 && status[1] == 1};
+}
+
+// MediaRemote is private. Playing and pausing by command (not the play/pause key, which toggles) is the only way to act
+// on the Now Playing app of the system; macOS 15.4 and later still accept it from apps without entitlements.
+bool sendMediaCommand(bool play) {
+    using Send = Boolean (*)(int, CFDictionaryRef);
+    static Send send = [] {
+        void* h = dlopen("/System/Library/PrivateFrameworks/MediaRemote.framework/MediaRemote", RTLD_NOW);
+        return h ? reinterpret_cast<Send>(dlsym(h, "MRMediaRemoteSendCommand")) : nullptr;
+    }();
+    return send && send(play ? 0 : 1, nullptr);
+}
+
 }  // namespace zh::platform

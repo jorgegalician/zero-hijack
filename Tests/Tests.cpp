@@ -3,6 +3,7 @@
 #include <juce_core/juce_core.h>
 
 #include "app/ChainFiles.h"
+#include "app/EarDetection.h"
 #include "app/StateMigration.h"
 #include "common/NumberFormat.h"
 #include "engine/Latency.h"
@@ -421,6 +422,39 @@ LatencyTests latencyTests;
 TunerTests tunerTests;
 FormatTests formatTests;
 MigrationTests migrationTests;
+
+
+struct EarDetectionTests : public juce::UnitTest {
+    EarDetectionTests() : juce::UnitTest("EarDetection", "ZeroHijack") {}
+    using A = app::EarDetection::Action;
+    void runTest() override {
+        beginTest("first reading is not a transition");
+        { app::EarDetection e; expect(e.update(true, false, true, 0) == A::None); }
+
+        beginTest("a bud out while playing pauses; back in within the window resumes");
+        { app::EarDetection e; e.update(true, true, true, 0);
+          expect(e.update(true, false, true, 1) == A::Pause);
+          expect(e.update(true, false, false, 2) == A::None);
+          expect(e.update(true, true, false, 5) == A::Play); }
+
+        beginTest("back in after the window stays paused");
+        { app::EarDetection e; e.update(true, true, true, 0);
+          expect(e.update(true, false, true, 1) == A::Pause);
+          expect(e.update(true, true, false, 1 + app::EarDetection::kResumeWindowSeconds + 1) == A::None); }
+
+        beginTest("nothing playing: no pause, and no play on the way back");
+        { app::EarDetection e; e.update(true, true, false, 0);
+          expect(e.update(true, false, false, 1) == A::None);
+          expect(e.update(true, true, false, 2) == A::None); }
+
+        beginTest("losing the reading forgets the pause");
+        { app::EarDetection e; e.update(true, true, true, 0);
+          expect(e.update(true, false, true, 1) == A::Pause);
+          expect(e.update(false, false, false, 2) == A::None);
+          expect(e.update(true, true, false, 3) == A::None); }
+    }
+};
+static EarDetectionTests earDetectionTests;
 
 }  // namespace
 
