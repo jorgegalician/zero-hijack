@@ -41,8 +41,8 @@ public:
         }
         auto r = getLocalBounds().reduced(12, 0);
         starArea = r.removeFromLeft(28);
-        g.setColour(fav ? altered : juce::Colours::transparentBlack);
-        icon(g, icons::star, starArea.withSizeKeepingCentre(16, 16).toFloat(), fav ? altered : faint, 1.6f, fav);
+        g.setColour(fav ? accent : juce::Colours::transparentBlack);
+        icon(g, icons::star, starArea.withSizeKeepingCentre(16, 16).toFloat(), fav ? accent : faint, 1.6f, fav);
         if (!fav) icon(g, icons::star, starArea.withSizeKeepingCentre(16, 16).toFloat(), faint, 1.6f);
         r.removeFromLeft(12);
         r.removeFromRight(80 + 12);
@@ -195,7 +195,12 @@ void PluginBrowser::refilter() {
         if (group == "fav" && !favs.contains(d.fileOrIdentifier)) continue;
         if (group == "native" && d.pluginFormatName != plugins::kFormatName) continue;
         if (group.startsWith("maker:") && (d.manufacturerName.isEmpty() ? tr("other_60c6") : d.manufacturerName) != group.fromFirstOccurrenceOf(":", false, false)) continue;
-        if (q.isNotEmpty() && !d.name.containsIgnoreCase(q) && !d.manufacturerName.containsIgnoreCase(q)) continue;
+        if (q.isNotEmpty()) {   // every word of the query must be in the name or the maker: "fabfilter pro-q"
+            const auto words = juce::StringArray::fromTokens(q, " ", "");
+            const bool all = std::all_of(words.begin(), words.end(), [&](const juce::String& w) {
+                return w.isEmpty() || d.name.containsIgnoreCase(w) || d.manufacturerName.containsIgnoreCase(w); });
+            if (!all) continue;
+        }
         shown.add(d);
     }
     if (group == "recent")
@@ -266,7 +271,7 @@ void PluginBrowser::resized() {
     }
 }
 
-juce::String PluginBrowser::hintText() const { return tr("choose_add_1b9b"); }
+juce::String PluginBrowser::hintText() const { return {}; }
 
 juce::String PluginBrowser::countText() const {
     int au = 0, vst = 0;
@@ -366,15 +371,6 @@ void PluginBrowser::paint(Graphics& g) {
     g.setColour(muted);
     g.setFont(fonts::sans(12.f));
     g.drawText(countText(), f, juce::Justification::centredLeft, true);
-    juce::AttributedString as;
-    String where = appKey.isEmpty() ? tr("added_at_the_end_of_a209") : tr("added_to_app_chain") + appName + u8(" · ");
-    for (auto& sv : appKey.isEmpty() ? core.slots() : core.appSlots(appKey))
-        if (sv.id == afterSlot) where = tr("added_after_104d") + u8(sv.name) + tr("text_f4e1");
-    as.append(where, fonts::sans(12.f), muted);
-    as.append(u8("⌥↵"), fonts::sans(12.f, 500), soft);
-    as.append(tr("puts_it_after_the_selected_8f1f"), fonts::sans(12.f), muted);
-    as.setJustification(juce::Justification::centredRight);
-    as.draw(g, f.withTrimmedLeft(refresh.getRight() - f.getX() + 10).withTrimmedRight(12).toFloat());
 }
 
 void PluginBrowser::mouseUp(const juce::MouseEvent& e) {

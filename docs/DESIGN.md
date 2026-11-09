@@ -47,6 +47,13 @@ the menu bar window. When code, older docs or older mock-ups disagree with them,
   - **Inputs:** *System* (every app playing through Zero Hijack) and hardware inputs (e.g. *Mic*, USB In 1, mono).
   - **Outputs:** any device pair (Monitors A on USB 1/2, Monitors B on 3/4, Headphones on 5/6, Analyzer on 7/8, other
     devices) and virtual inputs for apps (*ZH Mic*).
+- **Devices have roles:** one **main input**, one **main output** (the device the engine plays through, its clock),
+  and **secondary** outputs and inputs. Every strip belongs to one device. Only strips on a main or secondary device
+  play and appear in the console; the others are kept, with their chain and level, and come back when their device
+  has a role again. Adding a strip offers only the channels of devices with a role.
+- **Listening strip per device:** each output device keeps its own listening strip (chain, name, level, mute, bypass,
+  pair). Switching the main output (Babyface → AirPods) swaps in that device's strip; switching back restores the
+  other. A secondary stays playing whatever is main, so an analyzer on the Babyface keeps its feed under AirPods.
 - **Route:** connects an input to one or more outputs. Each route has its own level.
 - **Chain:** an ordered list of plug-ins on an endpoint. It is named (Room A, HD 650, Voice…), can be reused on other
   endpoints and is optional. An endpoint with no chain passes sound straight through, as an analyzer needs.
@@ -69,6 +76,12 @@ it:
 - the **Settings** icon.
 
 ### 4.2 Console
+
+A **device row** (30 px, hairline below) sits between the header and the strips, in the full console and the compact
+row alike, so opening a drawer moves nothing. Above the inputs: the main input ("Babyface Pro ▾", or "No input" in
+faint text). Above the outputs: the main output in bold with a chevron, each secondary in `dim` text after a short
+hairline ("· absent" when it is away; a click offers "Stop using"), then a faint + that adds a secondary. A secondary
+that is the main device right now is not shown twice. Secondary inputs exist in the model; their picker comes later.
 
 Inputs come first, then a divider, then outputs. A "+" column after each group adds an input or an output; the add-output
 picker greys out pairs already in use. Strip anatomy, top to bottom:

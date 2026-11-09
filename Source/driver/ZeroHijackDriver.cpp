@@ -77,6 +77,7 @@ struct Client {
     std::atomic<UInt32> id{0};   // 0 = free
     std::atomic<pid_t> pid{0};
     float gain = 1.f;            // IO thread only: last gain applied, ramped towards the wanted one
+    bool gainKnown = false;      // IO thread only: false until the first buffer, which starts at the wanted gain instead of ramping from unity
     // IO thread only: where this process's entry in Block::gains was last found (-1: it has none), and under which
     // Block::routesVersion; the table is scanned again only when the app changed it.
     int gainIdx = -1;
@@ -607,6 +608,7 @@ OSStatus AddDeviceClient(AudioServerPlugInDriverRef, AudioObjectID, const AudioS
         if (c.id.load() != 0) continue;
         c.pid.store(info->mProcessID);
         c.gain = 1.f;
+        c.gainKnown = false;
         c.gainVersion = ~0u;
         if (c.id.compare_exchange_strong(expected, info->mClientID)) break;
     }
@@ -922,6 +924,12 @@ void processClient(Block* b, UInt32 clientID, float* data, UInt32 frames, const 
         lane = g.lane.load(std::memory_order_relaxed);
     }
     if (!(want >= 0.f && want <= 8.f)) want = 1.f;
+    // A stream the process has just opened (browsers do it on every seek) has no earlier gain to ramp from: start at the
+    // wanted one, or its first buffer would play at unity before falling to it.
+    if (!c.gainKnown) {
+        c.gain = want;
+        c.gainKnown = true;
+    }
 
     float peak = 0.f;
     if (want == 1.f && c.gain == 1.f) {

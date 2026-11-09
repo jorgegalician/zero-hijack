@@ -201,6 +201,10 @@ void Look::drawButtonBackground(juce::Graphics& g, juce::Button& b, const juce::
         g.setColour(border);
         g.drawRoundedRectangle(r, radius, 1.f);
     }
+    if (b.hasKeyboardFocus(false)) {
+        g.setColour(accent);
+        g.drawRoundedRectangle(r.expanded(1.f), radius + 1.f, 2.f);
+    }
 }
 
 void Look::drawButtonText(juce::Graphics& g, juce::TextButton& b, bool, bool) {
@@ -249,6 +253,10 @@ void Look::drawToggleButton(juce::Graphics& g, juce::ToggleButton& b, bool highl
     if (!b.isEnabled()) {
         g.setColour(bg.withAlpha(0.5f));
         g.fillRoundedRectangle(trackR, 10.f);
+    }
+    if (b.hasKeyboardFocus(false)) {
+        g.setColour(accent);
+        g.drawRoundedRectangle(trackR.expanded(2.f), 12.f, 2.f);
     }
     if (b.getButtonText().isNotEmpty()) {
         g.setColour(text);

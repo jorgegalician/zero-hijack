@@ -9,7 +9,7 @@ namespace zh::app {
 
 // state.json carries a schema number; every change to its shape is a step of migrateState(), so loading never has to
 // guess which version wrote the file.
-inline constexpr int kStateSchema = 1;
+inline constexpr int kStateSchema = 2;
 
 struct MigrationEnv {
     // The UID of the output device with this name on this Mac right now ("" when there is none).

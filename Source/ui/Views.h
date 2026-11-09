@@ -141,6 +141,13 @@ private:
     void showAddOutputMenu();
     void showAddInputMenu();
     void showSourceMenu(const juce::String& inputName);
+    // The device row above the strips (docs/DESIGN.md §4.2): main input; main output, its secondaries and their +.
+    void paintDevices(juce::Graphics&, juce::Rectangle<int> row, int inputsEnd, int outputsX, int outputsEnd);
+    void showMainDeviceMenu(bool output);
+    void showAddSecondaryMenu();
+    void showSecondaryMenu(const juce::String& uid, juce::Rectangle<int> at);
+    juce::Rectangle<int> mainInputHit, mainOutputHit, addSecondaryHit;
+    std::vector<std::pair<juce::String, juce::Rectangle<int>>> secondaryHits;   // device UID → its name in the row
     void showFooterMenu();
     void resetMeasurements(Strip&);
     void startPluginMatch(int id);

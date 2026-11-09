@@ -76,12 +76,33 @@ void toSchema1(juce::DynamicObject& o, const MigrationEnv& env) {
     }
 }
 
+// From 1 to 2: devices have roles (one main input, one main output, secondaries of each) and only their strips play.
+// Every device a strip used is given a role, so nothing that played before goes quiet.
+void toSchema2(juce::DynamicObject& o) {
+    const juce::String mainOut = o.getProperty("deviceUID").toString();
+    juce::StringArray outs, ins;
+    if (auto* arr = o.getProperty("outputs").getArray())
+        for (auto& a : *arr)
+            if (const auto uid = a["device"].toString(); uid.isNotEmpty() && uid != mainOut) outs.addIfNotAlreadyThere(uid);
+    if (auto* arr = o.getProperty("inputs").getArray())
+        for (auto& a : *arr)
+            if (const auto uid = a["device"].toString(); uid.isNotEmpty()) ins.addIfNotAlreadyThere(uid);
+    if (!o.hasProperty("outputDevices")) o.setProperty("outputDevices", juce::var(juce::Array<juce::var>(outs.begin(), outs.size())));
+    if (!o.hasProperty("inputDevice")) {
+        o.setProperty("inputDevice", ins.isEmpty() ? juce::String() : ins[0]);
+        ins.remove(0);
+        o.setProperty("inputDevices", juce::var(juce::Array<juce::var>(ins.begin(), ins.size())));
+    }
+    if (!o.hasProperty("listeningDevice")) o.setProperty("listeningDevice", mainOut);
+}
+
 }  // namespace
 
 bool migrateState(juce::DynamicObject& root, const MigrationEnv& env) {
     const int from = root.hasProperty("schema") ? int(root.getProperty("schema")) : 0;
     if (from >= kStateSchema) return false;
     if (from < 1) toSchema1(root, env);
+    if (from < 2) toSchema2(root);
     root.setProperty("schema", kStateSchema);
     return true;
 }
