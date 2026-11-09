@@ -150,11 +150,18 @@ protected:
         const int textW = rowW - controlW - 16 - indent;
         const int dh = d.isEmpty() ? 0 : wrappedHeight(d, textW, fonts::sans(12.f)) + 3;
         const int h = std::max(12 + 20 + dh + 12, controlH + 22);
+        lastOpt = t;
         items.push_back({Item::Opt, t, d, {left, y, textW + indent, h}, indent, rowW - textW - indent});
         auto c = juce::Rectangle<int>(left + rowW - controlW, y + (h - controlH) / 2 + 1, controlW, controlH);
         y += h;
         return c;
     }
+    // Puts a control in the row `opt` just made and names it after the row, for VoiceOver.
+    void place(juce::Component& c, juce::Rectangle<int> r) {
+        c.setBounds(r);
+        if (c.getTitle().isEmpty()) c.setTitle(lastOpt);
+    }
+    String lastOpt;
     void gap(int px) { y += px; }
 
     app::Core& core;
@@ -203,16 +210,16 @@ public:
     }
     void build() override {
         title("General", {});
-        login.setBounds(opt(tr("open_at_login_0f2d"),
+        place(login, opt(tr("open_at_login_0f2d"),
                             tr("opens_zero_hijack_in_the_2295"), 34, 20));
-        takeDefault.setBounds(opt(tr("zero_hijack_as_the_system_b838"),
+        place(takeDefault, opt(tr("zero_hijack_as_the_system_b838"),
                                   tr("makes_it_macos_default_output_f38c"), 34, 20));
-        follow.setBounds(opt(tr("follow_the_output_macos_picks_40f1"),
+        place(follow, opt(tr("follow_the_output_macos_picks_40f1"),
                              tr("if_you_pick_another_output_5790"), 34, 20, 16));
         if (!core.updateCheckConfigured()) return;
         gap(22);
         section(tr("updates_3aa2"));
-        updates.setBounds(opt(tr("check_for_updates_5107"),
+        place(updates, opt(tr("check_for_updates_5107"),
                               tr("once_a_day_it_asks_07ee"), 34, 20));
         const auto u = core.updateInfo();
         const int bw = buttonWidth(checkNow);
@@ -297,12 +304,12 @@ public:
     void build() override {
         // Output channels are set on each strip in the console, so this page keeps only the interface.
         title("Audio", {});
-        section(tr("interface_b570"));
-        device.setBounds(opt(tr("device_276e"),
+        section(tr("audio_interface_section_5c7e"));
+        place(device, opt(tr("device_276e"),
                              tr("where_the_chain_plays_if_d5bd"), 300, 32));
-        buffer.setBounds(opt("Buffer", tr("zero_hijack_holds_it_while_da20"), 300, 32));
-        adaptive.setBounds(opt(tr("buffer_adaptive_title_8c31"), tr("buffer_adaptive_body_2e90"), 34, 20));
-        readDelay.setBounds(opt(tr("extra_read_margin_f628"),
+        place(buffer, opt("Buffer", tr("zero_hijack_holds_it_while_da20"), 300, 32));
+        place(adaptive, opt(tr("buffer_adaptive_title_8c31"), tr("buffer_adaptive_body_2e90"), 34, 20));
+        place(readDelay, opt(tr("extra_read_margin_f628"),
                                     tr("adds_that_much_latency_to_341c"), readDelay.preferredWidth(), 34));
     }
 private:
@@ -395,15 +402,15 @@ public:
     void build() override {
         title(tr("meters_679b"), tr("how_the_level_bars_and_307f"));
         section(tr("bars_8bda"));
-        hold.setBounds(opt(tr("peak_marker_cab7"), tr("how_long_each_bar_s_4bf5"), hold.preferredWidth(), 34));
-        range.setBounds(opt(tr("range_db_1c85"), tr("how_many_db_below_0_f68e"), range.preferredWidth(), 34));
-        top.setBounds(opt(tr("meter_top_6d14"), tr("the_top_of_the_scale_7c21"), top.preferredWidth(), 34));
+        place(hold, opt(tr("peak_marker_cab7"), tr("how_long_each_bar_s_4bf5"), hold.preferredWidth(), 34));
+        place(range, opt(tr("range_db_1c85"), tr("how_many_db_below_0_f68e"), range.preferredWidth(), 34));
+        place(top, opt(tr("meter_top_6d14"), tr("the_top_of_the_scale_7c21"), top.preferredWidth(), 34));
         gap(22);
         section(tr("difference_bed9"));
-        window.setBounds(opt(tr("peak_window_2706"), tr("how_much_recent_signal_the_9b6f"), window.preferredWidth(), 34));
+        place(window, opt(tr("peak_window_2706"), tr("how_much_recent_signal_the_9b6f"), window.preferredWidth(), 34));
         gap(22);
         section("LUFS");
-        lufsWindow.setBounds(opt(tr("lufs_window_5c2e"), tr("how_much_signal_the_lufs_8a41"), lufsWindow.preferredWidth(), 34));
+        place(lufsWindow, opt(tr("lufs_window_5c2e"), tr("how_much_signal_the_lufs_8a41"), lufsWindow.preferredWidth(), 34));
     }
 
 private:
@@ -602,12 +609,12 @@ public:
         const int colW = (w - 36) / 2;
         const int top = y;
         section(tr("what_s_shown_878b"), colW);
-        for (int i = 0; i < 6; ++i) sw[i].setBounds(opt(switchText(i).first, switchText(i).second, 34, 20, 0, colW));
+        for (int i = 0; i < 6; ++i) place(sw[i], opt(switchText(i).first, switchText(i).second, 34, 20, 0, colW));
         const int leftEnd = y;
         y = top;
         items.push_back({Item::Section, u8(" "), {}, {x0 + colW + 36, y, colW, 14}});
         y += 18;
-        for (int i = 6; i < kSwitches; ++i) sw[i].setBounds(opt(switchText(i).first, switchText(i).second, 34, 20, 0, colW, x0 + colW + 36));
+        for (int i = 6; i < kSwitches; ++i) place(sw[i], opt(switchText(i).first, switchText(i).second, 34, 20, 0, colW, x0 + colW + 36));
         y = std::max(y, leftEnd);
     }
     void paintExtra(Graphics& g) override {
@@ -707,19 +714,19 @@ public:
     void build() override {
         title(tr("advanced_729b"), tr("driver_maintenance_support_data_bf49"));
         section(tr("driver_4d08"));
-        reinstall.setBounds(opt(tr("virtual_audio_driver_e7fb"),
+        place(reinstall, opt(tr("virtual_audio_driver_e7fb"),
                                 tr("installed_e0d8") + installed + tr("it_s_installed_system_wide_e30c"),
                                 buttonWidth(reinstall), 32));
         gap(22);
         section(tr("support_8bb7"));
-        copyDiag.setBounds(opt(tr("diagnostics_fb60"),
+        place(copyDiag, opt(tr("diagnostics_fb60"),
                                tr("copies_versions_devices_driver_s_82ac"),
                                buttonWidth(copyDiag), 32));
-        crashes.setBounds(opt(tr("crash_reports_7348"), tr("the_reports_macos_keeps_if_62c3"), buttonWidth(crashes), 32));
-        support.setBounds(opt(tr("help_322e"), tr("questions_bugs_and_suggestions_bcad"), buttonWidth(support), 32));
+        place(crashes, opt(tr("crash_reports_7348"), tr("the_reports_macos_keeps_if_62c3"), buttonWidth(crashes), 32));
+        place(support, opt(tr("help_322e"), tr("questions_bugs_and_suggestions_bcad"), buttonWidth(support), 32));
         gap(22);
         section(tr("uninstall_9e80"));
-        uninstall.setBounds(opt(tr("remove_zero_hijack_from_this_8a90"),
+        place(uninstall, opt(tr("remove_zero_hijack_from_this_8a90"),
                                 tr("if_you_only_drag_the_b37b"),
                                 buttonWidth(uninstall), 32));
     }

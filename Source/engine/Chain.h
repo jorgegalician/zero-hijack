@@ -45,6 +45,7 @@ struct Slot {
     int id = 0;
     juce::PluginDescription description;
     std::unique_ptr<juce::AudioPluginInstance> plugin;
+    juce::MemoryBlock restoreState;   // a plug-in that would not load keeps its saved state here, so saving does not lose it
     std::unique_ptr<juce::AudioPluginInstance> plugin2;   // the right-hand instance of a dual-mono plug-in
     std::unique_ptr<juce::AudioProcessorListener> mirror;  // keeps plugin2's parameters equal to plugin's
     Layout layout = Layout::Stereo;

@@ -581,7 +581,7 @@ Tray::Tray(app::Core& c, std::function<void()> show, std::function<void()> ab, s
     item = std::make_unique<platform::StatusItem>([this](int x, int y, int w, int h) { toggle(x, y, w, h); });
     panel = std::make_unique<Panel>(core, this);
     titleTimer = std::make_unique<TitleTimer>([this] {
-        if (panel) item->setTitle(core.bypass() ? std::string("BYPASS") : core.uiPrefs().trayLatency ? panel->latencyText().toStdString() : std::string());
+        if (panel) item->setTitle(core.bypass() ? tr("bypassed_4d19").toUpperCase().toStdString() : core.uiPrefs().trayLatency ? panel->latencyText().toStdString() : std::string());
         if (core.activeDevice() != shownDevice) { shownDevice = core.activeDevice(); item->setDevice(shownDevice.toStdString()); }
         // The meter timer sleeps while the meter is off or the output is silent; this 1 Hz timer wakes it.
         if (core.uiPrefs().trayMeter && !iconTimer->isTimerRunning()) { iconIdle = 0; iconTimer->startTimer(kIconMs); }

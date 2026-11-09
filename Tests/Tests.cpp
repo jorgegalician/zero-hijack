@@ -255,6 +255,28 @@ struct MigrationTests : public juce::UnitTest {
             expect(!app::migrateState(*o, env()));
             expectEquals(juce::JSON::toString(juce::var(o.get())), once);
         }
+        beginTest("every device a strip used gets a role");
+        {
+            auto o = parse(R"json({"schema":1,"deviceUID":"AirPods",
+                              "outputs":[{"name":"Analyzer","pair":6,"device":"Babyface"},{"name":"Out 3/4","pair":2},
+                                         {"name":"Speakers","pair":0,"device":"BuiltIn"},{"name":"Analyzer 2","pair":4,"device":"Babyface"}],
+                              "inputs":[{"name":"Mic","device":"Babyface"},{"name":"Cam","device":"Webcam"},{"name":"Mic 2","device":"Babyface"}]})json");
+            expect(app::migrateState(*o, env()));
+            auto* outs = o->getProperty("outputDevices").getArray();
+            expect(outs != nullptr && outs->size() == 2 && (*outs)[0].toString() == "Babyface" && (*outs)[1].toString() == "BuiltIn");
+            expectEquals(o->getProperty("inputDevice").toString(), juce::String("Babyface"));
+            auto* ins = o->getProperty("inputDevices").getArray();
+            expect(ins != nullptr && ins->size() == 1 && (*ins)[0].toString() == "Webcam");
+            expectEquals(o->getProperty("listeningDevice").toString(), juce::String("AirPods"));
+        }
+        beginTest("no strips, no secondaries");
+        {
+            auto o = parse(R"json({"schema":1,"deviceUID":"AirPods"})json");
+            app::migrateState(*o, env());
+            auto* outs = o->getProperty("outputDevices").getArray();
+            expect(outs != nullptr && outs->isEmpty());
+            expectEquals(o->getProperty("inputDevice").toString(), juce::String());
+        }
         beginTest("a state from the future is left alone");
         {
             auto o = parse(R"json({"schema":99,"deviceName":"Speakers"})json");

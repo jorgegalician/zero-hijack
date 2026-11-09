@@ -118,11 +118,27 @@ public:
     void removeAppChain(const juce::String& appKey);
     static constexpr int kMaxAppChains = int(shared::kMaxLanes);
 
+    // ---- device roles (docs/DESIGN.md §3): one main output (the device the engine plays through), one main input, and
+    // secondaries of each. Strips belong to a device; only those on a main or secondary device play and are listed.
+    enum class Dir { Input, Output };
+    struct DeviceView { juce::String uid, name; uint32_t channels = 0; bool present = true; };
+    DeviceView mainDevice(Dir d) const;                       // output: what plays now
+    std::vector<DeviceView> secondaryDevices(Dir d) const;    // in the order they were added
+    std::vector<DeviceView> availableDevices(Dir d) const;    // what the system offers now
+    void setMainInput(const juce::String& uid);
+    void setSecondary(Dir d, const juce::String& uid, bool on);
+    bool devicePlays(Dir d, const juce::String& uid) const;
+    std::set<int> usedPairs(const juce::String& uid) const;   // output pairs taken on a device, its listening pair too
+    bool mainOutputAway() const;                              // the chosen main output is not there: another one plays meanwhile
+    void setMainOutput(const juce::String& uid) { setOutputUID(uid.toStdString()); }
+    int outputStripCount(const juce::String& uid) const;      // output strips that belong to a device
+    std::vector<DeviceView> absentOutputs() const;            // devices with strips that are not connected and have no role
+
     // ---- output paths: further output pairs on the interface, each with a chain of its own (docs/DESIGN.md §3). Their
     // plug-ins are added, moved and removed like an app's, with outputOwner(name) as the owner key.
-    // `deviceUID` empty: a pair of the main interface; otherwise that device's pair (resampled, not sample-aligned).
+    // `deviceUID` empty: a pair of the main output; otherwise that device's pair (resampled unless it is the main one).
     struct OutputView { juce::String name; int pair = 0; float gainDb = 0.f; bool muted = false; int latency = 0; juce::String deviceUID; bool live = true; };
-    std::vector<OutputView> outputPaths() const;
+    std::vector<OutputView> outputPaths() const;   // the ones on a device that plays
     std::vector<SlotView> outputSlots(const juce::String& name) const { return appSlots(outputOwner(name)); }
     bool addOutputPath(const juce::String& name, int pair, const juce::String& deviceUID = {});   // false when the name or the pair is taken
     void removeOutputPath(const juce::String& name);
@@ -151,7 +167,7 @@ public:
 
     // ---- input paths: hardware inputs, each with its own chain, optionally joining the mix. Owner key inputOwner(name).
     struct InputView { juce::String name, deviceUID; int channel = 0; float gainDb = 0.f; bool muted = false, toMix = false, live = false; int latency = 0; bool toMic = false; bool mono = false; };
-    std::vector<InputView> inputPaths() const;
+    std::vector<InputView> inputPaths() const;   // the ones on a device that plays
     std::vector<SlotView> inputSlots(const juce::String& name) const { return appSlots(inputOwner(name)); }
     bool addInputPath(const juce::String& name, const juce::String& deviceUID, int channel, bool mono = false);   // false when the name is taken
     void removeInputPath(const juce::String& name);
@@ -425,7 +441,7 @@ private:
     std::map<juce::String, int> appLanes_;
     struct OutputPathState {
         juce::String name; int pair = 2; float gainDb = 0.f; bool muted = false; std::vector<engine::SlotPtr> slots;
-        juce::String deviceUID;                         // empty: the main interface
+        juce::String deviceUID;                         // never empty: a strip stays with its device when the main one changes
         juce::String chainName;                         // the saved chain these plug-ins came from or were saved as; empty: unsaved
         bool chainModified = false;                     // plug-ins added, removed or moved since then
         bool bypass = false;
@@ -546,6 +562,27 @@ private:
     std::map<juce::String, AppPref> appPrefs_;   // by bundle id (by name for the odd process that has none)
     static juce::String prefKey(const juce::String& bundleID, const juce::String& name) { return bundleID.isNotEmpty() ? bundleID : name; }
     UiPrefs ui_;
+    // The listening strip of an output device while another device is the main one: each device keeps its own.
+    struct Listening {
+        std::vector<engine::SlotPtr> slots;
+        juce::String name, chainName;
+        bool chainModified = false, muted = false, bypass = false;
+        float gainDb = 0.f, fromSystemDb = 0.f;
+        int pair = 0;
+    };
+    std::map<juce::String, Listening> listenings_;   // by device UID, under lock_; never the one playing
+    juce::String listeningUID_;                      // the device the main strip's fields belong to
+    void syncListening();                            // message thread, engine stopped: swaps them when the main device changed
+    static juce::String listeningOwner(const juce::String& uid) { return "listen:" + uid; }
+    juce::String activeOutputUID() const;            // "demo" in preview
+    juce::String mainInputUID_;
+    juce::StringArray secondaryOutputs_, secondaryInputs_;
+    juce::String rolePresence_;                            // which devices with a role were there at the last look
+    bool inputPresent(const juce::String& uid) const;
+    juce::StringArray rolePlayers() const;
+    std::map<juce::String, juce::String> deviceNames_;   // last seen name of each device with a role, for while it is away
+    bool outputPlays(const juce::String& uid) const { return uid == activeOutputUID() || secondaryOutputs_.contains(uid); }
+    bool inputPlays(const juce::String& uid) const { return uid == mainInputUID_ || secondaryInputs_.contains(uid); }
     juce::String preferredUID_, fallbackUID_, preferredName_, fallbackName_, analyzerName_;   // names: what to show while the device is away
     std::map<juce::String, int> learntSafety_;   // per output device (UID): the driver safety offset the tuner settled on
     mutable std::vector<engine::OutputDevice> deviceCache_;   // the list last shown, so a menu index maps to a UID
