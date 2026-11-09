@@ -105,6 +105,9 @@ public:
     bool driverRunningSomewhere() const;
     // Called from a HAL thread when that changes; hop threads before using it.
     std::function<void()> onActivityEvent;
+    // Called from the driver link's thread when a process starts playing while the output is paused: the driver holds
+    // that process's start until resumeIO() has the clock running again.
+    std::function<void()> onStartRequest;
     // Called from a HAL thread when the device's volume or the driver's volume control moved (the keys, the device's buttons).
     std::function<void()> onVolumeEvent;
 
@@ -165,8 +168,11 @@ public:
     // Per-app gain, applied by the driver to each client before it mixes them, and the lane of an app with a chain of its
     // own (the driver keeps it out of the mix; the engine runs Chain::lanes[lane] on it and adds it back). Message thread.
     // Processes not listed play at unity, into the mix.
+    // By pid for the processes the app has seen; by bundle id for every app with a gain or a lane, so a process that
+    // starts later has them from its first buffer.
     struct AppRoute { int pid = 0; float gain = 1.f; int lane = -1; };
-    void setAppRoutes(const std::vector<AppRoute>& routes);
+    struct BundleRoute { std::string bundleID; float gain = 1.f; int lane = -1; };
+    void setAppRoutes(const std::vector<AppRoute>& routes, const std::vector<BundleRoute>& bundles);
     // Peak of each client process since the last call (linear), as the driver measured it after its gain.
     std::vector<std::pair<int, float>> takeAppPeaks();
 
@@ -314,7 +320,8 @@ private:
     AudioObjectID linkedDriver_ = kAudioObjectUnknown;   // driver device the shared block was handed to
     uint32_t learntSafety_ = 0, estimate_ = 0, tunerBound_ = 0, tunerFloor_ = latency::kMinSafety;   // audio thread: current gain, ramped towards the driver's
     bool setControl(AudioClassID cls, AudioObjectPropertySelector sel, const void* data, UInt32 size);   // the copy's device is the main one: it goes out of a pair of this IOProc
-    std::vector<AppRoute> appRoutes_;   // message thread; re-sent to every new driver block
+    std::vector<AppRoute> appRoutes_;      // message thread; re-sent to every new driver block
+    std::vector<BundleRoute> bundleRoutes_;
     std::atomic<double> edgeHz_[4] = {{kMonitorEdges[0]}, {kMonitorEdges[1]}, {kMonitorEdges[2]}, {kMonitorEdges[3]}};
     std::atomic<uint32_t> edgeVersion_{1};   // starts at 1 so the first block always loads the stored edges
     uint32_t edgeApplied_ = 0;               // audio thread only

@@ -10,6 +10,7 @@
 #include <mach/mach_time.h>
 #include <mach/mach_vm.h>
 #include <os/log.h>
+#include <os/os_sync_wait_on_address.h>
 #include <pthread.h>
 #include <servers/bootstrap.h>
 #include <signal.h>
@@ -76,12 +77,18 @@ std::atomic<Block*> gBlock{nullptr};
 struct Client {
     std::atomic<UInt32> id{0};   // 0 = free
     std::atomic<pid_t> pid{0};
-    float gain = 1.f;            // IO thread only: last gain applied, ramped towards the wanted one
+    char bundleID[kBundleIDBytes] = {};   // written before id is published
+    // IO thread only: last gain applied, ramped towards the wanted one; negative until the client's first buffer, which
+    // starts at the wanted gain.
+    float gain = -1.f;
     // IO thread only: where this process's entry in Block::gains was last found (-1: it has none), and under which
-    // Block::routesVersion; the table is scanned again only when the app changed it.
+    // Block::routesVersion; the tables are scanned again only when the app changed them. Without a pid entry, the gain
+    // and lane of the bundle entry that matched.
     int gainIdx = -1;
     uint32_t gainVersion = ~0u;
     Block* gainBlock = nullptr;
+    float bundleGain = 1.f;
+    int32_t bundleLane = -1;
 };
 Client gClients[kMaxClients];
 
@@ -606,7 +613,9 @@ OSStatus AddDeviceClient(AudioServerPlugInDriverRef, AudioObjectID, const AudioS
         UInt32 expected = 0;
         if (c.id.load() != 0) continue;
         c.pid.store(info->mProcessID);
-        c.gain = 1.f;
+        c.bundleID[0] = 0;
+        if (info->mBundleID) CFStringGetCString(info->mBundleID, c.bundleID, sizeof c.bundleID, kCFStringEncodingUTF8);
+        c.gain = -1.f;
         c.gainVersion = ~0u;
         if (c.id.compare_exchange_strong(expected, info->mClientID)) break;
     }
@@ -747,8 +756,32 @@ OSStatus SetPropertyData(AudioServerPlugInDriverRef, AudioObjectID obj, pid_t, c
     return kAudioHardwareNoError;
 }
 
+// The app stops its output while nothing plays. A client starting now would play into a clock nobody reads until the app's
+// output is back, and that first stretch of its sound would be lost: as a hardware driver does while its device powers up,
+// StartIO asks the app to start and returns once the app's clock is live (or after kStartWaitSeconds).
+constexpr double kStartWaitSeconds = 1.5;
+void waitForPausedApp() {
+    pthread_mutex_lock(&gMutex);
+    const bool first = gIOCount == 0;
+    pthread_mutex_unlock(&gMutex);
+    Block* b = gBlock.load(std::memory_order_acquire);
+    if (!first || !b || !b->appPaused.load(std::memory_order_acquire) || !appAlive(b)) return;
+    const UInt64 asked = mach_absolute_time();
+    b->startRequests.fetch_add(1, std::memory_order_release);
+    os_sync_wake_by_address_all(&b->startRequests, sizeof(uint32_t), OS_SYNC_WAKE_BY_ADDRESS_SHARED);
+    const UInt64 deadline = asked + UInt64(kStartWaitSeconds * gTicksPerSecond);
+    while (gBlock.load(std::memory_order_acquire) == b && b->heartbeatHost.load(std::memory_order_acquire) < asked) {
+        if (mach_absolute_time() > deadline) {
+            os_log(gLog, "StartIO: the app did not start its output in time");
+            return;
+        }
+        usleep(1000);
+    }
+}
+
 OSStatus StartIO(AudioServerPlugInDriverRef, AudioObjectID dev, UInt32) {
     if (dev != kObjDevice) return kAudioHardwareBadObjectError;
+    waitForPausedApp();
     pthread_mutex_lock(&gMutex);
     if (gIOCount == 0) {
         gFreeAnchorHost = mach_absolute_time();
@@ -897,6 +930,30 @@ void updateLanes(Block* b, int64_t start, uint32_t frames, UInt64 cycle) {
     if (gLaneMask != before || b->laneMask.load(std::memory_order_relaxed) != gLaneMask) b->laneMask.store(gLaneMask, std::memory_order_release);
 }
 
+// The app's entry for the client's bundle id (the longest that matches), into c.bundleGain and c.bundleLane. False when
+// the app was rewriting the table.
+bool lookUpBundle(Block* b, Client& c) {
+    const uint32_t seq = b->bundleGainsSeq.load(std::memory_order_acquire);
+    if (seq & 1) return false;
+    float gain = 1.f;
+    int32_t lane = -1;
+    size_t best = 0;
+    const size_t own = strnlen(c.bundleID, sizeof c.bundleID);
+    for (const BundleGain& e : b->bundleGains) {
+        const size_t n = strnlen(e.bundleID, sizeof e.bundleID);
+        if (n == 0 || n == sizeof e.bundleID || n > own || n <= best) continue;
+        if (std::memcmp(e.bundleID, c.bundleID, n) != 0 || (n < own && c.bundleID[n] != '.')) continue;
+        best = n;
+        gain = floatFromBits(e.gainBits);
+        lane = e.lane;
+    }
+    std::atomic_thread_fence(std::memory_order_acquire);
+    if (b->bundleGainsSeq.load(std::memory_order_relaxed) != seq) return false;
+    c.bundleGain = gain;
+    c.bundleLane = lane;
+    return true;
+}
+
 // One client's audio before the mix: apply the gain the app set for its process and measure the result. A process the
 // app gave a lane goes there instead of into the mix.
 void processClient(Block* b, UInt32 clientID, float* data, UInt32 frames, const AudioServerPlugInIOCycleInfo* info) {
@@ -910,18 +967,25 @@ void processClient(Block* b, UInt32 clientID, float* data, UInt32 frames, const 
     int32_t lane = -1;
     const uint32_t version = b->routesVersion.load(std::memory_order_acquire);
     if (c.gainBlock != b || c.gainVersion != version || (c.gainIdx >= 0 && b->gains[c.gainIdx].pid.load(std::memory_order_acquire) != pid)) {
-        c.gainBlock = b;
-        c.gainVersion = version;
         c.gainIdx = -1;
         for (int i = 0; i < int(kMaxClients); ++i)
             if (b->gains[i].pid.load(std::memory_order_acquire) == pid) { c.gainIdx = i; break; }
+        // The app is rewriting the bundle table: keep what was found and look again next cycle.
+        if (c.gainIdx >= 0 || lookUpBundle(b, c)) {
+            c.gainBlock = b;
+            c.gainVersion = version;
+        }
     }
     if (c.gainIdx >= 0) {
         const AppGain& g = b->gains[c.gainIdx];
         want = floatFromBits(g.gainBits.load(std::memory_order_relaxed));
         lane = g.lane.load(std::memory_order_relaxed);
+    } else {
+        want = c.bundleGain;
+        lane = c.bundleLane;
     }
     if (!(want >= 0.f && want <= 8.f)) want = 1.f;
+    if (c.gain < 0.f) c.gain = want;
 
     float peak = 0.f;
     if (want == 1.f && c.gain == 1.f) {

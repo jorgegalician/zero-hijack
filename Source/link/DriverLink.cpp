@@ -2,6 +2,7 @@
 
 #include <mach/mach_time.h>
 #include <mach/mach_vm.h>
+#include <os/os_sync_wait_on_address.h>
 #include <servers/bootstrap.h>
 #include <unistd.h>
 
@@ -121,21 +122,23 @@ void DriverLink::startPulse() {
     pulsing_ = true;
     auto* b = block_;
     pulse_ = std::thread([this, b] {
-        // Twice a second: the driver counts the app as gone after 2 s without one.
-        std::unique_lock<std::mutex> l(pulseMutex_);
+        // Twice a second, and at once when the driver asks for a start (stopPulse() wakes it too): the driver counts the
+        // app as gone after 2 s without a pulse.
+        uint32_t seen = b->startRequests.load(std::memory_order_acquire);
         while (pulsing_.load(std::memory_order_relaxed)) {
             b->appPulseHost.store(mach_absolute_time(), std::memory_order_release);
-            pulseWake_.wait_for(l, std::chrono::milliseconds(500), [this] { return !pulsing_.load(std::memory_order_relaxed); });
+            os_sync_wait_on_address_with_timeout(&b->startRequests, seen, sizeof(uint32_t), OS_SYNC_WAIT_ON_ADDRESS_SHARED,
+                                                 OS_CLOCK_MACH_ABSOLUTE_TIME, 500'000'000);
+            const uint32_t now = b->startRequests.load(std::memory_order_acquire);
+            if (now != seen && pulsing_.load(std::memory_order_relaxed) && onStartRequest) onStartRequest();
+            seen = now;
         }
     });
 }
 
 void DriverLink::stopPulse() {
-    {
-        std::lock_guard<std::mutex> g(pulseMutex_);
-        pulsing_ = false;
-    }
-    pulseWake_.notify_all();
+    pulsing_ = false;
+    if (block_) os_sync_wake_by_address_all(&block_->startRequests, sizeof(uint32_t), OS_SYNC_WAKE_BY_ADDRESS_SHARED);
     if (pulse_.joinable()) pulse_.join();
 }
 

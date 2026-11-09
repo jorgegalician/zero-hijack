@@ -200,6 +200,9 @@ void Core::start() {
     engine_.onActivityEvent = [this] {
         juce::MessageManager::callAsync([this] { if (started_) updateIdle(); });
     };
+    engine_.onStartRequest = [this] {
+        juce::MessageManager::callAsync([this] { if (started_) { startRequested_ = true; updateIdle(); } });
+    };
     platform::setPowerHandlers([this] { systemWillSleep(); }, [this] { systemDidWake(); });
     instantiateSaved();
 
@@ -428,8 +431,9 @@ void Core::reconcile() {
 // Nothing plays into Zero Hijack: once the chains' tails have rung out the engine stops its IOProc, so the interface (a
 // Bluetooth link above all) and coreaudiod can idle. It starts again as soon as a process opens the device.
 void Core::updateIdle() {
+    const bool requested = std::exchange(startRequested_, false);
     if (sleeping_ || engine_.state() != engine::State::Running) return;
-    if (engine_.driverRunningSomewhere()) {
+    if (requested || engine_.driverRunningSomewhere()) {
         idleTicks_ = 0;
         if (engine_.paused() && !engine_.resumeIO()) {
             os_log(appLog(), "the output would not start again: restarting the engine");
@@ -2222,20 +2226,26 @@ void Core::pushAppGains() {
         juce::ScopedLock sl(lock_);
         lanes = appLanes_;
     }
+    auto routeOf = [&](const juce::String& key) {
+        float g = 1.f;
+        if (auto it = appPrefs_.find(key); it != appPrefs_.end())
+            g = it->second.muted || it->second.gainDb <= kAppMinDb ? 0.f : juce::Decibels::decibelsToGain(it->second.gainDb);
+        const auto lane = lanes.find(key);
+        return std::pair{g, lane == lanes.end() ? -1 : lane->second};
+    };
+    std::map<juce::String, engine::Engine::BundleRoute> bundles;
+    for (auto& [key, p] : appPrefs_)
+        if (auto [g, l] = routeOf(key); p.bundleID.isNotEmpty() && (g != 1.f || l >= 0)) bundles[p.bundleID] = {p.bundleID.toStdString(), g, l};
     std::vector<engine::Engine::AppRoute> routes;
     for (auto& a : audioApps()) {
-        const auto key = prefKey(u8(a.bundleID), u8(a.name));
-        float g = 1.f;
-        if (auto it = appPrefs_.find(key); it != appPrefs_.end()) {
-            const auto& p = it->second;
-            g = p.muted || p.gainDb <= kAppMinDb ? 0.f : juce::Decibels::decibelsToGain(p.gainDb);
-        }
-        const auto lane = lanes.find(key);
-        const int l = lane == lanes.end() ? -1 : lane->second;
+        const auto [g, l] = routeOf(prefKey(u8(a.bundleID), u8(a.name)));
         if (g == 1.f && l < 0) continue;
         for (int pid : a.pids) routes.push_back({pid, g, l});
+        if (!a.bundleID.empty()) bundles[u8(a.bundleID)] = {a.bundleID, g, l};
     }
-    engine_.setAppRoutes(routes);
+    std::vector<engine::Engine::BundleRoute> byBundle;
+    for (auto& [id, r] : bundles) byBundle.push_back(r);
+    engine_.setAppRoutes(routes, byBundle);
 }
 
 std::map<juce::String, float> Core::takeAppPeaks() {

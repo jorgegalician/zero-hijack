@@ -521,6 +521,7 @@ private:
     uint64_t lastCycles_ = 0;
     engine::latency::SafetyTuner tuner_;   // auto-tuning of the driver's safety offset
     int idleTicks_ = 0;
+    bool startRequested_ = false;   // the driver is holding a client's start for the paused output
     EarDetection ear_;
     std::string earUID_;
     uint64_t earSignal_ = 0;

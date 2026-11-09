@@ -151,7 +151,8 @@ func pickOutput(_ wanted: String?) -> Device {
 }
 
 // A sine at an exact peak level (dBFS) into one device, by UID. The app's System strip measures what reaches the driver.
-func tone(uid: String, db: Double, hz: Double, seconds: Double) {
+// head: the first `headSecs` of the tone play at `headDb` instead, so a meter that holds the peak shows whether the onset arrived.
+func tone(uid: String, db: Double, hz: Double, seconds: Double, headDb: Double? = nil, headSecs: Double = 0) {
     guard let dev = devices().first(where: { $0.uid == uid }) else { fail("device \(uid) not found") }
     let engine = AVAudioEngine()
     var id = dev.id
@@ -159,13 +160,16 @@ func tone(uid: String, db: Double, hz: Double, seconds: Double) {
     guard err == noErr else { fail("cannot open \(dev.name): \(err)") }
     let rate = engine.outputNode.outputFormat(forBus: 0).sampleRate
     let amp = Float(pow(10.0, db / 20.0))
+    let headAmp = headDb.map { Float(pow(10.0, $0 / 20.0)) } ?? amp
+    let headFrames = Int(headSecs * rate)
+    var played = 0
     var phase = 0.0
     let step = 2.0 * Double.pi * hz / rate
     let fmt = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 2)!
     let src = AVAudioSourceNode(format: fmt) { _, _, frames, abl in
         let bufs = UnsafeMutableAudioBufferListPointer(abl)
         for f in 0..<Int(frames) {
-            let v = amp * Float(sin(phase)); phase += step; if phase > 2 * Double.pi { phase -= 2 * Double.pi }
+            let v = (played < headFrames ? headAmp : amp) * Float(sin(phase)); played += 1; phase += step; if phase > 2 * Double.pi { phase -= 2 * Double.pi }
             for b in bufs { b.mData!.assumingMemoryBound(to: Float.self)[f] = v }
         }
         return noErr
@@ -445,7 +449,8 @@ case "help":
       expect <title> [--value V] [--checked|--unchecked] [--desc-contains S] [--db N --tol T] [--gone]
                                       --db reads the first number of the description, else the value
       expect-state <path> <json>      the persisted state.json value equals <json>
-      tone [--db -50] [--hz 1000] [--secs 2] [--uid UID]   play a sine into the Zero Hijack device (or UID)
+      tone [--db -50] [--hz 1000] [--secs 2] [--uid UID] [--head-db D --head-secs S]
+                                  play a sine into the Zero Hijack device (or UID); its first S seconds at D dBFS
       shot <name>                     PNG of the app's front window into the evidence folder
     """)
 
@@ -703,7 +708,11 @@ case "tone":
     let uid = option("--uid") ?? driverUID
     _ = s
     say("tone \(db) dBFS \(hz) Hz \(secs) s into \(uid)")
-    tone(uid: uid, db: db, hz: hz, seconds: secs)
+    let headDb = option("--head-db").flatMap { Double($0.replacingOccurrences(of: "\u{2212}", with: "-")) }
+    guard (headDb ?? -50) <= -20 || flag("--loud") else { fail("tones above -20 dBFS reach the user's speakers; pass --loud if that is really intended") }
+    let headSecs = Double(option("--head-secs") ?? "0.05") ?? 0.05
+    if let h = headDb { say("head \(h) dBFS for the first \(headSecs) s") }
+    tone(uid: uid, db: db, hz: hz, seconds: secs, headDb: headDb, headSecs: headSecs)
 
 case "shot":
     let s = activeSession()

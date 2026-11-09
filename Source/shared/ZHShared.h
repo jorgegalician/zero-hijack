@@ -12,7 +12,7 @@ namespace zh::shared {
 
 inline constexpr const char* kServiceName = "com.zerohijack.driver";
 inline constexpr uint32_t kMagic = 0x5A485342;          // 'ZHSB'
-inline constexpr uint32_t kVersion = 9;
+inline constexpr uint32_t kVersion = 10;
 inline constexpr uint32_t kRingFrames = 1u << 15;       // power of two
 inline constexpr uint32_t kChannels = 2;
 inline constexpr uint32_t kMaxClients = 64;             // per-process gain and level tables
@@ -24,6 +24,16 @@ struct AppGain {
     std::atomic<int32_t> pid;
     std::atomic<uint32_t> gainBits;                     // bit pattern of a float, linear
     std::atomic<int32_t> lane;                          // -1: into the mix; 0..kMaxLanes-1: kept out of it, in lanes[lane]
+};
+
+// Gain and lane the app wants for every process of one app, by bundle id: a process the app has not seen yet (a browser's
+// audio helper starts with its first sound) gets them from its first buffer. A client matches an entry whose id equals its
+// own bundle id or is a prefix of it followed by a dot (the app maps helpers to their app the same way). Empty id = free.
+inline constexpr uint32_t kBundleIDBytes = 128;
+struct BundleGain {
+    char bundleID[kBundleIDBytes];                      // NUL-terminated
+    uint32_t gainBits;                                  // bit pattern of a float, linear
+    int32_t lane;                                       // as AppGain::lane
 };
 
 // Peak of one client of the device since the app last took it. Written by the driver, reset by the app.
@@ -48,7 +58,9 @@ struct alignas(128) Block {
     std::atomic<uint32_t> epoch;                        // bumped when the app restarts its time base
     std::atomic<uint32_t> requestedSafety;              // safety offset (frames) the app wants the device to declare
     std::atomic<uint64_t> appPulseHost;                 // host ticks of the app's last "I am alive" (a thread that outlives engine restarts)
-    std::atomic<uint32_t> routesVersion;                // bumped whenever the app changes gains[] (the driver caches its lookups)
+    std::atomic<uint32_t> routesVersion;                // bumped whenever the app changes gains[] or bundleGains[] (the driver caches its lookups)
+    std::atomic<uint32_t> bundleGainsSeq;               // odd while the app rewrites bundleGains[]
+    std::atomic<uint32_t> appPaused;                    // the app stopped its output while nothing played; it starts again on startRequests
 
     // --- written by the driver
     alignas(128) std::atomic<int64_t> writeEnd;         // first frame index not yet written
@@ -60,6 +72,7 @@ struct alignas(128) Block {
     std::atomic<uint32_t> appliedSafety;                // safety offset the device currently declares
     std::atomic<uint64_t> driverPulseHost;              // host ticks of the driver's last look at this block (it stopped: the driver lost us)
     std::atomic<uint32_t> laneMask;                     // lanes with audio in them (bit n = lanes[n]); a lane leaves it, cleared, shortly after its last write
+    std::atomic<uint32_t> startRequests;                // bumped (and woken with os_sync_wake_by_address_all) when a client starts IO while the app is paused
 
     // --- written by the driver: the device's volume control (what the volume keys move)
     alignas(128) std::atomic<uint32_t> volumeScalarBits;  // bit pattern of a float, 0..1 (the slider position)
@@ -68,6 +81,7 @@ struct alignas(128) Block {
 
     // --- per-app volume: the driver scales each client before mixing and measures it
     alignas(128) AppGain gains[kMaxClients];            // written by the app
+    BundleGain bundleGains[kMaxClients];                // written by the app under bundleGainsSeq
     alignas(128) ClientPeak peaks[kMaxClients];         // written by the driver
 
     alignas(128) float ring[kRingFrames * kChannels];   // the mix of every app without a lane

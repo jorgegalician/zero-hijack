@@ -1,8 +1,7 @@
 #pragma once
 
 #include <atomic>
-#include <condition_variable>
-#include <mutex>
+#include <functional>
 #include <thread>
 
 #include "common/Error.h"
@@ -32,6 +31,11 @@ public:
     // restarted or another client took it over, and the block has to be handed over again.
     bool driverHolding() const;
 
+    // Called on the link's own thread when a client starts playing while the block says the app is paused (setPaused):
+    // the driver holds that client's start until the clock is published again. Set before attach().
+    std::function<void()> onStartRequest;
+    void setPaused(bool paused) { if (block_) block_->appPaused.store(paused, std::memory_order_release); }
+
 private:
     void startPulse();
     void stopPulse();
@@ -42,8 +46,6 @@ private:
     uint32_t ownerUid_ = 0;
     std::thread pulse_;
     std::atomic<bool> pulsing_{false};
-    std::mutex pulseMutex_;
-    std::condition_variable pulseWake_;   // stopPulse() cuts the wait short
 };
 
 }  // namespace zh::link
