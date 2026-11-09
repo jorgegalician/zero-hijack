@@ -11,6 +11,8 @@ SetupSheet::SetupSheet(app::Core& c) : core(c) {
     addAndMakeVisible(device);
     addAndMakeVisible(fixBuffer);
     fixBuffer.setButtonText({});
+    fixBuffer.setTitle(tr("fix_the_buffer_at_64_12c0"));
+    device.setTitle(tr("device_276e"));
     makePrimary(install);
     makePrimary(start);
     makeGhost(later);
@@ -136,7 +138,7 @@ void SetupSheet::paint(Graphics& g) {
         tr("less_latency_more_cpu_load_9810"),
         46);
     wrapped(g, tr("continuing_sends_the_mac_s_f2e5"),
-            footArea, fonts::sans(11.f), fainter);
+            footArea, fonts::sans(11.f), muted);
 }
 
 }  // namespace zh::ui

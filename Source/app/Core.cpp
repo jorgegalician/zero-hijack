@@ -239,11 +239,12 @@ void Core::startPreview() {
     chainName_ = u8("Room A");
     chainModified_ = false;
     volumeKeysTarget_ = "main";   // Monitors A takes the Mac volume keys
+    listeningUID_ = mainInputUID_ = "demo";
     {   // demo endpoints for the console artboards: Monitors B muted, Headphones, Analyzer, a Mic
         OutputPathState o;
-        o.name = "Monitors B"; o.pair = 2; o.muted = true; o.gainDb = -8.f; o.chainName = "Room B"; outputs_.push_back(o);
-        o = {}; o.name = "Headphones"; o.pair = 4; o.gainDb = -6.f; o.chainName = "HD 650"; outputs_.push_back(o);
-        o = {}; o.name = "Analyzer"; o.pair = 6; outputs_.push_back(o);
+        o.name = "Monitors B"; o.pair = 2; o.muted = true; o.gainDb = -8.f; o.chainName = "Room B"; o.deviceUID = "demo"; outputs_.push_back(o);
+        o = {}; o.name = "Headphones"; o.pair = 4; o.gainDb = -6.f; o.chainName = "HD 650"; o.deviceUID = "demo"; outputs_.push_back(o);
+        o = {}; o.name = "Analyzer"; o.pair = 6; o.deviceUID = "demo"; outputs_.push_back(o);
         InputPathState in;
         in.name = "Mic"; in.deviceUID = "demo"; in.channel = 0; in.toMic = true; in.mono = true; in.chainName = "Voice"; inputs_.push_back(in);
         demoAppSlots_[outputOwner("Monitors B")] = {{21, "Room B EQ", "Pro-Q 4", "FabFilter", "AudioUnit", true, 0, false}};
@@ -303,6 +304,7 @@ void Core::shutdown() {
 void Core::restartEngine() {
     engine_.stop();
     pickDevice();
+    syncListening();
     const double rate = engine_.probeDevice();
     if (rate == 0) {
         // No output at all (not even a fallback): the system output must not be left on Zero Hijack.
@@ -338,13 +340,12 @@ void Core::restartEngine() {
     } else {
         if (isEngineError(lastError_.code)) lastError_ = {};
         if (takeDefault_ && onboarded_) engine_.takeDefaultOutput();
-        bool otherDevices = false;
+        bool paths = false;
         {
             juce::ScopedLock sl(lock_);
-            for (auto& o : outputs_) otherDevices = otherDevices || o.deviceUID.isNotEmpty();
-            otherDevices = otherDevices || !inputs_.empty();
+            paths = !outputs_.empty() || !inputs_.empty();
         }
-        if (otherDevices) reopenOutputSides();   // the rate may have changed: each one is opened again at the new one
+        if (paths) reopenOutputSides();   // the main device or the rate may have changed: each one is opened again for them
     }
     lastCycles_ = 0;
     stalledTicks_ = 0;
@@ -420,6 +421,12 @@ void Core::reconcile() {
     else if (takeDefault_ && onboarded_ && !engine_.driverIsDefaultOutput()) {
         if (followSystemOutput_) followSystemDefault();
         else engine_.takeDefaultOutput();
+    }
+    // A device with a role came or went (a mic unplugged mid-call): reopen the side streams so it picks up on its return.
+    {
+        juce::String seen;
+        for (auto& uid : rolePlayers()) seen += uid + (inputPresent(uid) || engine::Engine::deviceAvailable(uid.toStdString()) ? "+" : "-");
+        if (seen != rolePresence_) { const bool first = rolePresence_.isEmpty(); rolePresence_ = seen; if (!first) reopenOutputSides(); }
     }
     // The copy's device came back (or left): reopen it.
     const auto cfg = engine_.config();
@@ -699,7 +706,11 @@ void Core::rebuildChainFrom(std::vector<SlotPtr> slots) {
         juce::ScopedLock sl(lock_);
         fresh->lanes = laneChains();
         fresh->system = system_.slots;
+        const juce::String here = activeOutputUID();
+        // A strip on a secondary device that is away has no side: it must not fall back to a pair of the main device.
+        auto outputRuns = [&](const OutputPathState& o) { return o.deviceUID == here || (o.side && outputPlays(o.deviceUID)); };
         for (auto& o : outputs_) {
+            if (!outputRuns(o)) continue;
             engine::OutputPath path;
             path.pair = o.pair;
             path.slots = o.slots;
@@ -714,6 +725,7 @@ void Core::rebuildChainFrom(std::vector<SlotPtr> slots) {
             fresh->outputs.push_back(std::move(path));
         }
         for (auto& in : inputs_) {
+            if (!inputPlays(in.deviceUID)) continue;
             engine::InputPath path;
             path.source = in.source;
             path.slots = in.slots;
@@ -734,6 +746,7 @@ void Core::rebuildChainFrom(std::vector<SlotPtr> slots) {
             path.toMicGain = micSlot.lin;
             path.toOutput.reserve(outputs_.size());
             for (auto& o : outputs_) {
+                if (!outputRuns(o)) continue;   // parallel to fresh->outputs
                 const float g = sendLinear(in, o.name);
                 auto& slot = in.sends[o.name];
                 storeGain(slot.lin, g);
@@ -863,6 +876,11 @@ void Core::retrySlot(int id) {
         slot->name = old->name;
         slot->alias = old->alias;
         slot->plugin = std::move(p);
+        {   // what the user dialled in stays, only the failed instance goes
+            juce::MemoryBlock state = old->restoreState;
+            if (old->plugin) { state.reset(); old->plugin->getStateInformation(state); }
+            if (state.getSize() > 0) slot->plugin->setStateInformation(state.getData(), int(state.getSize()));
+        }
         slot->plugin->setPlayHead(&engine_.playHead());
         slot->wantActive.store(old->wantActive.load());
         if (prepareSlot(*slot, rate)) slot->maxBlock = 0;
@@ -1041,25 +1059,26 @@ Core::OutputPathState* Core::findOutput(const juce::String& owner) {
 std::vector<Core::OutputView> Core::outputPaths() const {
     juce::ScopedLock sl(lock_);
     std::vector<OutputView> v;
+    const juce::String here = activeOutputUID();
     for (auto& o : outputs_) {
+        if (!outputPlays(o.deviceUID)) continue;
         int latency = 0;
         for (auto& s : o.slots) if (s->wantActive.load()) latency += s->latency.load();
-        v.push_back({o.name, o.pair, o.gainDb, o.muted, latency, o.deviceUID, o.deviceUID.isEmpty() || o.side != nullptr});
+        v.push_back({o.name, o.pair, o.gainDb, o.muted, latency, o.deviceUID, o.deviceUID == here || o.side != nullptr});
     }
     return v;
 }
 
 bool Core::addOutputPath(const juce::String& name, int pair, const juce::String& deviceUID) {
-    const bool here = deviceUID.isEmpty() || u8(engine_.config().deviceUID) == deviceUID;
+    const juce::String uid = deviceUID.isEmpty() ? activeOutputUID() : deviceUID;
+    if (usedPairs(uid).count(pair)) return false;
     {
         juce::ScopedLock sl(lock_);
-        if (name.isEmpty() || endpointNameTaken(name, true)) return false;
-        if (here && pair == engine_.config().mainOut) return false;
-        for (auto& o : outputs_) if (o.pair == pair && o.deviceUID == (here ? juce::String() : deviceUID)) return false;
+        if (name.isEmpty() || uid.isEmpty() || endpointNameTaken(name, true)) return false;
         OutputPathState o;
         o.name = name;
         o.pair = pair;
-        o.deviceUID = here ? juce::String() : deviceUID;
+        o.deviceUID = uid;
         outputs_.push_back(std::move(o));
     }
     reopenOutputSides();
@@ -1108,9 +1127,10 @@ std::vector<Core::InputView> Core::inputPaths() const {
     juce::ScopedLock sl(lock_);
     std::vector<InputView> v;
     for (auto& i : inputs_) {
+        if (!inputPlays(i.deviceUID)) continue;
         int latency = 0;
         for (auto& s : i.slots) if (s->wantActive.load()) latency += s->latency.load();
-        v.push_back({i.name, i.deviceUID, i.channel, i.gainDb, i.muted, i.toMix, i.source != nullptr || preview_, latency, i.toMic, i.mono});
+        v.push_back({i.name, i.deviceUID, i.channel, i.gainDb, i.muted, i.toMix, (i.source != nullptr && inputPresent(i.deviceUID)) || preview_, latency, i.toMic, i.mono});
     }
     return v;
 }
@@ -1173,9 +1193,11 @@ void Core::reopenOutputSides() {
     std::vector<SlotPtr> master;
     {
         juce::ScopedLock sl(lock_);
-        for (auto& i : inputs_) i.source = preview_ ? nullptr : engine_.openSideInput(i.deviceUID.toStdString(), i.channel, i.mono);
+        const juce::String here = activeOutputUID();
+        for (auto& i : inputs_)
+            i.source = preview_ || !inputPlays(i.deviceUID) ? nullptr : engine_.openSideInput(i.deviceUID.toStdString(), i.channel, i.mono);
         for (auto& o : outputs_)
-            o.side = o.deviceUID.isEmpty() || preview_ ? nullptr : engine_.openSideOutput(o.deviceUID.toStdString(), o.pair);
+            o.side = preview_ || o.deviceUID == here || !outputPlays(o.deviceUID) ? nullptr : engine_.openSideOutput(o.deviceUID.toStdString(), o.pair);
         master = chain_->slots;
     }
     rebuildChainFrom(std::move(master));
@@ -1186,7 +1208,7 @@ void Core::removeOutputPath(const juce::String& name) {
     {
         juce::ScopedLock sl(lock_);
         auto* o = findOutput(outputOwner(name));
-        if (!o || (o->deviceUID.isEmpty() && o->pair == 0)) return;   // channels 1/2 of the chosen device stay
+        if (!o) return;
         keys = volumeKeysTarget_ == name;
     }
     if (keys) setVolumeKeysTarget({});
@@ -1340,7 +1362,7 @@ std::string Core::ownVolumeDevice(const juce::String& name) const {
     juce::ScopedLock sl(lock_);
     if (name.isNotEmpty())
         for (auto& o : outputs_)
-            if (o.name == name && o.deviceUID.isNotEmpty()) return o.deviceUID.toStdString();
+            if (o.name == name) return o.deviceUID.toStdString();
     return engine_.config().deviceUID;
 }
 
@@ -1368,7 +1390,7 @@ void Core::adoptOwnVolumes() {
     const std::string mainUID = engine_.config().deviceUID;
     juce::ScopedLock sl(lock_);
     adopt(mainUID, mainGainDb_, mainGainLin_);
-    for (auto& o : outputs_) adopt(o.deviceUID.isEmpty() ? mainUID : o.deviceUID.toStdString(), o.gainDb, o.gainLin);
+    for (auto& o : outputs_) adopt(o.deviceUID.toStdString(), o.gainDb, o.gainLin);
 }
 
 void Core::setMainOwnMuted(bool muted) {
@@ -1451,7 +1473,7 @@ void Core::syncVolumeKeys() {
 bool Core::outputRemovable(const juce::String& name) const {
     juce::ScopedLock sl(lock_);
     for (auto& o : outputs_)
-        if (o.name == name) return !(o.deviceUID.isEmpty() && o.pair == 0);
+        if (o.name == name) return true;
     return false;
 }
 
@@ -1565,7 +1587,8 @@ void Core::setOutputPath(const juce::String& name, int pair, float gainDb, bool 
         o->pair = pair;
         o->gainDb = gainDb;
         o->muted = muted;
-        if (moved && o->deviceUID.isNotEmpty()) o->side = engine_.openSideOutput(o->deviceUID.toStdString(), pair);
+        if (moved && o->deviceUID != activeOutputUID() && outputPlays(o->deviceUID) && !preview_)
+            o->side = engine_.openSideOutput(o->deviceUID.toStdString(), pair);
         master = chain_->slots;
     }
     rebuildChainFrom(std::move(master));
@@ -1659,9 +1682,9 @@ bool Core::writeChainFile(const juce::String& name, const std::vector<SlotPtr>& 
         o->setProperty("active", s->wantActive.load());
         if (!s->alias.empty()) o->setProperty("alias", u8(s->alias));
         if (auto xml = s->description.createXml()) o->setProperty("description", xml->toString());
-        if (s->plugin) {
-            juce::MemoryBlock state;
-            s->plugin->getStateInformation(state);   // the plugin's own full state: exactly what the editor shows
+        if (s->plugin || s->restoreState.getSize() > 0) {
+            juce::MemoryBlock state = s->restoreState;
+            if (s->plugin) { state.reset(); s->plugin->getStateInformation(state); }
             o->setProperty("state", state.toBase64Encoding());
         }
         slotsVar.add(juce::var(o.get()));
@@ -2388,6 +2411,153 @@ void Core::pickDevice() {
     engine_.setConfig(cfg);
 }
 
+juce::String Core::activeOutputUID() const { return preview_ ? juce::String("demo") : u8(engine_.config().deviceUID); }
+
+void Core::syncListening() {
+    const juce::String here = activeOutputUID();
+    if (here.isEmpty() || here == listeningUID_) return;
+    if (listeningUID_.isEmpty()) { listeningUID_ = here; return; }
+    ++loadToken_;   // a chain still loading belongs to the device that is leaving
+    auto cfg = engine_.config();
+    Listening next;
+    {
+        juce::ScopedLock sl(lock_);
+        for (auto& slot : chain_->slots) editors_.erase(slot->id);
+        chainCache_.erase(chainName_);   // its instances go with the device: never in two chains at once
+        listenings_[listeningUID_] = {chain_->slots, mainName_, chainName_, chainModified_, mainMuted_, mainBypass_, mainGainDb_, mainFromSystemDb_, cfg.mainOut};
+        if (auto it = listenings_.find(here); it != listenings_.end()) { next = std::move(it->second); listenings_.erase(it); }
+        mainName_ = next.name;
+        chainName_ = next.chainName;
+        chainModified_ = next.chainModified;
+        mainMuted_ = next.muted;
+        mainBypass_ = next.bypass;
+        mainGainDb_ = next.gainDb;
+        mainFromSystemDb_ = next.fromSystemDb;
+        listeningUID_ = here;
+    }
+    os_log(appLog(), "listening strip now on %{public}s", here.toRawUTF8());
+    // The engine skips a strip on the pair the listening strip plays: take the first pair no strip on this device uses.
+    std::set<int> taken;
+    {
+        juce::ScopedLock sl(lock_);
+        for (auto& o : outputs_) if (o.deviceUID == here) taken.insert(o.pair);
+    }
+    int pair = next.pair;
+    if (taken.count(pair)) {
+        const int channels = int(engine::Engine::deviceForUID(here.toStdString()).channels);   // a pair is its first channel: 0, 2, 4…
+        for (int p = 0; p + 1 < channels; p += 2)
+            if (!taken.count(p)) { pair = p; break; }
+    }
+    cfg.mainOut = pair;
+    engine_.setConfig(cfg);
+    rebuildChainFrom(std::move(next.slots));
+}
+
+Core::DeviceView Core::mainDevice(Dir d) const {
+    if (preview_) return {"demo", "USB Audio Interface", d == Dir::Output ? 14u : 4u, true};
+    const juce::String uid = d == Dir::Output ? activeOutputUID() : mainInputUID_;
+    if (uid.isEmpty()) return {};
+    const auto dev = engine::Engine::deviceForUID(uid.toStdString());
+    if (d == Dir::Output) return {uid, u8(dev ? dev.name : engine_.deviceInfo().name), dev.channels, bool(dev)};
+    for (auto& i : engine::Engine::inputDevices())
+        if (u8(i.uid) == uid) return {uid, u8(i.name), i.channels, true};
+    auto it = deviceNames_.find(uid);
+    return {uid, it == deviceNames_.end() ? uid : it->second, 0, false};
+}
+
+std::vector<Core::DeviceView> Core::secondaryDevices(Dir d) const {
+    std::vector<DeviceView> v;
+    const auto present = availableDevices(d);
+    const juce::String main = mainDevice(d).uid;
+    for (auto& uid : d == Dir::Output ? secondaryOutputs_ : secondaryInputs_) {
+        if (uid == main) continue;   // still listed: it plays as a secondary again once another device is the main one
+        auto it = std::find_if(present.begin(), present.end(), [&](auto& p) { return p.uid == uid; });
+        if (it != present.end()) { v.push_back(*it); continue; }
+        auto n = deviceNames_.find(uid);
+        v.push_back({uid, n == deviceNames_.end() ? uid : n->second, 0, false});
+    }
+    return v;
+}
+
+std::vector<Core::DeviceView> Core::availableDevices(Dir d) const {
+    if (preview_) {
+        if (d == Dir::Input) return {{"demo", "USB Audio Interface", 4, true}};
+        return {{"demo", "USB Audio Interface", 14, true}, {"demo-hp", "Wireless Headphones", 2, true}, {"demo-mac", "MacBook Pro Speakers", 2, true}};
+    }
+    std::vector<DeviceView> v;
+    for (auto& dev : d == Dir::Output ? engine::Engine::outputDevices() : engine::Engine::inputDevices())
+        v.push_back({u8(dev.uid), u8(dev.name), dev.channels, true});
+    return v;
+}
+
+bool Core::devicePlays(Dir d, const juce::String& uid) const { return d == Dir::Output ? outputPlays(uid) : inputPlays(uid); }
+
+void Core::setMainInput(const juce::String& uid) {
+    if (uid == mainInputUID_) return;
+    for (auto& dev : availableDevices(Dir::Input)) if (dev.uid == uid) deviceNames_[uid] = dev.name;
+    mainInputUID_ = uid;
+    secondaryInputs_.removeString(uid);
+    markDirty();
+    reopenOutputSides();
+}
+
+void Core::setSecondary(Dir d, const juce::String& uid, bool on) {
+    auto& list = d == Dir::Output ? secondaryOutputs_ : secondaryInputs_;
+    if (uid.isEmpty() || list.contains(uid) == on) return;
+    if (on) {
+        list.add(uid);
+        for (auto& dev : availableDevices(d)) if (dev.uid == uid) deviceNames_[uid] = dev.name;
+    } else {
+        list.removeString(uid);
+    }
+    markDirty();
+    reopenOutputSides();
+}
+
+std::set<int> Core::usedPairs(const juce::String& uid) const {
+    std::set<int> used;
+    juce::ScopedLock sl(lock_);
+    for (auto& o : outputs_) if (o.deviceUID == uid) used.insert(o.pair);
+    if (uid == activeOutputUID()) used.insert(engine_.config().mainOut);
+    else if (auto it = listenings_.find(uid); it != listenings_.end()) used.insert(it->second.pair);
+    return used;
+}
+
+bool Core::inputPresent(const juce::String& uid) const {
+    if (preview_) return true;
+    for (auto& d : engine::Engine::inputDevices()) if (u8(d.uid) == uid) return true;
+    return false;
+}
+
+juce::StringArray Core::rolePlayers() const {
+    juce::StringArray v;
+    if (mainInputUID_.isNotEmpty()) v.add(mainInputUID_);
+    v.addArray(secondaryInputs_);
+    v.addArray(secondaryOutputs_);
+    return v;
+}
+
+bool Core::mainOutputAway() const { return !preview_ && preferredUID_.isNotEmpty() && preferredUID_ != activeOutputUID(); }
+
+int Core::outputStripCount(const juce::String& uid) const {
+    juce::ScopedLock sl(lock_);
+    return int(std::count_if(outputs_.begin(), outputs_.end(), [&](auto& o) { return o.deviceUID == uid; }));
+}
+
+std::vector<Core::DeviceView> Core::absentOutputs() const {
+    std::vector<DeviceView> v;
+    const juce::String main = mainDevice(Dir::Output).uid;
+    juce::ScopedLock sl(lock_);
+    for (auto& o : outputs_) {
+        const auto& uid = o.deviceUID;
+        if (uid == main || secondaryOutputs_.contains(uid) || engine::Engine::deviceForUID(uid.toStdString())) continue;
+        if (std::any_of(v.begin(), v.end(), [&](auto& d) { return d.uid == uid; })) continue;
+        auto n = deviceNames_.find(uid);
+        v.push_back({uid, n == deviceNames_.end() ? uid : n->second, 0, false});
+    }
+    return v;
+}
+
 juce::String Core::analyzerDevice() const {
     const auto uid = engine_.config().analyzerDeviceUID;
     if (uid.empty()) return {};
@@ -2468,7 +2638,6 @@ void Core::setOutputUID(const std::string& uid) {
     auto cfg = engine_.config();
     // The copy stays where it was going: pin it to the device it was using before listening moves away.
     if (cfg.analyzerDeviceUID.empty()) { cfg.analyzerDeviceUID = current; analyzerName_ = u8(engine_.deviceInfo().name); }
-    cfg.mainOut = 0;
     // Only when copy and listening end up on the same device can their pairs clash.
     if (cfg.analyzerDeviceUID == uid && cfg.analyzerOut == cfg.mainOut) cfg.analyzerOut = 2;
     engine_.setConfig(cfg);
@@ -2544,12 +2713,17 @@ bool Core::recallScene(const juce::String& name) {
     ++loadToken_;       // a chain still loading must not land on top of the scene
     endpointLoadTokens_.clear();
     editors_.clear();   // their plug-ins are about to go
+    // The strip playing now survives a scene that has none for this device.
+    const juce::String liveUID = listeningUID_;
+    Listening live;
     {
         juce::ScopedLock sl(lock_);
+        live = {chain_->slots, mainName_, chainName_, chainModified_, mainMuted_, mainBypass_, mainGainDb_, mainFromSystemDb_, engine_.config().mainOut};
         appChains_.clear();
         appLanes_.clear();
         outputs_.clear();
         inputs_.clear();
+        listenings_.clear();
     }
     pending_.clear();
     readEndpoints(*o);
@@ -2558,6 +2732,11 @@ bool Core::recallScene(const juce::String& name) {
         for (auto& s : pending_) s.id = nextId_++;   // fresh ids: the scene's may clash with ones still in use
     }
     rebuildChainFrom({});
+    if (liveUID.isNotEmpty() && liveUID != listeningUID_) {
+        juce::ScopedLock sl(lock_);
+        listenings_.emplace(liveUID, std::move(live));   // keeps the scene's own strip for that device when it has one
+    }
+    syncListening();   // a scene saved while another device was the main one
     pushAppGains();
     reopenOutputSides();
     instantiateSaved();
@@ -2569,7 +2748,8 @@ bool Core::recallScene(const juce::String& name) {
 
 void Core::deleteScene(const juce::String& name) {
     scenesDir().getChildFile(juce::File::createLegalFileName(name) + ".json").deleteFile();
-    if (currentScene_ == name) currentScene_ = {};
+    if (currentScene_ == juce::File::createLegalFileName(name)) currentScene_ = {};
+    markDirty();
     changed();
 }
 
@@ -2584,9 +2764,9 @@ void Core::writeEndpoints(juce::DynamicObject& root) {
             o->setProperty("active", s->wantActive.load());
             if (!s->alias.empty()) o->setProperty("alias", u8(s->alias));
             if (auto xml = s->description.createXml()) o->setProperty("description", xml->toString());
-            if (s->plugin) {
-                juce::MemoryBlock state;
-                s->plugin->getStateInformation(state);
+            if (s->plugin || s->restoreState.getSize() > 0) {
+                juce::MemoryBlock state = s->restoreState;
+                if (s->plugin) { state.reset(); s->plugin->getStateInformation(state); }
                 o->setProperty("state", state.toBase64Encoding());
             }
             slotsVar.add(juce::var(o.get()));
@@ -2599,9 +2779,9 @@ void Core::writeEndpoints(juce::DynamicObject& root) {
                 o->setProperty("active", s->wantActive.load());
                 if (!s->alias.empty()) o->setProperty("alias", u8(s->alias));
                 if (auto xml = s->description.createXml()) o->setProperty("description", xml->toString());
-                if (s->plugin) {
-                    juce::MemoryBlock state;
-                    s->plugin->getStateInformation(state);
+                if (s->plugin || s->restoreState.getSize() > 0) {
+                    juce::MemoryBlock state = s->restoreState;
+                    if (s->plugin) { state.reset(); s->plugin->getStateInformation(state); }
                     o->setProperty("state", state.toBase64Encoding());
                 }
                 slotsVar.add(juce::var(o.get()));
@@ -2614,9 +2794,9 @@ void Core::writeEndpoints(juce::DynamicObject& root) {
                 o->setProperty("active", s->wantActive.load());
                 if (!s->alias.empty()) o->setProperty("alias", u8(s->alias));
                 if (auto xml = s->description.createXml()) o->setProperty("description", xml->toString());
-                if (s->plugin) {
-                    juce::MemoryBlock state;
-                    s->plugin->getStateInformation(state);
+                if (s->plugin || s->restoreState.getSize() > 0) {
+                    juce::MemoryBlock state = s->restoreState;
+                    if (s->plugin) { state.reset(); s->plugin->getStateInformation(state); }
                     o->setProperty("state", state.toBase64Encoding());
                 }
                 slotsVar.add(juce::var(o.get()));
@@ -2629,9 +2809,24 @@ void Core::writeEndpoints(juce::DynamicObject& root) {
                 o->setProperty("active", s->wantActive.load());
                 if (!s->alias.empty()) o->setProperty("alias", u8(s->alias));
                 if (auto xml = s->description.createXml()) o->setProperty("description", xml->toString());
-                if (s->plugin) {
-                    juce::MemoryBlock state;
-                    s->plugin->getStateInformation(state);
+                if (s->plugin || s->restoreState.getSize() > 0) {
+                    juce::MemoryBlock state = s->restoreState;
+                    if (s->plugin) { state.reset(); s->plugin->getStateInformation(state); }
+                    o->setProperty("state", state.toBase64Encoding());
+                }
+                slotsVar.add(juce::var(o.get()));
+            }
+        for (auto& [uid, l] : listenings_)
+            for (auto& s : l.slots) {
+                juce::DynamicObject::Ptr o = new juce::DynamicObject();
+                o->setProperty("id", s->id);
+                o->setProperty("app", listeningOwner(uid));
+                o->setProperty("active", s->wantActive.load());
+                if (!s->alias.empty()) o->setProperty("alias", u8(s->alias));
+                if (auto xml = s->description.createXml()) o->setProperty("description", xml->toString());
+                if (s->plugin || s->restoreState.getSize() > 0) {
+                    juce::MemoryBlock state = s->restoreState;
+                    if (s->plugin) { state.reset(); s->plugin->getStateInformation(state); }
                     o->setProperty("state", state.toBase64Encoding());
                 }
                 slotsVar.add(juce::var(o.get()));
@@ -2643,9 +2838,9 @@ void Core::writeEndpoints(juce::DynamicObject& root) {
             o->setProperty("active", s->wantActive.load());
             if (!s->alias.empty()) o->setProperty("alias", u8(s->alias));
             if (auto xml = s->description.createXml()) o->setProperty("description", xml->toString());
-            if (s->plugin) {
-                juce::MemoryBlock state;
-                s->plugin->getStateInformation(state);
+            if (s->plugin || s->restoreState.getSize() > 0) {
+                juce::MemoryBlock state = s->restoreState;
+                if (s->plugin) { state.reset(); s->plugin->getStateInformation(state); }
                 o->setProperty("state", state.toBase64Encoding());
             }
             slotsVar.add(juce::var(o.get()));
@@ -2673,7 +2868,7 @@ void Core::writeEndpoints(juce::DynamicObject& root) {
             o->setProperty("gainDb", out.gainDb);
             o->setProperty("muted", out.muted);
             if (out.fromSystemDb != 0.f) o->setProperty("fromSystemDb", out.fromSystemDb);
-            if (out.deviceUID.isNotEmpty()) o->setProperty("device", out.deviceUID);
+            o->setProperty("device", out.deviceUID);
             if (out.chainName.isNotEmpty()) { o->setProperty("chain", out.chainName); if (out.chainModified) o->setProperty("chainModified", true); }
             outs.add(juce::var(o.get()));
         }
@@ -2709,6 +2904,25 @@ void Core::writeEndpoints(juce::DynamicObject& root) {
         if (chainName_.isNotEmpty()) { root.setProperty("chainName", chainName_); if (chainModified_) root.setProperty("chainModified", true); }
         if (mainGainDb_ != 0.f) root.setProperty("mainGainDb", mainGainDb_);
         if (mainMuted_) root.setProperty("mainMuted", true);
+        root.setProperty("outputDevices", juce::var(juce::Array<juce::var>(secondaryOutputs_.begin(), secondaryOutputs_.size())));
+        root.setProperty("inputDevice", mainInputUID_);
+        root.setProperty("inputDevices", juce::var(juce::Array<juce::var>(secondaryInputs_.begin(), secondaryInputs_.size())));
+        root.setProperty("listeningDevice", listeningUID_);
+        root.setProperty("listeningPair", engine_.config().mainOut);
+        juce::Array<juce::var> listenings;
+        for (auto& [uid, l] : listenings_) {
+            juce::DynamicObject::Ptr o = new juce::DynamicObject();
+            o->setProperty("device", uid);
+            o->setProperty("pair", l.pair);
+            if (l.name.isNotEmpty()) o->setProperty("name", l.name);
+            if (l.chainName.isNotEmpty()) { o->setProperty("chain", l.chainName); if (l.chainModified) o->setProperty("chainModified", true); }
+            if (l.gainDb != 0.f) o->setProperty("gainDb", l.gainDb);
+            if (l.fromSystemDb != 0.f) o->setProperty("fromSystemDb", l.fromSystemDb);
+            if (l.muted) o->setProperty("muted", true);
+            if (l.bypass) o->setProperty("bypass", true);
+            listenings.add(juce::var(o.get()));
+        }
+        if (!listenings.isEmpty()) root.setProperty("listenings", listenings);
         if (volumeKeysTarget_.isNotEmpty()) root.setProperty("keysTarget", volumeKeysTarget_);
         if (!volumeKeysRetired_ && legacyKeysTarget_.isNotEmpty()) root.setProperty("volumeKeys", legacyKeysTarget_);   // not moved yet
         if (volumeKeysRetired_) root.setProperty("volumeKeysRetired", true);
@@ -2725,6 +2939,11 @@ void Core::saveState() {
     root->setProperty("deviceName", preferredName_);
     root->setProperty("fallbackUID", fallbackUID_);
     root->setProperty("fallbackName", fallbackName_);
+    {
+        juce::DynamicObject::Ptr n = new juce::DynamicObject();
+        for (auto& [uid, name] : deviceNames_) n->setProperty(uid, name);
+        root->setProperty("deviceNames", juce::var(n.get()));
+    }
     {
         juce::DynamicObject::Ptr l = new juce::DynamicObject();
         for (auto& [dev, frames] : learntSafety_) l->setProperty(dev, frames);
@@ -2826,6 +3045,8 @@ void Core::loadState() {
     preferredName_ = o->getProperty("deviceName").toString();
     fallbackUID_ = o->getProperty("fallbackUID").toString();
     fallbackName_ = o->getProperty("fallbackName").toString();
+    if (auto* n = o->getProperty("deviceNames").getDynamicObject())
+        for (auto& p : n->getProperties()) deviceNames_[p.name.toString()] = p.value.toString();
     cfg.deviceUID = preferredUID_.toStdString();
     if (auto* l = o->getProperty("learntSafety").getDynamicObject())
         for (auto& p : l->getProperties()) learntSafety_[p.name.toString()] = int(p.value);
@@ -2887,6 +3108,21 @@ void Core::loadState() {
 // Endpoint settings and the plug-ins to load (pending_), from state.json or a scene. instantiateSaved() loads them.
 void Core::readEndpoints(const juce::DynamicObject& o) {
     outputs_.clear();
+    // A strip with no device was on the main one (older states and scenes); the main strip's fields belong to that device.
+    const juce::String savedListening = o.getProperty("listeningDevice").toString();
+    const juce::String listening = savedListening.isNotEmpty() ? savedListening : (listeningUID_.isNotEmpty() ? listeningUID_ : preferredUID_);
+    listeningUID_ = listening;
+    auto strings = [&](const char* key) {
+        juce::StringArray v;
+        if (auto* arr = o.getProperty(key).getArray())
+            for (auto& x : *arr) if (x.toString().isNotEmpty()) v.addIfNotAlreadyThere(x.toString());
+        return v;
+    };
+    // The roles of the other devices belong to a scene too; the main output does not (it follows the user's choice).
+    if (o.hasProperty("outputDevices")) secondaryOutputs_ = strings("outputDevices");
+    if (o.hasProperty("inputDevice")) mainInputUID_ = o.getProperty("inputDevice").toString();
+    if (o.hasProperty("inputDevices")) secondaryInputs_ = strings("inputDevices");
+    if (o.hasProperty("listeningPair")) { auto cfg = engine_.config(); cfg.mainOut = int(o.getProperty("listeningPair")); engine_.setConfig(cfg); }
     mainFromSystemDb_ = o.hasProperty("mainFromSystemDb") ? float(double(o.getProperty("mainFromSystemDb"))) : 0.f;
     if (auto* arr = o.getProperty("outputs").getArray())
         for (auto& a : *arr)
@@ -2899,6 +3135,7 @@ void Core::readEndpoints(const juce::DynamicObject& o) {
                 out.muted = bool(a["muted"]);
                 if (a.hasProperty("fromSystemDb")) out.fromSystemDb = float(double(a["fromSystemDb"]));
                 out.deviceUID = a["device"].toString();
+                if (out.deviceUID.isEmpty()) out.deviceUID = listening;
                 out.chainName = a["chain"].toString();
                 out.chainModified = bool(a["chainModified"]);
                 if (out.chainName.isNotEmpty() && !chainFile(out.chainName).existsAsFile()) { out.chainName = {}; out.chainModified = false; }
@@ -2932,6 +3169,23 @@ void Core::readEndpoints(const juce::DynamicObject& o) {
                 inputs_.push_back(std::move(in));
             }
 
+    listenings_.clear();
+    if (auto* arr = o.getProperty("listenings").getArray())
+        for (auto& a : *arr) {
+            const juce::String uid = a["device"].toString();
+            if (uid.isEmpty() || uid == listening) continue;
+            Listening l;
+            l.pair = int(a["pair"]);
+            l.name = a["name"].toString();
+            l.chainName = a["chain"].toString();
+            l.chainModified = bool(a["chainModified"]);
+            if (l.chainName.isNotEmpty() && !chainFile(l.chainName).existsAsFile()) { l.chainName = {}; l.chainModified = false; }
+            l.gainDb = float(double(a["gainDb"]));
+            l.fromSystemDb = float(double(a["fromSystemDb"]));
+            l.muted = bool(a["muted"]);
+            l.bypass = bool(a["bypass"]);
+            listenings_[uid] = std::move(l);
+        }
     mainName_ = o.getProperty("mainName").toString();
     system_ = {};
     system_.chainName = o.getProperty("systemChain").toString();
@@ -2958,6 +3212,7 @@ void Core::readEndpoints(const juce::DynamicObject& o) {
             s.state.fromBase64Encoding(sv["state"].toString());
             s.alias = sv["alias"].toString();
             s.appKey = sv["app"].toString();
+            if (s.appKey.isEmpty()) s.appKey = listeningOwner(listening);   // the main device may change before it loads
             pending_.push_back(std::move(s));
         }
 }
@@ -2975,23 +3230,33 @@ void Core::instantiateSaved() {
     auto finish = [this, loaded, order, owners] {
         std::vector<SlotPtr> slots;
         std::map<juce::String, std::vector<SlotPtr>> apps;
+        {
+            juce::ScopedLock sl(lock_);
+            slots = chain_->slots;
+        }
         for (int id : *order) {
             if (!loaded->count(id)) continue;
             const auto& owner = owners.at(id);
-            (owner.isEmpty() ? slots : apps[owner]).push_back((*loaded)[id]);
+            const bool main = owner.isEmpty() || owner == listeningOwner(listeningUID_);
+            (main ? slots : apps[owner]).push_back((*loaded)[id]);
         }
         pending_.clear();
         // Audio already running: prepare the late arrivals here and swap them in live, as adding a plug-in does. A
         // restart would stop the output and set the system output again, and every playing app takes a while to follow.
         if (engine_.state() == engine::State::Running)
             for (auto& [id, s] : *loaded) {
-                s->plugin->setPlayHead(&engine_.playHead());
+                if (s->plugin) s->plugin->setPlayHead(&engine_.playHead());
                 if (prepareSlot(*s, engine_.runningRate())) s->maxBlock = 0;   // stays in the list, skipped by the audio thread
             }
         {
             juce::ScopedLock sl(lock_);
             int lane = 0;
             for (auto& [key, list] : apps) {
+                if (key.startsWith("listen:")) {
+                    auto& l = listenings_[key.fromFirstOccurrenceOf("listen:", false, false)];
+                    l.slots.insert(l.slots.end(), list.begin(), list.end());
+                    continue;
+                }
                 if (isOutputOwner(key)) {
                     if (auto* out = findOutput(key)) out->slots = std::move(list);
                     continue;
@@ -3036,6 +3301,14 @@ void Core::instantiateSaved() {
                 (*loaded)[saved.id] = slot;
             } else {
                 setError(Err::PluginRestore, d.name + ": " + (err.code == Err::PluginIntelOnly ? describe(err) : u8(err.detail)));
+                auto slot = std::make_shared<engine::Slot>();   // stays in the chain as a failed row, with its settings
+                slot->id = saved.id;
+                slot->description = d;
+                slot->name = d.name.toStdString();
+                slot->alias = saved.alias.toStdString();
+                slot->restoreState = saved.state;
+                slot->wantActive.store(saved.active);
+                (*loaded)[saved.id] = slot;
             }
             if (--*counter == 0) finish();
         });

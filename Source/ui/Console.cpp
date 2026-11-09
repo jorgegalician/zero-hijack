@@ -23,7 +23,7 @@ constexpr int kScaleRoom = 10;   // extra room above a row whose fader shows dB 
 constexpr int kStripDesign = 143, kStripMin = 112, kStripMax = 280;
 // Everything in a strip except the fader section (header, route, chain, slots, latency, readout, keys), and the least that one keeps.
 constexpr int kStripFixedH = 371, kFaderMin = 140, kStripBottomH = 91;   // the readout and keys under the fader section
-constexpr int kHeaderH = 44, kFooterH = 38, kSlotH = 28, kSlots = 4, kMiniMargin = 22;
+constexpr int kHeaderH = 44, kDeviceRowH = 30, kFooterH = 38, kSlotH = 28, kSlots = 4, kMiniMargin = 22;
 constexpr const char* kCheck = "M5 12.5l4.5 4.5L19 7.5";
 constexpr const char* kTrash = "M4 7h16M10 11v6M14 11v6M5 7l1 13h12l1-13M9 7V4h6v3";
 constexpr const char* kReload = "M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7";
@@ -119,7 +119,7 @@ struct ConsoleView::Strip {
     String routeLabel, routeValue, drawerLabel;
     String line1, line2;   // strip header: the audio interface, then the input or output on it
     std::vector<app::SlotView> slots;
-    double latencyMs = 0;
+    double latencyMs = 0, baseMs = 0;   // baseMs: what a bypassed strip still adds
     float peakL = 0, peakR = 0, volumeDb = 0;
     float maxPeakDb = -100.f, lufs = -200.f, holdL = 0, holdR = 0;
     // 3 s of max(L, R) at the 30 Hz timer. recentPeak is the loudest sample in the difference window.
@@ -381,6 +381,12 @@ void ConsoleView::collectA11y(std::vector<A11ySpec>& out) {
         };
         if (!r.isEmpty()) out.push_back(std::move(sp));
     }
+    add(tr("a11y_main_input") + ": " + (core.mainDevice(app::Core::Dir::Input).name.isNotEmpty() ? core.mainDevice(app::Core::Dir::Input).name : tr("no_input_3e71")), 0, mainInputHit);
+    add(tr("a11y_main_output") + ": " + (core.mainOutputAway() ? core.preferredDevice() + u8(" · ") + tr("absent_77e0") : core.mainDevice(app::Core::Dir::Output).name), 0, mainOutputHit);
+    for (auto& [uid, r] : secondaryHits)
+        for (auto& d : core.secondaryDevices(app::Core::Dir::Output))
+            if (d.uid == uid) add(tr("a11y_secondary_output") + ": " + d.name + (d.present ? String() : u8(" · ") + tr("absent_77e0")), 0, r);
+    add(tr("a11y_add_secondary_output"), 0, addSecondaryHit);
     add(tr("a11y_add_input"), 0, addInput);
     add(tr("a11y_add_output"), 0, addOutput);
     if (open >= 0 && size_t(open) < strips.size()) {
@@ -437,11 +443,16 @@ void ConsoleView::collectA11y(std::vector<A11ySpec>& out) {
             for (auto& v : strips[size_t(open)].slots) if (v.id == id) { nm = u8(v.name); active = v.active; }
             add(nm, 1, r, active);
         }
-        for (auto& [k, r] : appMutes) add(tr("mute_3d6a") + " " + k, 1, r);
-        for (auto& [k, r] : appAdds) add(tr("add_plug_in_a669") + ": " + k, 0, r);
+        const auto rows = core.appRows();
+        auto appName = [&](const String& key) { for (auto& a : rows) if (a.key == key) return a.name; return key; };
+        for (auto& [k, r] : appMutes) add(tr("mute_3d6a") + " " + appName(k), 1, r);
+        for (auto& [k, r] : appAdds) add(tr("add_plug_in_a669") + ": " + appName(k), 0, r);
         for (auto& pin : appPins) add(tr("pin_8a3e") + pin.name, 1, pin.r, pin.pinned);
         add(tr("pin_app_50fe"), 0, pinAppHit);
-        for (auto& [k, r] : routeConnects) add(k, 1, r);
+        for (auto& [k, r] : routeConnects) {
+            String from, to;
+            add(splitRoute(k, from, to) ? tr("a11y_send") + ": " + from + " → " + to : k, 1, r);
+        }
         for (auto& h : listenHits) add(tr("listen_label") + ": " + h.label, 1, h.r, h.on);
     }
     add(tr("buffer_size_7b3e"), 0, footerHit);
@@ -650,7 +661,7 @@ void ConsoleView::rebuild() {
         s.mono = in.mono;
         s.meters = 1;
         const String who = fullDevice(in.deviceUID);
-        const String ch = String("In ") + String(in.channel + 1) + (in.mono ? String() : "+" + String(in.channel + 2));
+        const String ch = (tr("in_short_7a2d") + " ") + String(in.channel + 1) + (in.mono ? String() : "+" + String(in.channel + 2));
         String tail = ch + (in.mono ? u8(" · ") + tr("mono_2c8b").toLowerCase() : String());
         if (!in.live) tail += u8(" · ") + tr("absent_77e0");
         s.routeLabel = tr("to_8f3a");
@@ -689,13 +700,14 @@ void ConsoleView::rebuild() {
         s.slots = core.slots();
         s.chain = core.currentChain().isNotEmpty() ? core.currentChain() : (s.slots.empty() ? tr("no_chain_41c2") : tr("unsaved_chain_5a90"));
         s.latencyMs = ms(base + core.totalLatencySamples());
+        s.baseMs = ms(base);
         s.volumeDb = core.mainGainDb();
         s.ownLevel = core.ownVolume({});
         s.muted = core.mainOwnMuted();
         s.altered = core.monitorChannel().isNotEmpty() || core.monitorBand().isNotEmpty();
         s.listenKey = true;
         s.drawerLabel = tr("output_2f6b") + u8(" · ") + devFull + ", " + pair;
-        finishDevice(s, devFull, "Out " + pair);
+        finishDevice(s, devFull, tr("out_short_7a1c") + " " + pair);
         next.push_back(std::move(s));
     }
     for (auto& o : core.outputPaths()) {
@@ -705,7 +717,7 @@ void ConsoleView::rebuild() {
         const String pair = String(o.pair + 1) + "/" + String(o.pair + 2);
         const String who = fullDevice(o.deviceUID);
         s.volumeKeys = keysWho == o.name;
-        String tail = "Out " + pair;
+        String tail = tr("out_short_7a1c") + " " + pair;
         if (!o.live) tail += u8(" · ") + tr("absent_77e0");
         s.routeLabel = tr("from_5a3c");
         s.routeValue = tr("system_5f1a");
@@ -719,10 +731,11 @@ void ConsoleView::rebuild() {
             for (auto& v : s.slots) if (v.active) pluginLat += v.latency;
         }
         s.latencyMs = ms(base + pluginLat);
+        s.baseMs = ms(base);
         s.volumeDb = o.gainDb;
         s.ownLevel = core.ownVolume(o.name);
         s.muted = o.muted;
-        s.listenKey = true;
+        s.listenKey = false;
         s.drawerLabel = tr("output_2f6b") + u8(" · ") + who + ", " + pair;
         finishDevice(s, who, tail);
         next.push_back(std::move(s));
@@ -765,6 +778,10 @@ void ConsoleView::rebuild() {
         }
     for (auto& s : next) {
         s.bypassed = core.bypass() || core.endpointBypassed(s.key);
+        if (s.bypassed) s.latencyMs = s.baseMs;
+        if (s.altered) continue;   // its line already says how it is altered
+        const String word = s.muted ? tr("muted_state_3c1d") : s.bypassed ? tr("bypassed_4d19") : String();
+        if (word.isNotEmpty()) { s.deviceTail += u8(" · ") + word; s.device = s.deviceHead + s.deviceTail; s.line2 += u8(" · ") + word; }
     }
     // A state that has just begun gets one ring on its lamp (docs/MOTION.md).
     if (!reduceMotion && !preview)
@@ -864,7 +881,7 @@ void ConsoleView::timerCallback() {
 
 juce::Rectangle<int> ConsoleView::stripsArea() const {
     // Bypass and altered listening are drawn in the header. A bar here would move every strip under the cursor.
-    return getLocalBounds().withTrimmedTop(kHeaderH + bannerSpace).withTrimmedBottom(kFooterH);
+    return getLocalBounds().withTrimmedTop(kHeaderH + bannerSpace + (mini ? 0 : kDeviceRowH)).withTrimmedBottom(kFooterH);
 }
 
 void ConsoleView::resized() { if (!dragging()) rebuild(); }
@@ -945,6 +962,8 @@ void ConsoleView::paintContent(Graphics& g) {
         x += addW + gap;
         for (int i = 0; i < nOut; ++i) { cols.push_back({x, stripWs[size_t(nIn + i)], nIn + i, false, false}); x += stripWs[size_t(nIn + i)]; }
         cols.push_back({x, addW, -1, false, true});
+        paintDevices(g, {0, area.getY() - kDeviceRowH, area.getWidth(), kDeviceRowH}, cols[size_t(nIn)].x + addW,
+                     cols[size_t(nIn) + 1].x, cols.back().x + addW);
     }
     auto paintAdd = [&](Col c, juce::Rectangle<int> r, bool textPlus) {
         g.setColour(panelLine);
@@ -1252,7 +1271,7 @@ void ConsoleView::paintStrip(Graphics& g, Strip& s, juce::Rectangle<int> r) {
         auto row = cell(36);
         const String n = num(s.latencyMs, s.latencyMs < 10 ? 2 : 1);
         g.setFont(fonts::mono(20.f, 300));
-        g.setColour(s.muted ? dim : text);
+        g.setColour(s.bypassed ? bypass : s.muted ? dim : text);
         const int w = textWidth(g.getCurrentFont(), n);
         g.drawText(n, row.getX(), row.getY(), w + 2, row.getHeight(), juce::Justification::centredLeft);
         dots(g, row.getX(), row.getBottom() - 6, w, faint);
@@ -1385,6 +1404,7 @@ int ConsoleView::problemCount() const {
     int n = 0;
     for (auto& s : strips)
         for (auto& v : s.slots) n += v.failed ? 1 : 0;
+    for (auto& in : core.inputPaths()) n += in.live ? 0 : 1;   // a mic that is not there: calls hear silence
     return n;
 }
 
@@ -1848,7 +1868,7 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
         const int x = section(g, area, tr("source_8e57"), h);
         int y = area.getY() - h + 14;
         // One dropdown: every mono input and stereo pair the interface offers lives in its menu.
-        const String cur = "In " + String(s.channel + 1) + (s.mono ? String() : "+" + String(s.channel + 2));
+        const String cur = (tr("in_short_7a2d") + " ") + String(s.channel + 1) + (s.mono ? String() : "+" + String(s.channel + 2));
         g.setFont(fonts::sans(13.f, 500));
         const int bw = std::max(120, textWidth(g.getCurrentFont(), cur) + 44);
         sourceHit = {x, y, bw, 28};
@@ -2008,11 +2028,7 @@ void ConsoleView::paintDrawer(Graphics& g, Strip& s, juce::Rectangle<int> area) 
         const bool toMic = core.routeOn(s.name, "zh-mic");
         const float micDb = core.routeDb(s.name, "zh-mic");
         const String micKey = routeKey(s.name, "zh-mic");
-        juce::StringArray ears;
-        for (auto& a : core.outsideApps()) if (!a.otherDevice.empty()) ears.add(u8(a.name));
-        String note;
-        if (ears.size() == 1) note = ears[0] + " " + tr("are_listening_2b91");
-        else if (ears.size() >= 2) note = ears[0] + tr("and_e44f") + ears[1] + " " + tr("are_listening_2b91");
+        const String note = tr("mic_in_apps_5d2e");   // the name other apps list as a microphone
         std::vector<const Strip*> outs;
         for (auto& o : strips)
             if ((o.kind == Strip::Main || o.kind == Strip::Output) && o.key != "zh-mic") outs.push_back(&o);
@@ -2224,6 +2240,26 @@ void ConsoleView::paintMini(Graphics& g) {
         { const float t = hv(scenePicker); g.setColour(control.withAlpha(t)); g.fillRoundedRectangle(scenePicker.reduced(0, 6).toFloat(), 4.f); g.setColour((core.currentScene().isNotEmpty() ? text : faint).interpolatedWith(text, t)); }
         g.drawText(scene, scenePicker.getX() + 8, scenePicker.getY(), sw + 2, scenePicker.getHeight(), juce::Justification::centredLeft, true);
         icon(g, icons::chevron, juce::Rectangle<float>(float(scenePicker.getX() + 12 + sw), float(scenePicker.getCentreY() - 6), 12.f, 12.f), dim, 2.f);
+        // On the left: where sound goes (a name that opens the output menu), and a red word when something is wrong.
+        mainOutputHit = {};
+        const bool away = core.mainOutputAway();
+        const String shown = away ? core.preferredDevice() + u8(" · ") + tr("absent_77e0") : core.mainDevice(app::Core::Dir::Output).name;
+        g.setFont(fonts::sans(13.f, 500));
+        const int nw = std::min(textWidth(g.getCurrentFont(), shown), std::max(0, h.getWidth() - 30));
+        if (nw > 20) {
+            mainOutputHit = h.removeFromLeft(8 + nw + 22);
+            const float t = hv(mainOutputHit);
+            g.setColour(control.withAlpha(t));
+            g.fillRoundedRectangle(mainOutputHit.reduced(0, 6).toFloat(), 4.f);
+            g.setColour((away ? faint : dim).interpolatedWith(text, t));
+            g.drawText(shown, mainOutputHit.getX() + 8, mainOutputHit.getY(), nw + 2, mainOutputHit.getHeight(), juce::Justification::centredLeft, true);
+            icon(g, icons::chevron, juce::Rectangle<float>(float(mainOutputHit.getX() + 12 + nw), float(mainOutputHit.getCentreY() - 6), 12.f, 12.f), dim, 2.f);
+        }
+        if (const int problems = problemCount(); problems > 0 || !core.running()) {
+            const String t = u8("✕ ") + (problems > 0 ? String(problems) : tr("stopped_c2df"));
+            const int pw = textWidth(g.getCurrentFont(), t);
+            if (h.getWidth() > pw + 8) { g.setColour(danger); g.drawText(t, h.getX() + 4, h.getY(), pw + 2, h.getHeight(), juce::Justification::centredLeft); }
+        }
     }
     g.setColour(panelLine);
     g.fillRect(r.removeFromTop(1));
@@ -2553,6 +2589,12 @@ void ConsoleView::mouseDown(const juce::MouseEvent& e) {
         if (onLatency) onLatency(localAreaToGlobal(open >= 0 ? drawerLatency : strips[size_t(at)].latency), strips[size_t(at)].slots, strips[size_t(at)].latencyParts, true);
         return;
     }
+    if (!mini && mainInputHit.contains(p)) { showMainDeviceMenu(false); return; }
+    if (mainOutputHit.contains(p)) { showMainDeviceMenu(true); return; }
+    if (!mini && addSecondaryHit.contains(p)) { showAddSecondaryMenu(); return; }
+    if (!mini)
+        for (auto& [uid, r] : secondaryHits)
+            if (r.contains(p)) { showSecondaryMenu(uid, r); return; }
     if (!mini && addOutput.contains(p)) { showAddOutputMenu(); return; }
     if (!mini && addInput.contains(p)) { showAddInputMenu(); return; }
     if (!mini && faderHandleHit.contains(p)) {
@@ -2926,8 +2968,9 @@ void ConsoleView::growWindowFor(int stripsTotal) {
 // Everything a click does, so the pointer says so before the click.
 bool ConsoleView::clickableAt(juce::Point<int> p) const {
     for (auto* r : {&bypassButton, &settingsButton, &matrixButton, &scenePicker, &addInput, &addOutput, &drawerMute, &drawerBypass, &drawerKeys, &drawerRemove,
-                    &drawerAdd, &drawerClose, &sourceHit, &backToFull})
+                    &drawerAdd, &drawerClose, &sourceHit, &backToFull, &mainInputHit, &mainOutputHit, &addSecondaryHit})
         if (r->contains(p)) return true;
+    for (auto& [k, r] : secondaryHits) if (r.contains(p)) return true;
     for (auto& [k, r] : routeConnects) if (r.contains(p)) return true;
     for (auto& [k, r] : appMutes) if (r.contains(p)) return true;
     for (auto& pin : appPins) if (pin.r.contains(p)) return true;
@@ -3011,24 +3054,20 @@ void ConsoleView::toggleMute(Strip& s) {
 void ConsoleView::showAddOutputMenu() {
     struct Pick { String uid, deviceName; int pair; bool here; int channels; };
     auto picks = std::make_shared<std::vector<Pick>>();
-    const auto info = core.deviceInfo();
-    const String mainUid = u8(core.engineConfig().deviceUID);
-    std::vector<engine::OutputDevice> devices;
-    if (preview) devices.push_back({"demo", info.name, info.outChannels, 0, false});
-    else devices = engine::Engine::outputDevices();
+    auto devices = core.secondaryDevices(app::Core::Dir::Output);
+    devices.insert(devices.begin(), core.mainDevice(app::Core::Dir::Output));
     juce::PopupMenu m;
-    for (auto& d : devices) {
-        const bool here = preview || u8(d.uid) == mainUid;
-        std::set<int> used;
-        if (here) used.insert(core.engineConfig().mainOut);
-        for (auto& o : core.outputPaths())
-            if (here ? o.deviceUID.isEmpty() : o.deviceUID == u8(d.uid)) used.insert(o.pair);
+    for (size_t di = 0; di < devices.size(); ++di) {
+        const auto& d = devices[di];
+        if (!d.present || d.channels < 2) continue;
+        const auto used = core.usedPairs(d.uid);
         juce::PopupMenu sub;
         for (int pair = 0; pair + 1 < int(d.channels); pair += 2) {
-            picks->push_back({here ? String() : u8(d.uid), u8(d.name), pair, here, int(d.channels)});
-            sub.addItem(int(picks->size()), "Out " + String(pair + 1) + "/" + String(pair + 2), !used.count(pair));
+            picks->push_back({d.uid, d.name, pair, di == 0, int(d.channels)});
+            sub.addItem(int(picks->size()), tr("out_short_7a1c") + " " + String(pair + 1) + "/" + String(pair + 2), !used.count(pair));
         }
-        if (sub.getNumItems() > 0) m.addSubMenu(u8(d.name), sub);
+        if (devices.size() == 1) m = sub;   // one device: its pairs straight away
+        else m.addSubMenu(d.name, sub);
     }
     m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this).withTargetScreenArea(localAreaToGlobal(addOutput.withHeight(40))),
                     [this, picks](int r) {
@@ -3050,20 +3089,23 @@ void ConsoleView::showAddInputMenu() {
     struct Pick { String uid, name; int channel; String label; bool mono; };
     auto picks = std::make_shared<std::vector<Pick>>();
     juce::PopupMenu m;
-    std::vector<engine::OutputDevice> devices;
-    if (preview) devices.push_back({"demo", "USB Audio Interface", 4, 0, false});
-    else devices = engine::Engine::inputDevices();
+    auto devices = core.secondaryDevices(app::Core::Dir::Input);
+    if (const auto main = core.mainDevice(app::Core::Dir::Input); main.uid.isNotEmpty()) devices.insert(devices.begin(), main);
+    if (devices.empty()) { showMainDeviceMenu(false); return; }   // no main input yet: choosing one comes first
     for (auto& d : devices) {
+        if (!d.present) continue;
         juce::PopupMenu sub;
         for (int c = 0; c < int(d.channels); ++c) {
-            picks->push_back({u8(d.uid), u8(d.name), c, "In " + String(c + 1), true});
+            picks->push_back({d.uid, d.name, c, (tr("in_short_7a2d") + " ") + String(c + 1), true});
             sub.addItem(int(picks->size()), picks->back().label);
         }
+        if (d.channels > 1) sub.addSeparator();
         for (int c = 0; c + 1 < int(d.channels); c += 2) {
-            picks->push_back({u8(d.uid), u8(d.name), c, "In " + String(c + 1) + "+" + String(c + 2), false});
+            picks->push_back({d.uid, d.name, c, (tr("in_short_7a2d") + " ") + String(c + 1) + "+" + String(c + 2), false});
             sub.addItem(int(picks->size()), picks->back().label);
         }
-        m.addSubMenu(u8(d.name), sub);
+        if (devices.size() == 1) m = sub;
+        else m.addSubMenu(d.name, sub);
     }
     m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this).withTargetScreenArea(localAreaToGlobal(addInput.withHeight(40))),
                     [this, picks](int r) {
@@ -3095,9 +3137,9 @@ void ConsoleView::showSourceMenu(const String& inputName) {
         codes->push_back(code);
         m.addItem(int(codes->size()), label, true, code == cur);
     };
-    for (int c = 0; c < channels; ++c) add(c, "In " + String(c + 1));
+    for (int c = 0; c < channels; ++c) add(c, (tr("in_short_7a2d") + " ") + String(c + 1));
     if (channels > 1) m.addSeparator();
-    for (int c = 0; c + 1 < channels; c += 2) add(c | 0x100, "In " + String(c + 1) + "+" + String(c + 2));
+    for (int c = 0; c + 1 < channels; c += 2) add(c | 0x100, (tr("in_short_7a2d") + " ") + String(c + 1) + "+" + String(c + 2));
     m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this).withTargetScreenArea(localAreaToGlobal(sourceHit)),
                     [this, inputName, codes](int r) {
                         if (r <= 0 || size_t(r) > codes->size()) return;
@@ -3105,6 +3147,118 @@ void ConsoleView::showSourceMenu(const String& inputName) {
                         core.setInputChannel(inputName, code & 0xff, (code & 0x100) == 0);
                         rebuild();
                     });
+}
+
+// Above each group, the devices its strips can use. A name opens its menu; the main one carries a chevron.
+void ConsoleView::paintDevices(Graphics& g, juce::Rectangle<int> row, int inputsEnd, int outputsX, int outputsEnd) {
+    using Dir = app::Core::Dir;
+    mainInputHit = mainOutputHit = addSecondaryHit = {};
+    secondaryHits.clear();
+    g.setColour(panelLine);
+    g.fillRect(row.getX(), row.getBottom() - 1, row.getWidth(), 1);
+    auto pill = [&](juce::Rectangle<int> hit) {
+        const float t = hv(hit);
+        if (t > 0.f) { g.setColour(control.withAlpha(t)); g.fillRoundedRectangle(hit.reduced(0, 4).toFloat(), 4.f); }
+        return t;
+    };
+    // A name that ends at `limit`: the main device's is bold with a chevron. Returns where the next one may start.
+    auto name = [&](const String& label, bool main, bool present, int x, int limit, juce::Rectangle<int>& hit) {
+        g.setFont(fonts::sans(13.f, main ? 600 : 400));
+        const String shown = present ? label : label + u8(" · ") + tr("absent_77e0");
+        const int want = textWidth(g.getCurrentFont(), shown) + 16 + (main ? 18 : 0);
+        const int w = std::max(0, std::min(want, limit - x));
+        hit = {x, row.getY(), w, row.getHeight() - 1};
+        if (w < 24) { hit = {}; return x; }
+        const float t = pill(hit);
+        const auto base = !present ? faint : (main ? text : dim);
+        g.setColour(base.interpolatedWith(text, t));
+        g.drawText(shown, x + 8, row.getY(), w - 16 - (main ? 18 : 0), row.getHeight() - 1, juce::Justification::centredLeft, true);
+        if (main) icon(g, icons::chevron, juce::Rectangle<float>(float(x + w - 22), float(row.getCentreY() - 6), 12.f, 12.f), dim, 2.f);
+        return x + w;
+    };
+    const auto in = core.mainDevice(Dir::Input);
+    name(in.uid.isEmpty() ? tr("no_input_3e71") : in.name, true, in.uid.isEmpty() || in.present, row.getX() + 4, inputsEnd - 4, mainInputHit);
+    const auto out = core.mainDevice(Dir::Output);
+    int x;
+    if (core.mainOutputAway()) {   // the chosen one is gone: say so, then who plays instead
+        x = name(core.preferredDevice(), true, false, outputsX, outputsEnd - 34, mainOutputHit);
+        juce::Rectangle<int> playing;
+        x = name(out.name, false, true, x + 2, outputsEnd - 34, playing);
+    } else {
+        x = name(out.name, true, true, outputsX, outputsEnd - 34, mainOutputHit);
+    }
+    for (auto& d : core.secondaryDevices(Dir::Output)) {
+        juce::Rectangle<int> hit;
+        const int next = name(d.name, false, d.present, x + 2, outputsEnd - 34, hit);
+        if (hit.isEmpty()) break;
+        g.setColour(panelLine);
+        g.fillRect(x + 1, row.getY() + 9, 1, row.getHeight() - 19);
+        secondaryHits.push_back({d.uid, hit});
+        x = next;
+    }
+    addSecondaryHit = {x + 2, row.getY(), 28, row.getHeight() - 1};
+    pill(addSecondaryHit);
+    icon(g, icons::plus, addSecondaryHit.withSizeKeepingCentre(12, 12).toFloat(), faint.interpolatedWith(text, hv(addSecondaryHit)), 2.f);
+}
+
+// Main output: what the menu bar's device menu offers (Bluetooth headphones not connected yet too). Main input: every input device.
+void ConsoleView::showMainDeviceMenu(bool output) {
+    using Dir = app::Core::Dir;
+    juce::PopupMenu m;
+    auto target = juce::PopupMenu::Options().withTargetComponent(this).withTargetScreenArea(localAreaToGlobal(output ? mainOutputHit : mainInputHit));
+    if (output) {
+        const auto names = core.outputDevices();
+        const String active = core.activeDevice();
+        for (size_t i = 0; i < names.size(); ++i)
+            m.addItem(int(i) + 1, names[i], true, names[i] == active || (active.isNotEmpty() && names[i].startsWith(active)));
+        m.showMenuAsync(target, [this, names](int r) {
+            if (r > 0 && size_t(r) <= names.size()) core.setOutputDevice(names[size_t(r - 1)]);
+            rebuild();
+        });
+        return;
+    }
+    const auto devices = core.availableDevices(Dir::Input);
+    const String current = core.mainDevice(Dir::Input).uid;
+    for (size_t i = 0; i < devices.size(); ++i) m.addItem(int(i) + 1, devices[i].name, true, devices[i].uid == current);
+    if (current.isNotEmpty()) { m.addSeparator(); m.addItem(-2, tr("no_input_3e71")); }
+    else if (devices.empty()) m.addItem(-1, tr("no_input_3e71"), false);
+    m.showMenuAsync(target, [this, devices](int r) {
+        if (r > 0 && size_t(r) <= devices.size()) core.setMainInput(devices[size_t(r - 1)].uid);
+        if (r == -2) core.setMainInput({});
+        rebuild();
+    });
+}
+
+void ConsoleView::showAddSecondaryMenu() {
+    using Dir = app::Core::Dir;
+    std::set<String> taken{core.mainDevice(Dir::Output).uid};
+    for (auto& d : core.secondaryDevices(Dir::Output)) taken.insert(d.uid);
+    auto choices = std::make_shared<std::vector<app::Core::DeviceView>>();
+    juce::PopupMenu m;
+    for (auto& d : core.availableDevices(Dir::Output))
+        if (!taken.count(d.uid)) { choices->push_back(d); m.addItem(int(choices->size()), d.name); }
+    for (auto& d : core.absentOutputs())
+        if (!taken.count(d.uid)) { choices->push_back(d); m.addItem(int(choices->size()), d.name + u8(" · ") + tr("absent_77e0")); }
+    if (choices->empty()) m.addItem(-1, tr("no_output_available_95f2"), false);
+    m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this).withTargetScreenArea(localAreaToGlobal(addSecondaryHit)),
+                    [this, choices](int r) {
+                        if (r > 0 && size_t(r) <= choices->size()) core.setSecondary(Dir::Output, (*choices)[size_t(r - 1)].uid, true);
+                        rebuild();
+                    });
+}
+
+void ConsoleView::showSecondaryMenu(const String& uid, juce::Rectangle<int> at) {
+    juce::PopupMenu m;
+    const auto here = core.availableDevices(app::Core::Dir::Output);
+    const bool present = std::any_of(here.begin(), here.end(), [&](auto& d) { return d.uid == uid; });
+    m.addItem(2, tr("make_main_device_3f9b"), present);
+    const int hidden = core.outputStripCount(uid);
+    m.addItem(1, hidden > 0 ? tr("stop_using_hides_7d1e").replace("{n}", String(hidden)) : tr("stop_using_device_6a2c"));
+    m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this).withTargetScreenArea(localAreaToGlobal(at)), [this, uid](int r) {
+        if (r == 1) core.setSecondary(app::Core::Dir::Output, uid, false);
+        if (r == 2) core.setMainOutput(uid);
+        rebuild();
+    });
 }
 
 juce::String ConsoleView::matchReadout() const {
