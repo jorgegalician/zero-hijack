@@ -21,7 +21,7 @@ RUN=zh-verify-run       # the throwaway clone
 STATE="$HOME/Library/Caches/ZeroHijackVerify/vm"
 SHARE="$STATE/share"
 GUEST_SHARE="/Volumes/My Shared Files/zh"
-APP="/Applications/Zero Hijack.app"
+APP="${ZH_APP:-/Applications/Zero Hijack.app}"   # ZH_APP: a build to try without installing it on this Mac
 
 say() { printf '%s\n' "$*"; }
 die() { printf 'vm.sh: %s\n' "$*" >&2; exit 1; }
@@ -83,7 +83,7 @@ up)
     tart run "$RUN" --no-graphics --no-audio --dir="zh:$SHARE" >/dev/null 2>&1 &
     wait_agent "$RUN"
     i=0; until gexec test -d "$GUEST_SHARE/tools"; do i=$((i + 1)); [ $i -lt 60 ] || die "the shared folder did not mount"; sleep 1; done
-    gexec sudo ditto "$GUEST_SHARE/app/Zero Hijack.app" "$APP"
+    gexec sudo ditto "$GUEST_SHARE/app/Zero Hijack.app" "/Applications/Zero Hijack.app"
     gexec sh "$GUEST_SHARE/tools/install-driver.sh" | tail -1
     "$0" zhv doctor
     ;;

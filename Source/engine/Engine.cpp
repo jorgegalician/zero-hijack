@@ -135,6 +135,7 @@ void raise(std::atomic<float>& a, float v) {
 }  // namespace
 
 Engine::Engine() {
+    link_.onStartRequest = [this] { if (onStartRequest) onStartRequest(); };
     mach_timebase_info_data_t tb;
     mach_timebase_info(&tb);
     nsPerTick_ = double(tb.numer) / double(tb.denom);
@@ -629,7 +630,7 @@ Error Engine::start() {
     } else {
         link_.bumpEpoch();
     }
-    setAppRoutes(std::vector<AppRoute>(appRoutes_));   // a fresh block starts with an empty table
+    setAppRoutes(std::vector<AppRoute>(appRoutes_), std::vector<BundleRoute>(bundleRoutes_));   // a fresh block starts with empty tables
     uint32_t want = choosesOwnBuffer(info_.transport) ? 0 : config().bufferFrames;
     if (want && config().bufferRelaxed) {
         // Adaptive buffer: nothing latency-sensitive is playing, so the device may run at a calmer 512 (inside what it accepts).
@@ -742,6 +743,7 @@ void Engine::stop() {
     }
     proc_ = nullptr;   // the driver link stays: a restart reuses it (see start())
     paused_ = false;
+    link_.setPaused(false);
     state_ = State::Stopped;
 }
 
@@ -749,6 +751,7 @@ void Engine::pauseIO() {
     if (!proc_ || paused_.load() || state_.load() != State::Running) return;
     AudioDeviceStop(device_, proc_);   // returns once the last callback has finished
     paused_ = true;
+    link_.setPaused(true);
     meters_.lufsIn.store(-200.f, std::memory_order_relaxed);
     meters_.lufsOut.store(-200.f, std::memory_order_relaxed);
 }
@@ -777,6 +780,7 @@ bool Engine::resumeIO() {
     }
     if (AudioDeviceStart(device_, proc_) != noErr) return false;
     paused_ = false;
+    link_.setPaused(false);
     return true;
 }
 
@@ -787,10 +791,25 @@ bool Engine::driverRunningSomewhere() const {
     return v != 0;
 }
 
-void Engine::setAppRoutes(const std::vector<AppRoute>& routes) {
+void Engine::setAppRoutes(const std::vector<AppRoute>& routes, const std::vector<BundleRoute>& bundles) {
     appRoutes_ = routes;
+    bundleRoutes_ = bundles;
     auto* b = link_.block();
     if (!b) return;
+    b->bundleGainsSeq.fetch_add(1, std::memory_order_acq_rel);
+    std::atomic_thread_fence(std::memory_order_release);
+    size_t n = 0;
+    for (auto& r : bundles) {
+        if (n == shared::kMaxClients) break;
+        if (r.bundleID.empty() || r.bundleID.size() >= shared::kBundleIDBytes) continue;
+        auto& e = b->bundleGains[n++];
+        std::memset(e.bundleID, 0, sizeof e.bundleID);
+        std::memcpy(e.bundleID, r.bundleID.data(), r.bundleID.size());
+        std::memcpy(&e.gainBits, &r.gain, sizeof e.gainBits);
+        e.lane = r.lane >= 0 && r.lane < int(shared::kMaxLanes) ? r.lane : -1;
+    }
+    for (; n < shared::kMaxClients; ++n) b->bundleGains[n].bundleID[0] = 0;
+    b->bundleGainsSeq.fetch_add(1, std::memory_order_release);
     size_t i = 0;
     for (auto& r : routes) {
         if (i == shared::kMaxClients) break;
